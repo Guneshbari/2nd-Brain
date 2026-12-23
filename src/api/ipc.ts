@@ -1,0 +1,296 @@
+import { invoke, Channel } from "@tauri-apps/api/core";
+
+/**
+ * Typed Tauri IPC Client for Agent Brain (0.1.127).
+ *
+ * All command names and argument object keys are recovered from the original
+ * frontend bundle (`index-DmslMJJJ.js`, `ipc_signatures.txt`).
+ *
+ * Where backend return shapes or optional fields have not yet been verified
+ * against Phase 3C native handler reconstruction, types are explicitly marked
+ * `unknown` or `Record<string, unknown>` rather than invented.
+ */
+
+export interface VaultSummary {
+  path: string;
+  name?: string;
+  epoch?: number;
+  [key: string]: unknown;
+}
+
+export interface NoteSearchResult {
+  id: string;
+  path: string;
+  title?: string | null;
+  snip?: string;
+  score?: number;
+  [key: string]: unknown;
+}
+
+export interface TreeEntry {
+  id?: string;
+  path: string;
+  name?: string;
+  isDir?: boolean;
+  ext?: string;
+  [key: string]: unknown;
+}
+
+export interface AgentInfo {
+  id: string;
+  name: string;
+  available: boolean;
+  version?: string | null;
+  [key: string]: unknown;
+}
+
+export interface DashboardBounds {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+function call<T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  return invoke<T>(cmd, args);
+}
+
+export const ipc = {
+  // --- Server & OAuth ---
+  getServerUrl: () => call<string | null>("get_server_url"),
+  setServerUrl: (url: string | null) => call<void>("set_server_url", { url }),
+  googleOauthListen: () => call<unknown>("google_oauth_listen"),
+  googleOauthAwait: () => call<unknown>("google_oauth_await"),
+  googleOauthReturnToApp: () => call<void>("google_oauth_return_to_app"),
+
+  // --- Keychain & Vault Secrets ---
+  keychainGet: (serviceKey: string) => call<string | null>("keychain_get", { serviceKey }),
+  keychainSet: (serviceKey: string, value: string) => call<void>("keychain_set", { serviceKey, value }),
+  keychainDelete: (serviceKey: string) => call<void>("keychain_delete", { serviceKey }),
+  vaultSecretGet: (key: string) => call<string | null>("vault_secret_get", { key }),
+  vaultSecretSet: (key: string, value: string) => call<void>("vault_secret_set", { key, value }),
+  vaultSecretDelete: (key: string) => call<void>("vault_secret_delete", { key }),
+
+  // --- Vault Lifecycle & Roots ---
+  getVaultsRoot: () => call<string | null>("get_vaults_root"),
+  pickVaultsRoot: () => call<string | null>("pick_vaults_root"),
+  resetVaultsRoot: () => call<void>("reset_vaults_root"),
+  listVaultsRootDirs: () => call<string[]>("list_vaults_root_dirs"),
+  vaultRootState: (expectedEpoch: number | null = null) =>
+    call<unknown>("vault_root_state", { expectedEpoch }),
+  getLastVault: () => call<string | null>("get_last_vault"),
+  clearLastVault: () => call<void>("clear_last_vault"),
+  getRecentVaults: () => call<VaultSummary[]>("get_recent_vaults"),
+  removeRecentVault: (path: string) => call<void>("remove_recent_vault", { path }),
+  pickVault: () => call<string | null>("pick_vault"),
+  openVault: (path: string) => call<VaultSummary>("open_vault", { path }),
+  openVaultInRoot: (path: string, create = false) =>
+    call<VaultSummary>("open_vault_in_root", { path, create }),
+  createVault: (parent: string, name: string) => call<VaultSummary>("create_vault", { parent, name }),
+  deleteVault: (path: string) => call<void>("delete_vault", { path }),
+  deleteDepartedVault: (path: string, organizationId: string) =>
+    call<void>("delete_departed_vault", { path, organizationId }),
+  resetVaultLocalCopy: (path: string, expectedEpoch: number | null = null) =>
+    call<void>("reset_vault_local_copy", { path, expectedEpoch }),
+  peekVaultStamp: (path: string) => call<unknown>("peek_vault_stamp", { path }),
+  vaultStats: (liveDocs: unknown[] = [], todayStartMs: number | null = null, expectedEpoch: number | null = null) =>
+    call<unknown>("vault_stats", { liveDocs, todayStartMs, expectedEpoch }),
+  getVaultConfig: (expectedEpoch: number | null = null) =>
+    call<string | null>("get_vault_config", { expectedEpoch }),
+  setVaultConfig: (content: string, expectedEpoch: number | null = null) =>
+    call<void>("set_vault_config", { content, expectedEpoch }),
+  getVaultTypes: (expectedEpoch: number | null = null) =>
+    call<string | null>("get_vault_types", { expectedEpoch }),
+  setVaultTypes: (content: string, expectedEpoch: number | null = null) =>
+    call<void>("set_vault_types", { content, expectedEpoch }),
+
+  // --- Notes & Files ---
+  listTree: (expectedEpoch: number | null = null) =>
+    call<TreeEntry[]>("list_tree", { expectedEpoch }),
+  listChildren: (path: string, expectedEpoch: number | null = null) =>
+    call<TreeEntry[]>("list_children", { path, expectedEpoch }),
+  listFileRows: () => call<unknown[]>("list_file_rows"),
+  listBinaries: (expectedEpoch: number | null = null) =>
+    call<unknown[]>("list_binaries", { expectedEpoch }),
+  listNoteTitles: (expectedEpoch: number | null = null) =>
+    call<unknown[]>("list_note_titles", { expectedEpoch }),
+  readNote: (path: string, expectedEpoch: number | null = null) =>
+    call<string>("read_note", { path, expectedEpoch }),
+  writeNote: (
+    path: string,
+    content: string,
+    expectedEpoch: number | null = null,
+    docId: string | null = null,
+    expectedSha: string | null = null
+  ) => call<unknown>("write_note", { path, content, expectedEpoch, docId, expectedSha }),
+  writeNoteIfMissing: (
+    path: string,
+    content: string,
+    expectedEpoch: number | null = null,
+    docId: string | null = null
+  ) => call<unknown>("write_note_if_missing", { path, content, expectedEpoch, docId }),
+  createNote: (parent: string, name: string, expectedEpoch: number | null = null) =>
+    call<unknown>("create_note", { parent, name, expectedEpoch }),
+  createFolder: (parent: string, name: string, expectedEpoch: number | null = null) =>
+    call<unknown>("create_folder", { parent, name, expectedEpoch }),
+  ensureFolder: (path: string, expectedEpoch: number | null = null) =>
+    call<void>("ensure_folder", { path, expectedEpoch }),
+  noteExists: (path: string, expectedEpoch: number | null = null) =>
+    call<boolean>("note_exists", { path, expectedEpoch }),
+  folderExists: (path: string) => call<boolean>("folder_exists", { path }),
+  binaryExists: (relPath: string, expectedEpoch: number | null = null) =>
+    call<boolean>("binary_exists", { relPath, expectedEpoch }),
+  fileStat: (relPath: string, expectedEpoch: number | null = null) =>
+    call<unknown>("file_stat", { relPath, expectedEpoch }),
+  renamePath: (
+    from: string,
+    to: string,
+    expectedEpoch: number | null = null,
+    allowExcludedTarget = false
+  ) => call<unknown>("rename_path", { from, to, expectedEpoch, allowExcludedTarget }),
+  deletePath: (path: string, expectedEpoch: number | null = null) =>
+    call<void>("delete_path", { path, expectedEpoch }),
+  deleteFile: (path: string, expectedEpoch: number | null = null) =>
+    call<void>("delete_file", { path, expectedEpoch }),
+  deleteFilesBatch: (items: string[], expectedEpoch: number | null = null, allowExcluded = false) =>
+    call<unknown>("delete_files_batch", { items, expectedEpoch, allowExcluded }),
+  deleteFolderIfEmpty: (path: string, expectedEpoch: number | null = null, allowExcluded = false) =>
+    call<boolean>("delete_folder_if_empty", { path, expectedEpoch, allowExcluded }),
+  getNoteMeta: (path: string) => call<unknown>("get_note_meta", { path }),
+  getFileText: (path: string) => call<string | null>("get_file_text", { path }),
+  readBinaryFile: (relPath: string, expectedEpoch: number | null = null) =>
+    call<number[]>("read_binary_file", { relPath, expectedEpoch }),
+  writeBinaryFile: (relPath: string, bytes: number[], expectedEpoch: number | null = null) =>
+    call<void>("write_binary_file", { relPath, bytes, expectedEpoch }),
+  writeTreeBinary: (relPath: string, bytes: number[], expectedEpoch: number | null = null) =>
+    call<void>("write_tree_binary", { relPath, bytes, expectedEpoch }),
+  readExternalFile: (path: string, maxBytes: number | null = null) =>
+    call<unknown>("read_external_file", { path, maxBytes }),
+  saveTextFile: (path: string, contents: string) => call<void>("save_text_file", { path, contents }),
+  saveFile: (defaultName: string) => call<string | null>("save_file", { defaultName }),
+  pickFiles: () => call<string[] | null>("pick_files"),
+  pickFolder: () => call<string | null>("pick_folder"),
+  importPaths: (dest: string, sources: string[], expectedEpoch: number | null = null) =>
+    call<unknown>("import_paths", { dest, sources, expectedEpoch }),
+  exportPath: (rel: string, dest: string, expectedEpoch: number | null = null) =>
+    call<void>("export_path", { rel, dest, expectedEpoch }),
+  uploadAttachment: (args: Record<string, unknown>) => call<unknown>("upload_attachment", args),
+  downloadAttachment: (args: Record<string, unknown>) => call<unknown>("download_attachment", args),
+  healNoteId: (path: string, docId: string, expectedEpoch: number | null = null) =>
+    call<void>("heal_note_id", { path, docId, expectedEpoch }),
+  rebindNoteId: (path: string, docId: string, expectedEpoch: number | null = null) =>
+    call<void>("rebind_note_id", { path, docId, expectedEpoch }),
+  swapNoteIds: (entries: unknown[], expectedEpoch: number | null = null) =>
+    call<void>("swap_note_ids", { entries, expectedEpoch }),
+
+  // --- Trash ---
+  listTrashCopies: (expectedEpoch: number | null = null) =>
+    call<unknown[]>("list_trash_copies", { expectedEpoch }),
+  readTrashCopy: (stamp: string, relPath: string, expectedEpoch: number | null = null) =>
+    call<string>("read_trash_copy", { stamp, relPath, expectedEpoch }),
+  deleteTrashCopy: (stamp: string, relPath: string, expectedEpoch: number | null = null) =>
+    call<void>("delete_trash_copy", { stamp, relPath, expectedEpoch }),
+
+  // --- Search, Graph, Tags & Properties ---
+  searchNotes: (query: string) => call<NoteSearchResult[]>("search_notes", { query }),
+  contentEvidence: (docIds: string[], expectedEpoch: number | null = null) =>
+    call<unknown>("content_evidence", { docIds, expectedEpoch }),
+  graphEdges: () => call<unknown[]>("graph_edges"),
+  graphEdgesFor: (noteIds: string[]) => call<unknown[]>("graph_edges_for", { noteIds }),
+  getBacklinks: (noteId: string) => call<unknown[]>("get_backlinks", { noteId }),
+  resolveWikilink: (name: string) => call<string | null>("resolve_wikilink", { name }),
+  flushDeferredLinks: (expectedEpoch: number | null = null) =>
+    call<void>("flush_deferred_links", { expectedEpoch }),
+  listTags: (expectedEpoch: number | null = null) => call<string[]>("list_tags", { expectedEpoch }),
+  listPropertyKeys: (expectedEpoch: number | null = null) =>
+    call<string[]>("list_property_keys", { expectedEpoch }),
+  listPropertyValues: (key: string, expectedEpoch: number | null = null) =>
+    call<string[]>("list_property_values", { key, expectedEpoch }),
+
+  // --- Yjs Persistence & Sync ---
+  loadYjsState: (docId: string, expectedEpoch: number | null = null) =>
+    call<unknown>("load_yjs_state", { docId, expectedEpoch }),
+  appendYjsUpdate: (docId: string, update: number[], expectedEpoch: number | null = null) =>
+    call<void>("append_yjs_update", { docId, update, expectedEpoch }),
+  saveYjsSnapshot: (args: Record<string, unknown>) => call<void>("save_yjs_snapshot", args),
+  saveYjsStateVectors: (args: Record<string, unknown>) => call<void>("save_yjs_state_vectors", args),
+  listYjsStateVectors: (expectedEpoch: number | null = null) =>
+    call<unknown[]>("list_yjs_state_vectors", { expectedEpoch }),
+  clearYjsDoc: (docId: string, expectedEpoch: number | null = null) =>
+    call<void>("clear_yjs_doc", { docId, expectedEpoch }),
+  pruneYjsDocs: (live: string[], expectedEpoch: number | null = null) =>
+    call<unknown>("prune_yjs_docs", { live, expectedEpoch }),
+  getDiskBase: (docId: string, expectedEpoch: number | null = null) =>
+    call<string | null>("get_disk_base", { docId, expectedEpoch }),
+  setDiskBase: (docId: string, sha256: string, expectedEpoch: number | null = null) =>
+    call<void>("set_disk_base", { docId, sha256, expectedEpoch }),
+  listDiskDrift: (entries: unknown[], expectedEpoch: number | null = null) =>
+    call<unknown[]>("list_disk_drift", { entries, expectedEpoch }),
+  getNoteUiState: (docId: string, expectedEpoch: number | null = null) =>
+    call<unknown>("get_note_ui_state", { docId, expectedEpoch }),
+  setNoteUiState: (docId: string, uiState: unknown, expectedEpoch: number | null = null) =>
+    call<void>("set_note_ui_state", { docId, uiState, expectedEpoch }),
+  applyBootstrapBatch: (items: unknown[], expectedEpoch: number | null = null) =>
+    call<unknown>("apply_bootstrap_batch", { items, expectedEpoch }),
+  materializeNotesBatch: (items: unknown[], expectedEpoch: number | null = null, indexOnly = false) =>
+    call<unknown>("materialize_notes_batch", { items, expectedEpoch, indexOnly }),
+  getSyncRules: (expectedEpoch: number | null = null) =>
+    call<unknown>("get_sync_rules", { expectedEpoch }),
+  setSyncRules: (doc: unknown, expectedEpoch: number | null = null) =>
+    call<void>("set_sync_rules", { doc, expectedEpoch }),
+  readRulesFile: (expectedEpoch: number | null = null) =>
+    call<string | null>("read_rules_file", { expectedEpoch }),
+  writeRulesFile: (text: string, expectedEpoch: number | null = null) =>
+    call<void>("write_rules_file", { text, expectedEpoch }),
+  excludedHashes: (paths: string[], expectedEpoch: number | null = null) =>
+    call<unknown>("excluded_hashes", { paths, expectedEpoch }),
+
+  // --- Agent Runner ---
+  detectAgents: () => call<AgentInfo[]>("detect_agents"),
+  runAgent: (request: Record<string, unknown>, onEvent: Channel<unknown>) =>
+    call<unknown>("run_agent", { request, onEvent }),
+  cancelAgent: (runId: string) => call<void>("cancel_agent", { runId }),
+
+  // --- Skills ---
+  skillsTargets: () => call<unknown[]>("skills_targets"),
+  skillsScan: (target: string) => call<unknown[]>("skills_scan", { target }),
+  skillsScanDevice: () => call<unknown[]>("skills_scan_device"),
+  skillsReadFolder: (path: string) => call<unknown>("skills_read_folder", { path }),
+  skillsReadZip: (path: string) => call<unknown>("skills_read_zip", { path }),
+  skillsInstall: (args: {
+    target: string;
+    name: string;
+    marker: unknown;
+    files: unknown[];
+    force?: boolean;
+    replaceUnmanaged?: boolean;
+  }) => call<unknown>("skills_install", args),
+  skillsRemove: (args: { target: string; name: string; owner?: string; mode?: string }) =>
+    call<void>("skills_remove", args),
+  skillsExportZip: (dest: string, name: string, files: unknown[]) =>
+    call<void>("skills_export_zip", { dest, name, files }),
+  skillsListDeviceSkillFiles: (path: string) =>
+    call<string[]>("skills_list_device_skill_files", { path }),
+  skillsReadDeviceSkillFile: (path: string, relPath: string) =>
+    call<string>("skills_read_device_skill_file", { path, relPath }),
+
+  // --- Dashboards ---
+  dashboardMountView: (path: string, epoch: number) =>
+    call<unknown>("dashboard_mount_view", { path, epoch }),
+  dashboardUnmountView: (lease: string, epoch: number) =>
+    call<void>("dashboard_unmount_view", { lease, epoch }),
+  mountDashboardLink: (url: string, bounds: DashboardBounds, onLoad: Channel<unknown>) =>
+    call<unknown>("mount_dashboard_link", { url, bounds, onLoad }),
+  updateDashboardLink: (label: string, bounds: DashboardBounds, visible: boolean) =>
+    call<void>("update_dashboard_link", { label, bounds, visible }),
+  unmountDashboardLink: (label: string) => call<void>("unmount_dashboard_link", { label }),
+
+  // --- Window / Clipboard / App ---
+  clipboardWrite: (text: string, html: string | null = null) =>
+    call<void>("clipboard_write", { text, html }),
+  clipboardClearIf: (expectedSha256: string) =>
+    call<void>("clipboard_clear_if", { expectedSha256 }),
+  launchedInBackground: () => call<boolean>("launched_in_background"),
+  setBackgroundRelaunch: (background: boolean) =>
+    call<void>("set_background_relaunch", { background }),
+};

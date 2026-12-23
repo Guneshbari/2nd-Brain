@@ -1,0 +1,37 @@
+use serde::{Deserialize, Serialize};
+use std::sync::Mutex;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VaultSummary {
+    pub path: String,
+    pub name: String,
+    pub epoch: u64,
+}
+
+#[derive(Debug)]
+pub struct InnerState {
+    pub server_url: Option<String>,
+    pub vaults_root: Option<String>,
+    pub last_vault: Option<String>,
+    pub recent_vaults: Vec<VaultSummary>,
+    pub current_vault: Option<VaultSummary>,
+    pub background_relaunch: bool,
+    pub launched_in_background: bool,
+}
+
+impl Default for InnerState {
+    fn default() -> Self {
+        Self {
+            server_url: Some("https://benai-os-production.up.railway.app".to_string()),
+            vaults_root: None,
+            last_vault: None,
+            recent_vaults: Vec::new(),
+            current_vault: None,
+            background_relaunch: false,
+            launched_in_background: std::env::args().any(|a| a == "--background"),
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct AppState(pub Mutex<InnerState>);

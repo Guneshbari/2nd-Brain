@@ -1,0 +1,61 @@
+pub mod commands;
+pub mod state;
+
+use state::AppState;
+use tauri::Manager;
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let mut builder = tauri::Builder::default()
+        .manage(AppState::default())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_fs::init())
+        .plugin(tauri_plugin_log::Builder::new().build())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_deep_link::init());
+
+    // Match original single-instance behavior when a D-Bus session bus is present,
+    // while avoiding an unhandled panic if launched in a minimal headless environment.
+    if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
+        builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(window) = app.get_webview_window("main") {
+                let _ = window.set_focus();
+            }
+        }));
+    }
+
+    builder
+        .invoke_handler(tauri::generate_handler![
+            commands::get_server_url,
+            commands::set_server_url,
+            commands::get_vaults_root,
+            commands::reset_vaults_root,
+            commands::list_vaults_root_dirs,
+            commands::vault_root_state,
+            commands::get_last_vault,
+            commands::clear_last_vault,
+            commands::get_recent_vaults,
+            commands::remove_recent_vault,
+            commands::launched_in_background,
+            commands::set_background_relaunch,
+            commands::detect_agents,
+            commands::open_vault,
+            commands::pick_vault,
+            commands::pick_vaults_root,
+            commands::create_vault,
+            commands::list_tree,
+            commands::read_note,
+            commands::write_note,
+            commands::search_notes,
+            commands::graph_edges,
+            commands::get_file_text,
+            commands::skills_targets,
+            commands::run_agent,
+            commands::cancel_agent,
+            commands::google_oauth_listen,
+            commands::google_oauth_await,
+            commands::google_oauth_return_to_app,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Agent Brain tauri application");
+}
