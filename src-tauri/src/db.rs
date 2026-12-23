@@ -280,20 +280,56 @@ mod tests {
     }
 
     #[test]
-    fn foreign_key_enforcement_blocks_orphan_child_rows() {
+    fn verifies_reconstructed_schema_matches_recovered_ddl() {
         let dir = tempdir().unwrap();
         let db = Database::open_vault(dir.path()).unwrap();
-        db.conn()
-            .execute_batch(
-                "CREATE TABLE fk_parent (id INTEGER PRIMARY KEY);
-                 CREATE TABLE fk_child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES fk_parent(id));",
-            )
-            .unwrap();
-        let err = db
-            .conn()
-            .execute("INSERT INTO fk_child (id, pid) VALUES (1, 999)", [])
-            .unwrap_err();
-        assert!(err.to_string().contains("FOREIGN KEY constraint failed"));
+
+        let expected_indexes = [
+            "note_file_identity_lookup",
+            "idx_links_dst",
+            "idx_links_src",
+            "idx_note_tags_note",
+            "idx_yjs_updates_doc",
+            "idx_files_sha",
+        ];
+        for idx in expected_indexes {
+            let count: i64 = db
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [idx],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, 1, "missing index {idx}");
+        }
+
+        for fts in ["notes_fts", "files_fts"] {
+            let sql: String = db
+                .conn()
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [fts],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert!(
+                sql.contains("unicode61 remove_diacritics 2"),
+                "missing tokenizer on {fts}: {sql}"
+            );
+        }
+
+        // Recovered DDL declares no SQL FOREIGN KEY clauses on links/note_tags/yjs_updates.
+        for tbl in ["links", "note_tags", "yjs_updates"] {
+            let fk_count: usize = db
+                .conn()
+                .prepare(&format!("PRAGMA foreign_key_list({tbl})"))
+                .unwrap()
+                .query_map([], |_| Ok(()))
+                .unwrap()
+                .count();
+            assert_eq!(fk_count, 0, "unexpected undeclared FK on {tbl}");
+        }
     }
 
     #[test]

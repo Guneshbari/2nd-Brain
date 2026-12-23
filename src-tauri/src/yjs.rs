@@ -270,6 +270,41 @@ pub fn set_note_ui_state(db: &Database, doc_id: &str, ui_state: &JsonValue) -> R
     Ok(())
 }
 
+/// Encodes a `load_yjs_state` binary frame matching original frontend `Gpe` + `Tme` codec:
+/// `[u8 has_snapshot][u32_le snap_len][snap_bytes]`
+/// `[u32_le update_count] ([u32_le update_len][update_bytes])*`
+/// `[u8 has_last_id][i64_le last_update_id]` (9-byte `Tme` trailer)
+pub fn encode_yjs_state_frame(state: &YjsState, last_update_id: Option<i64>) -> Vec<u8> {
+    let mut buf = Vec::new();
+    match &state.snapshot {
+        Some(snap) => {
+            buf.push(1);
+            buf.extend_from_slice(&(snap.len() as u32).to_le_bytes());
+            buf.extend_from_slice(snap);
+        }
+        None => {
+            buf.push(0);
+            buf.extend_from_slice(&0u32.to_le_bytes());
+        }
+    }
+    buf.extend_from_slice(&(state.updates.len() as u32).to_le_bytes());
+    for u in &state.updates {
+        buf.extend_from_slice(&(u.len() as u32).to_le_bytes());
+        buf.extend_from_slice(u);
+    }
+    match last_update_id {
+        Some(id) => {
+            buf.push(1);
+            buf.extend_from_slice(&id.to_le_bytes());
+        }
+        None => {
+            buf.push(0);
+            buf.extend_from_slice(&0i64.to_le_bytes());
+        }
+    }
+    buf
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -325,5 +360,14 @@ mod tests {
         append_yjs_update(&db, "orphan-doc", &[7]).unwrap();
         let pruned = prune_yjs_docs(&mut db, &["doc-1".to_string()]).unwrap();
         assert!(pruned >= 1);
+
+        // Verify binary frame matches original Gpe + Tme layout
+        let frame = encode_yjs_state_frame(&state2, Some(42));
+        assert_eq!(frame[0], 1); // has_snapshot
+        let snap_len = u32::from_le_bytes(frame[1..5].try_into().unwrap()) as usize;
+        assert_eq!(snap_len, 2);
+        let trailer = &frame[frame.len() - 9..];
+        assert_eq!(trailer[0], 1);
+        assert_eq!(i64::from_le_bytes(trailer[1..9].try_into().unwrap()), 42);
     }
 }

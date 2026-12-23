@@ -289,11 +289,17 @@ pub fn rename_path(
     from: String,
     to: String,
     expected_epoch: Option<u64>,
+    _allow_excluded_target: Option<bool>,
+    defer_links: Option<bool>,
 ) -> Result<NoteMeta, String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    index::rename_note(db, &root, &from, &to)
+    let meta = index::rename_note(db, &root, &from, &to)?;
+    if defer_links != Some(true) {
+        index::flush_deferred_links(db)?;
+    }
+    Ok(meta)
 }
 
 #[tauri::command]

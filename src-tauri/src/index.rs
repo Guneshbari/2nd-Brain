@@ -554,7 +554,7 @@ pub fn search_notes(db: &Database, query: &str) -> Result<Vec<NoteSearchHit>, St
     let mut stmt = db
         .conn()
         .prepare(
-            "SELECT n.id, n.path, n.title, snippet(notes_fts, 1, char(1), char(2), '...', 12) AS snip, bm25(notes_fts) AS score
+            "SELECT n.id, n.path, n.title, snippet(notes_fts, 1, char(1), char(2), '…', 12) AS snip, bm25(notes_fts) AS score
              FROM notes_fts
              JOIN notes n ON n.rowid = notes_fts.rowid
              WHERE notes_fts MATCH ?1
