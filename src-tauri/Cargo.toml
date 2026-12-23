@@ -1,7 +1,7 @@
 [package]
 name = "agent-brain-desktop"
 version = "0.1.127"
-description = "Agent Brain (reconstructed Tauri 2 shell)"
+description = "Agent Brain (reconstructed Tauri 2 application)"
 edition = "2021"
 
 [lib]
@@ -12,8 +12,13 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+hex = "0.4"
+regex = "1"
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+serde_yaml = "0.9"
+sha2 = "0.10"
 tauri = { version = "2", features = [] }
 tauri-plugin-deep-link = "2"
 tauri-plugin-dialog = "2"
@@ -22,3 +27,8 @@ tauri-plugin-log = "2"
 tauri-plugin-opener = "2"
 tauri-plugin-single-instance = "2"
 tokio = { version = "1", features = ["full"] }
+uuid = { version = "1", features = ["v4"] }
+walkdir = "2"
+
+[dev-dependencies]
+tempfile = "3"

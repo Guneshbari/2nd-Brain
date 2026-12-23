@@ -1,5 +1,9 @@
 pub mod commands;
+pub mod db;
+pub mod index;
+pub mod notefile;
 pub mod state;
+pub mod yjs;
 
 use state::AppState;
 use tauri::Manager;
@@ -14,8 +18,6 @@ pub fn run() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init());
 
-    // Match original single-instance behavior when a D-Bus session bus is present,
-    // while avoiding an unhandled panic if launched in a minimal headless environment.
     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(window) = app.get_webview_window("main") {
@@ -38,16 +40,46 @@ pub fn run() {
             commands::remove_recent_vault,
             commands::launched_in_background,
             commands::set_background_relaunch,
-            commands::detect_agents,
             commands::open_vault,
-            commands::pick_vault,
-            commands::pick_vaults_root,
             commands::create_vault,
             commands::list_tree,
+            commands::create_note,
             commands::read_note,
             commands::write_note,
+            commands::write_note_if_missing,
+            commands::delete_path,
+            commands::delete_file,
+            commands::rename_path,
+            commands::create_folder,
+            commands::ensure_folder,
+            commands::note_exists,
+            commands::folder_exists,
+            commands::get_note_meta,
             commands::search_notes,
+            commands::query_notes,
             commands::graph_edges,
+            commands::graph_edges_for,
+            commands::get_backlinks,
+            commands::resolve_wikilink,
+            commands::flush_deferred_links,
+            commands::list_tags,
+            commands::list_property_keys,
+            commands::list_property_values,
+            commands::list_note_titles,
+            commands::load_yjs_state,
+            commands::append_yjs_update,
+            commands::save_yjs_snapshot,
+            commands::list_yjs_state_vectors,
+            commands::clear_yjs_doc,
+            commands::prune_yjs_docs,
+            commands::get_disk_base,
+            commands::set_disk_base,
+            commands::list_disk_drift,
+            commands::get_note_ui_state,
+            commands::set_note_ui_state,
+            commands::detect_agents,
+            commands::pick_vault,
+            commands::pick_vaults_root,
             commands::get_file_text,
             commands::skills_targets,
             commands::run_agent,
