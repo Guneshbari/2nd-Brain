@@ -2,12 +2,12 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 71 (64 implemented, 7 explicit Phase 3C.2+ stubs)
-- **Frontend wrappers invoking unregistered commands:** 54
+- **Registered in `src-tauri/src/lib.rs`:** 72 (65 implemented, 7 explicit Phase 3C.2+ stubs)
+- **Frontend wrappers invoking unregistered commands:** 53
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
 |---|---|---|---|---|---|---|
-| `append_yjs_update` | `(no args / .rodata)` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
+| `append_yjs_update` | `G1({docId, expectedEpoch}, update)` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `G1`) | Verified |
 | `apply_bootstrap_batch` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `binary_exists` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `cancel_agent` | `{runId:t}` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
@@ -73,8 +73,8 @@
 | `list_trash_copies` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `list_tree` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `list_vaults_root_dirs` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `list_yjs_state_vectors` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `load_yjs_state` | `{docId:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
+| `list_yjs_state_vectors` | `{expectedEpoch:t!=null?t:null}` → binary `Kpe` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `Kpe`) | Verified |
+| `load_yjs_state` | `{docId:t,expectedEpoch:e!=null?e:null}` → binary `Gpe`+`Tme` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `Gpe`+`Tme`) | Verified |
 | `materialize_notes_batch` | `{items:t,expectedEpoch:e!=null?e:null,indexOnly:(s=n==n` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `mount_dashboard_link` | `{url:t,bounds:e,onLoad:s}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `note_exists` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -101,8 +101,8 @@
 | `run_agent` | `{request:t,onEvent:n}` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
 | `save_file` | `{defaultName:t}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `save_text_file` | `{path:t,contents:e}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
-| `save_yjs_snapshot` | `(no args / .rodata)` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `save_yjs_state_vectors` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `save_yjs_snapshot` | `G1({docId, expectedEpoch, snapshotLen, upTo}, snapshot, stateVector)` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `G1`) | Verified |
+| `save_yjs_state_vectors` | `G1({expectedEpoch, entries}, ...stateVectors)` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `G1`) | Verified |
 | `search_notes` | `{query:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `set_background_relaunch` | `{background:!t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `set_disk_base` | `{docId:t,sha256:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |

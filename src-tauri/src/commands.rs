@@ -6,10 +6,11 @@ use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use crate::state::{AppState, InnerState, VaultSummary};
 use crate::trash::{self, TrashCopy};
 use crate::watcher::{FilesIndexedPayload, IndexReadyPayload, VaultWatcher};
-use crate::yjs::{self, DiskDriftEntry, YjsState};
+use crate::yjs::{self, AppendYjsUpdateMeta, DiskDriftEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
+use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::{AppHandle, Emitter, Manager, State};
 use tauri_plugin_dialog::DialogExt;
 
@@ -725,56 +726,71 @@ pub fn list_note_titles(
 
 // --- Yjs Persistence Commands ---
 
+fn extract_raw_body<'a>(request: &'a Request<'_>) -> Result<&'a [u8], String> {
+    match request.body() {
+        InvokeBody::Raw(bytes) => Ok(bytes.as_slice()),
+        InvokeBody::Json(_) => Err("binary ipc: expected raw binary body".to_string()),
+    }
+}
+
 #[tauri::command]
 pub fn load_yjs_state(
     state: State<'_, AppState>,
     doc_id: String,
     expected_epoch: Option<u64>,
-) -> Result<YjsState, String> {
+) -> Result<Response, String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (_, db) = open_vault_parts(&mut guard)?;
-    yjs::load_yjs_state(db, &doc_id)
+    let yjs_state = yjs::load_yjs_state(db, &doc_id)?;
+    let frame = yjs::encode_yjs_state_frame(&yjs_state, yjs_state.last_update_id);
+    Ok(Response::new(frame))
 }
 
 #[tauri::command]
-pub fn append_yjs_update(
+pub fn append_yjs_update(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
+    let raw = extract_raw_body(&request)?;
+    let (meta, update) = yjs::decode_g1_frame::<AppendYjsUpdateMeta>(raw)?;
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, meta.expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    yjs::append_yjs_update(db, &meta.doc_id, update)
+}
+
+#[tauri::command]
+pub fn save_yjs_snapshot(state: State<'_, AppState>, request: Request<'_>) -> Result<(), String> {
+    let raw = extract_raw_body(&request)?;
+    let (meta, snapshot, state_vector) = yjs::decode_save_yjs_snapshot_frame(raw)?;
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, meta.expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    yjs::save_yjs_snapshot(db, &meta.doc_id, snapshot, state_vector, None, meta.up_to)?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn save_yjs_state_vectors(
     state: State<'_, AppState>,
-    doc_id: String,
-    update: Vec<u8>,
-    expected_epoch: Option<u64>,
+    request: Request<'_>,
 ) -> Result<(), String> {
+    let raw = extract_raw_body(&request)?;
+    let (meta, entries) = yjs::decode_save_yjs_state_vectors_frame(raw)?;
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-    check_epoch(&guard, expected_epoch)?;
+    check_epoch(&guard, meta.expected_epoch)?;
     let (_, db) = open_vault_parts(&mut guard)?;
-    yjs::append_yjs_update(db, &doc_id, &update)
-}
-
-#[tauri::command]
-pub fn save_yjs_snapshot(
-    state: State<'_, AppState>,
-    doc_id: String,
-    snapshot: Vec<u8>,
-    state_vector: Vec<u8>,
-    seq: Option<i64>,
-    compact_up_to_id: Option<i64>,
-    expected_epoch: Option<u64>,
-) -> Result<i64, String> {
-    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-    check_epoch(&guard, expected_epoch)?;
-    let (_, db) = open_vault_parts(&mut guard)?;
-    yjs::save_yjs_snapshot(db, &doc_id, &snapshot, &state_vector, seq, compact_up_to_id)
+    yjs::save_yjs_state_vectors(db, &entries)
 }
 
 #[tauri::command]
 pub fn list_yjs_state_vectors(
     state: State<'_, AppState>,
     expected_epoch: Option<u64>,
-) -> Result<Vec<Value>, String> {
+) -> Result<Response, String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (_, db) = open_vault_parts(&mut guard)?;
-    yjs::list_yjs_state_vectors(db)
+    let pairs = yjs::list_yjs_state_vector_pairs(db)?;
+    Ok(Response::new(yjs::encode_state_vectors_frame(&pairs)))
 }
 
 #[tauri::command]

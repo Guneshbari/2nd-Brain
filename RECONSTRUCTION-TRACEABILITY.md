@@ -1,7 +1,7 @@
 # Reconstruction Traceability Matrix
 
 **Target:** Agent Brain `0.1.127` (`desktop` `SHA-256: f02cc08fb009b98d16d580ca9f27777c82696d5675d463ca135678e94d80315d`)  
-**Status:** Stage 1.1.1 (Final Compatibility Closure) Complete — 71 registered IPC handlers (64 implemented, 7 explicit stubs).
+**Status:** Stage 2 (Binary Yjs IPC Protocol & CodeMirror 6 Editor) Complete — 72 registered IPC handlers (65 implemented, 7 explicit stubs). Stage 1.1.1 unknowns preserved in `STAGE-1.1-COMPATIBILITY-AUDIT.md`.
 
 | Reconstructed Module | Original Subsystem | Ghidra Address(es) | REA Evidence ID(s) | Confidence | Notes / Differences |
 |---|---|---|---|---|---|
@@ -14,4 +14,5 @@
 | `src-tauri/src/agent_runner.rs` | `src/agent_runner.rs` | `0x27ae6d0` (13 callees), `0x285575a` | `ev_9e4d804b...`, `ev_87be0aeb...` | **Verified** | Claude Code & Codex (`>= 0.160.1`) inline TOML sandbox. |
 | `src-tauri/src/skills_sync.rs` | `src/skills_sync.rs` | `0x260eb21` (15 xrefs) | `ghidra_decompiled_targets.json` | **Strong inference** | `SKILL.md`, 25 MiB cap, `.benaios-managed.json` atomic swap. |
 | `src-tauri/src/oauth.rs`, `keychain.rs` | `src/oauth.rs`, `src/keychain.rs` | `0x2616da0`, `0x21f6750`, `0x2418595`, `0x24fcb39` | `ev_e0ff7450...`, `ev_9f0a4c60...`, `ev_aab4743d...`, `ev_7e677b7a...` | **Verified** | `127.0.0.1:0` OAuth listener, `state` check, `keyring` + mock fallback. |
-| `src/` (React/TS frontend) | Embedded `.rodata` PHF assets (389 files) | — | `ev_a10dcb22...` | **Verified** | Reconstructed cleanly in TS/React preserving original CSS/fonts/templates. |
+| `src-tauri/src/yjs.rs`, `src/api/yjsBinary.ts` | `yjs_updates`, `yjs_snapshot`, `G1`/`Gpe`/`Kpe`/`Tme` | `.rodata` (`binary ipc:` errors) | `index-DmslMJJJ.js` | **Verified** | **Implemented (Stage 2).** Exact `G1`/`Gpe`/`Kpe`/`Tme` binary wire format, `last_update_id` (`MAX(id)`) trailer, `save_yjs_state_vectors`, and cross-layer round-trip/malformed-input tests. |
+| `src/components/Editor.tsx` | `Editor-Cw8vL9CJ.js` | — | `Editor-Cw8vL9CJ.js` (51 KB) | **Partial** | **Upgraded (Stage 2).** CodeMirror 6 + `yjs` `Y.Doc` + `Y.UndoManager` wired to binary Yjs IPC. Custom decoration plugins / exact compaction debounce remain Unknown. |

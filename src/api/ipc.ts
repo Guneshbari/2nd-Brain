@@ -1,4 +1,11 @@
 import { invoke, Channel } from "@tauri-apps/api/core";
+import {
+  decodeLoadYjsState,
+  decodeStateVectorsFrame,
+  encodeG1Frame,
+  type DecodedYjsState,
+  type StateVectorEntry,
+} from "./yjsBinary";
 
 /**
  * Typed Tauri IPC Client for Agent Brain (0.1.127).
@@ -207,15 +214,46 @@ export const ipc = {
   listPropertyValues: (key: string, expectedEpoch: number | null = null) =>
     call<string[]>("list_property_values", { key, expectedEpoch }),
 
-  // --- Yjs Persistence & Sync ---
-  loadYjsState: (docId: string, expectedEpoch: number | null = null) =>
-    call<unknown>("load_yjs_state", { docId, expectedEpoch }),
-  appendYjsUpdate: (docId: string, update: number[], expectedEpoch: number | null = null) =>
-    call<void>("append_yjs_update", { docId, update, expectedEpoch }),
-  saveYjsSnapshot: (args: Record<string, unknown>) => call<void>("save_yjs_snapshot", args),
-  saveYjsStateVectors: (args: Record<string, unknown>) => call<void>("save_yjs_state_vectors", args),
-  listYjsStateVectors: (expectedEpoch: number | null = null) =>
-    call<unknown[]>("list_yjs_state_vectors", { expectedEpoch }),
+  // --- Yjs Persistence & Sync (Binary G1/Gpe/Kpe/Tme Wire Format) ---
+  loadYjsState: (docId: string, expectedEpoch: number | null = null): Promise<DecodedYjsState> =>
+    invoke<ArrayBuffer>("load_yjs_state", { docId, expectedEpoch }).then(decodeLoadYjsState),
+  appendYjsUpdate: (
+    docId: string,
+    update: Uint8Array,
+    expectedEpoch: number | null = null
+  ): Promise<void> =>
+    invoke<void>("append_yjs_update", encodeG1Frame({ docId, expectedEpoch }, update)),
+  saveYjsSnapshot: (
+    docId: string,
+    snapshot: Uint8Array,
+    stateVector: Uint8Array,
+    expectedEpoch: number | null = null,
+    upTo: number | null = null
+  ): Promise<void> =>
+    invoke<void>(
+      "save_yjs_snapshot",
+      encodeG1Frame(
+        { docId, expectedEpoch, snapshotLen: snapshot.byteLength, upTo },
+        snapshot,
+        stateVector
+      )
+    ),
+  saveYjsStateVectors: (
+    entries: Array<[string, Uint8Array]>,
+    expectedEpoch: number | null = null
+  ): Promise<void> =>
+    invoke<void>(
+      "save_yjs_state_vectors",
+      encodeG1Frame(
+        {
+          expectedEpoch,
+          entries: entries.map(([docId, sv]) => [docId, sv.byteLength]),
+        },
+        ...entries.map(([, sv]) => sv)
+      )
+    ),
+  listYjsStateVectors: (expectedEpoch: number | null = null): Promise<StateVectorEntry[]> =>
+    invoke<ArrayBuffer>("list_yjs_state_vectors", { expectedEpoch }).then(decodeStateVectorsFrame),
   clearYjsDoc: (docId: string, expectedEpoch: number | null = null) =>
     call<void>("clear_yjs_doc", { docId, expectedEpoch }),
   pruneYjsDocs: (live: string[], expectedEpoch: number | null = null) =>

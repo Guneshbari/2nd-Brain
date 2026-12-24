@@ -84,6 +84,7 @@ pub fn run() {
             commands::load_yjs_state,
             commands::append_yjs_update,
             commands::save_yjs_snapshot,
+            commands::save_yjs_state_vectors,
             commands::list_yjs_state_vectors,
             commands::clear_yjs_doc,
             commands::prune_yjs_docs,
