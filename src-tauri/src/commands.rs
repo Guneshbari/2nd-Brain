@@ -1,5 +1,7 @@
+use crate::attachments::{self, BinaryEntry, FileStat, WriteBinaryMeta};
 use crate::clipboard::{self, ClipboardState};
 use crate::db::Database;
+use crate::extract::{self, FileRow};
 use crate::folder_safety;
 use crate::index::{self, GraphEdge, NoteMeta, NoteQuery, NoteSearchHit, TreeEntry};
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
@@ -954,8 +956,92 @@ pub async fn save_file(app: AppHandle, default_name: String) -> Result<Option<St
 }
 
 #[tauri::command]
-pub fn get_file_text(_path: String) -> Result<Option<String>, String> {
-    Err("unresolved in Phase 3C.1: extract_worker belongs to Phase 3C.2".to_string())
+pub fn get_file_text(state: State<'_, AppState>, path: String) -> Result<Option<String>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    extract::get_file_text(db, &path)
+}
+
+#[tauri::command]
+pub fn list_file_rows(state: State<'_, AppState>) -> Result<Vec<FileRow>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    extract::list_file_rows(db)
+}
+
+#[tauri::command]
+pub fn list_binaries(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<BinaryEntry>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    attachments::list_binaries(db, &root)
+}
+
+#[tauri::command]
+pub fn binary_exists(
+    state: State<'_, AppState>,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> Result<bool, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    attachments::binary_exists(root, &rel_path)
+}
+
+#[tauri::command]
+pub fn file_stat(
+    state: State<'_, AppState>,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> Result<Option<FileStat>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    attachments::file_stat(db, &root, &rel_path)
+}
+
+#[tauri::command]
+pub fn read_binary_file(
+    state: State<'_, AppState>,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> Result<Response, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    let bytes = attachments::read_binary_file(root, &rel_path)?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn write_binary_file(
+    state: State<'_, AppState>,
+    request: Request<'_>,
+) -> Result<FileStat, String> {
+    let raw = extract_raw_body(&request)?;
+    let (meta, bytes) = yjs::decode_g1_frame::<WriteBinaryMeta>(raw)?;
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, meta.expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    attachments::write_binary_file(db, &root, &meta.rel_path, bytes)
+}
+
+#[tauri::command]
+pub fn write_tree_binary(
+    state: State<'_, AppState>,
+    request: Request<'_>,
+) -> Result<FileStat, String> {
+    write_binary_file(state, request)
 }
 
 #[tauri::command]

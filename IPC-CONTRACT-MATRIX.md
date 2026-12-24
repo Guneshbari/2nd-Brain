@@ -2,14 +2,14 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 72 (65 implemented, 7 explicit Phase 3C.2+ stubs)
-- **Frontend wrappers invoking unregistered commands:** 53
+- **Registered in `src-tauri/src/lib.rs`:** 79 (73 implemented, 6 explicit Phase 3C.2+ stubs)
+- **Frontend wrappers invoking unregistered commands:** 46
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
 |---|---|---|---|---|---|---|
 | `append_yjs_update` | `G1({docId, expectedEpoch}, update)` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `G1`) | Verified |
 | `apply_bootstrap_batch` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `binary_exists` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `binary_exists` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `cancel_agent` | `{runId:t}` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
 | `clear_last_vault` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `clear_yjs_doc` | `{docId:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -34,12 +34,12 @@
 | `ensure_folder` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `excluded_hashes` | `{paths:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `export_path` | `{rel:t,dest:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `file_stat` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `file_stat` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `flush_deferred_links` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `folder_exists` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `get_backlinks` | `{noteId:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `get_disk_base` | `{docId:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `get_file_text` | `{path:t}` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
+| `get_file_text` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `get_last_vault` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `get_note_meta` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `get_note_ui_state` | `{docId:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -62,10 +62,10 @@
 | `keychain_get` | `{serviceKey:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `keychain_set` | `{serviceKey:t,value:e}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `launched_in_background` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `list_binaries` | `{expectedEpoch:t!=null?t:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `list_binaries` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `list_children` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `list_disk_drift` | `{entries:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `list_file_rows` | `` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `list_file_rows` | `` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `list_note_titles` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `list_property_keys` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `list_property_values` | `{key:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -87,7 +87,7 @@
 | `pick_vaults_root` | `` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `prune_yjs_docs` | `{live:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `query_notes` | `(no args / .rodata)` | No | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `read_binary_file` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `read_binary_file` | `{relPath:t,expectedEpoch:e!=null?e:null}` → binary `Response` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `read_external_file` | `{path:t,maxBytes:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `read_note` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `read_rules_file` | `{expectedEpoch:t!=null?t:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
@@ -130,8 +130,8 @@
 | `vault_secret_get` | `{key:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `vault_secret_set` | `{key:t,value:e}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `vault_stats` | `{liveDocs:t,todayStartMs:null,expectedEpoch:e!=null?e:n` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `write_binary_file` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `write_binary_file` | `G1({relPath, expectedEpoch}, bytes)` | Yes | Implemented | Yes | Reconstructed (Stage 3 binary `G1`) | Verified |
 | `write_note` | `{path:t,content:e,expectedEpoch:n!=null?n:null,docId:s!` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `write_note_if_missing` | `{path:t,content:e,expectedEpoch:n!=null?n:null,docId:s!` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `write_rules_file` | `{text:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `write_tree_binary` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `write_tree_binary` | `G1({relPath, expectedEpoch}, bytes)` | Yes | Implemented | Yes | Reconstructed (Stage 3 binary `G1`) | Verified |

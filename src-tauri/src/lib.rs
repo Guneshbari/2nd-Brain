@@ -1,6 +1,8 @@
+pub mod attachments;
 pub mod clipboard;
 pub mod commands;
 pub mod db;
+pub mod extract;
 pub mod folder_safety;
 pub mod index;
 pub mod notefile;
@@ -100,6 +102,13 @@ pub fn run() {
             commands::pick_files,
             commands::save_file,
             commands::get_file_text,
+            commands::list_file_rows,
+            commands::list_binaries,
+            commands::binary_exists,
+            commands::file_stat,
+            commands::read_binary_file,
+            commands::write_binary_file,
+            commands::write_tree_binary,
             commands::skills_targets,
             commands::run_agent,
             commands::cancel_agent,

@@ -165,12 +165,22 @@ export const ipc = {
     call<boolean>("delete_folder_if_empty", { path, expectedEpoch, allowExcluded }),
   getNoteMeta: (path: string) => call<unknown>("get_note_meta", { path }),
   getFileText: (path: string) => call<string | null>("get_file_text", { path }),
-  readBinaryFile: (relPath: string, expectedEpoch: number | null = null) =>
-    call<number[]>("read_binary_file", { relPath, expectedEpoch }),
-  writeBinaryFile: (relPath: string, bytes: number[], expectedEpoch: number | null = null) =>
-    call<void>("write_binary_file", { relPath, bytes, expectedEpoch }),
-  writeTreeBinary: (relPath: string, bytes: number[], expectedEpoch: number | null = null) =>
-    call<void>("write_tree_binary", { relPath, bytes, expectedEpoch }),
+  readBinaryFile: (relPath: string, expectedEpoch: number | null = null): Promise<Uint8Array> =>
+    invoke<ArrayBuffer>("read_binary_file", { relPath, expectedEpoch }).then(
+      (buf) => new Uint8Array(buf)
+    ),
+  writeBinaryFile: (
+    relPath: string,
+    bytes: Uint8Array,
+    expectedEpoch: number | null = null
+  ): Promise<unknown> =>
+    invoke<unknown>("write_binary_file", encodeG1Frame({ relPath, expectedEpoch }, bytes)),
+  writeTreeBinary: (
+    relPath: string,
+    bytes: Uint8Array,
+    expectedEpoch: number | null = null
+  ): Promise<unknown> =>
+    invoke<unknown>("write_tree_binary", encodeG1Frame({ relPath, expectedEpoch }, bytes)),
   readExternalFile: (path: string, maxBytes: number | null = null) =>
     call<unknown>("read_external_file", { path, maxBytes }),
   saveTextFile: (path: string, contents: string) => call<void>("save_text_file", { path, contents }),
