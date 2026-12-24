@@ -1,4 +1,5 @@
 use crate::db::Database;
+use crate::watcher::VaultWatcher;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -19,6 +20,7 @@ pub struct InnerState {
     pub current_vault: Option<VaultSummary>,
     pub vault_root: Option<PathBuf>,
     pub db: Option<Database>,
+    pub watcher: Option<VaultWatcher>,
     pub next_epoch: u64,
     pub background_relaunch: bool,
     pub launched_in_background: bool,
@@ -34,6 +36,7 @@ impl Default for InnerState {
             current_vault: None,
             vault_root: None,
             db: None,
+            watcher: None,
             next_epoch: 1,
             background_relaunch: false,
             launched_in_background: std::env::args().any(|a| a == "--background"),

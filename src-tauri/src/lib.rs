@@ -1,10 +1,15 @@
+pub mod clipboard;
 pub mod commands;
 pub mod db;
+pub mod folder_safety;
 pub mod index;
 pub mod notefile;
 pub mod state;
+pub mod trash;
+pub mod watcher;
 pub mod yjs;
 
+use clipboard::ClipboardState;
 use state::AppState;
 use tauri::Manager;
 
@@ -12,6 +17,7 @@ use tauri::Manager;
 pub fn run() {
     let mut builder = tauri::Builder::default()
         .manage(AppState::default())
+        .manage(ClipboardState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_log::Builder::new().build())
@@ -41,19 +47,28 @@ pub fn run() {
             commands::launched_in_background,
             commands::set_background_relaunch,
             commands::open_vault,
+            commands::open_vault_in_root,
             commands::create_vault,
             commands::list_tree,
+            commands::list_children,
             commands::create_note,
             commands::read_note,
             commands::write_note,
             commands::write_note_if_missing,
             commands::delete_path,
             commands::delete_file,
+            commands::delete_folder_if_empty,
             commands::rename_path,
             commands::create_folder,
             commands::ensure_folder,
             commands::note_exists,
             commands::folder_exists,
+            commands::save_text_file,
+            commands::list_trash_copies,
+            commands::read_trash_copy,
+            commands::delete_trash_copy,
+            commands::clipboard_write,
+            commands::clipboard_clear_if,
             commands::get_note_meta,
             commands::search_notes,
             commands::query_notes,
@@ -80,6 +95,9 @@ pub fn run() {
             commands::detect_agents,
             commands::pick_vault,
             commands::pick_vaults_root,
+            commands::pick_folder,
+            commands::pick_files,
+            commands::save_file,
             commands::get_file_text,
             commands::skills_targets,
             commands::run_agent,

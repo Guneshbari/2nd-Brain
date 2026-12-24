@@ -1,0 +1,403 @@
+use crate::db::Database;
+use serde::{Deserialize, Serialize};
+use std::path::{Component, Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+use walkdir::WalkDir;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct TrashCopy {
+    pub stamp: String,
+    pub rel_path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct VaultHealthIssue {
+    pub kind: String,
+    pub path: Option<String>,
+    pub detail: String,
+}
+
+fn trash_root(vault_root: &Path) -> PathBuf {
+    vault_root.join(".context").join("trash")
+}
+
+fn ensure_safe_trash_dir(vault_root: &Path, create: bool) -> Result<Option<PathBuf>, String> {
+    let context_dir = vault_root.join(".context");
+    if let Ok(meta) = std::fs::symlink_metadata(&context_dir) {
+        if meta.file_type().is_symlink() {
+            return Err("refusing a trash directory behind a symlink".to_string());
+        }
+    }
+
+    let dir = trash_root(vault_root);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("refusing a trash directory behind a symlink".to_string());
+            }
+            if !meta.is_dir() {
+                return Err(".context/trash is not a directory".to_string());
+            }
+            Ok(Some(dir))
+        }
+        Err(_) => {
+            if create {
+                std::fs::create_dir_all(&dir)
+                    .map_err(|e| format!("failed to create .context/trash: {e}"))?;
+                Ok(Some(dir))
+            } else {
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn validate_stamp(stamp: &str) -> Result<(), String> {
+    if stamp.is_empty()
+        || stamp.contains('/')
+        || stamp.contains('\\')
+        || stamp.contains("..")
+        || stamp.contains('\0')
+    {
+        return Err("invalid trash stamp".to_string());
+    }
+    Ok(())
+}
+
+fn validate_trash_rel(rel_path: &str) -> Result<PathBuf, String> {
+    if rel_path.is_empty() || rel_path.contains('\0') || rel_path.contains('\\') {
+        return Err("invalid trash relative path".to_string());
+    }
+    let p = Path::new(rel_path);
+    if p.is_absolute() {
+        return Err("invalid trash relative path".to_string());
+    }
+    for comp in p.components() {
+        match comp {
+            Component::Normal(_) | Component::CurDir => {}
+            _ => return Err("invalid trash relative path".to_string()),
+        }
+    }
+    Ok(p.to_path_buf())
+}
+
+fn resolve_copy_path(vault_root: &Path, stamp: &str, rel_path: &str) -> Result<PathBuf, String> {
+    validate_stamp(stamp)?;
+    let rel = validate_trash_rel(rel_path)?;
+    let dir = ensure_safe_trash_dir(vault_root, false)?
+        .ok_or_else(|| "recovery copy is not a file".to_string())?;
+    let stamp_dir = dir.join(stamp);
+    if let Ok(meta) = std::fs::symlink_metadata(&stamp_dir) {
+        if meta.file_type().is_symlink() {
+            return Err("refusing a recovery copy behind a symlink".to_string());
+        }
+    }
+
+    let mut cur = stamp_dir;
+    for comp in rel.components() {
+        if let Component::Normal(seg) = comp {
+            cur.push(seg);
+            if let Ok(meta) = std::fs::symlink_metadata(&cur) {
+                if meta.file_type().is_symlink() {
+                    return Err("refusing a recovery copy behind a symlink".to_string());
+                }
+            }
+        }
+    }
+
+    let meta =
+        std::fs::symlink_metadata(&cur).map_err(|_| "recovery copy is not a file".to_string())?;
+    if meta.file_type().is_symlink() {
+        return Err("refusing a recovery copy behind a symlink".to_string());
+    }
+    if !meta.is_file() {
+        return Err("recovery copy is not a file".to_string());
+    }
+    Ok(cur)
+}
+
+/// Saves a recovery copy of an existing vault file under `.context/trash/<stamp>/<rel_path>`.
+pub fn save_trash_copy(vault_root: &Path, rel_path: &str, src: &Path) -> Result<TrashCopy, String> {
+    let rel = validate_trash_rel(rel_path)?;
+    let src_meta = std::fs::symlink_metadata(src)
+        .map_err(|e| format!("failed to inspect file before trashing: {e}"))?;
+    if src_meta.file_type().is_symlink() {
+        return Err("refusing a recovery copy behind a symlink".to_string());
+    }
+    if !src_meta.is_file() {
+        return Err("recovery copy is not a file".to_string());
+    }
+
+    let dir = ensure_safe_trash_dir(vault_root, true)?
+        .ok_or_else(|| ".context/trash is not a directory".to_string())?;
+    let stamp = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis()
+        .to_string();
+    let dst = dir.join(&stamp).join(&rel);
+    if let Some(parent) = dst.parent() {
+        std::fs::create_dir_all(parent)
+            .map_err(|e| format!("failed to create trash copy directory: {e}"))?;
+    }
+    let bytes = std::fs::copy(src, &dst).map_err(|e| format!("failed to copy to trash: {e}"))?;
+    Ok(TrashCopy {
+        stamp,
+        rel_path: rel.to_string_lossy().replace('\\', "/"),
+        size: bytes,
+    })
+}
+
+pub fn list_trash_copies(vault_root: &Path) -> Result<Vec<TrashCopy>, String> {
+    let Some(dir) = ensure_safe_trash_dir(vault_root, false)? else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    let entries =
+        std::fs::read_dir(&dir).map_err(|e| format!("failed to read trash directory: {e}"))?;
+    for entry in entries.flatten() {
+        let stamp_path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&stamp_path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.is_dir() {
+            continue;
+        }
+        let stamp = entry.file_name().to_string_lossy().to_string();
+        for item in WalkDir::new(&stamp_path)
+            .follow_links(false)
+            .into_iter()
+            .flatten()
+        {
+            if !item.file_type().is_file() {
+                continue;
+            }
+            if let Ok(rel) = item.path().strip_prefix(&stamp_path) {
+                let size = item.metadata().map(|m| m.len()).unwrap_or(0);
+                out.push(TrashCopy {
+                    stamp: stamp.clone(),
+                    rel_path: rel.to_string_lossy().replace('\\', "/"),
+                    size,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| {
+        b.stamp
+            .cmp(&a.stamp)
+            .then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
+    Ok(out)
+}
+
+pub fn read_trash_copy(vault_root: &Path, stamp: &str, rel_path: &str) -> Result<String, String> {
+    let path = resolve_copy_path(vault_root, stamp, rel_path)?;
+    std::fs::read_to_string(&path).map_err(|e| format!("failed to read trash copy: {e}"))
+}
+
+pub fn delete_trash_copy(vault_root: &Path, stamp: &str, rel_path: &str) -> Result<(), String> {
+    let path = resolve_copy_path(vault_root, stamp, rel_path)?;
+    std::fs::remove_file(&path).map_err(|e| format!("failed to delete trash copy: {e}"))?;
+    if let Some(dir) = ensure_safe_trash_dir(vault_root, false)? {
+        let stamp_dir = dir.join(stamp);
+        // Best-effort prune of empty parent directories inside stamp folder.
+        let mut cur = path.parent().map(Path::to_path_buf);
+        while let Some(p) = cur {
+            if p == dir {
+                break;
+            }
+            if std::fs::remove_dir(&p).is_err() {
+                break;
+            }
+            if p == stamp_dir {
+                break;
+            }
+            cur = p.parent().map(Path::to_path_buf);
+        }
+    }
+    Ok(())
+}
+
+pub fn empty_trash(vault_root: &Path) -> Result<(), String> {
+    let dir = trash_root(vault_root);
+    match std::fs::symlink_metadata(&dir) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("refusing to empty a trash directory that is a symlink".to_string());
+            }
+            if !meta.is_dir() {
+                return Err(".context/trash is not a directory".to_string());
+            }
+            std::fs::remove_dir_all(&dir).map_err(|e| format!("failed to empty trash: {e}"))
+        }
+        Err(_) => Ok(()),
+    }
+}
+
+/// Runs the 5 verified vault health check categories found in `.rodata`:
+/// `stale-index`, `broken-links`, `linked-paths`, `heavy-history`, `illegal-names`.
+pub fn run_vault_health_checks(
+    db: &Database,
+    vault_root: &Path,
+) -> Result<Vec<VaultHealthIssue>, String> {
+    let mut issues = Vec::new();
+    let conn = db.conn();
+
+    // 1. stale-index: indexed note path missing on disk.
+    {
+        let mut stmt = conn
+            .prepare("SELECT path FROM notes")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for path in rows.flatten() {
+            if !vault_root.join(&path).is_file() {
+                issues.push(VaultHealthIssue {
+                    kind: "stale-index".to_string(),
+                    path: Some(path),
+                    detail: "indexed note no longer exists on disk".to_string(),
+                });
+            }
+        }
+    }
+
+    // 2. broken-links: unresolved links recorded in `links`.
+    {
+        let mut stmt = conn
+            .prepare("SELECT COALESCE(dst_path_raw, '') FROM links WHERE dst_note_id IS NULL")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(|e| e.to_string())?;
+        for target in rows.flatten() {
+            issues.push(VaultHealthIssue {
+                kind: "broken-links".to_string(),
+                path: None,
+                detail: format!("unresolved link target: {target}"),
+            });
+        }
+    }
+
+    // 3. heavy-history: docs with > 200 uncompacted yjs_updates rows.
+    {
+        let mut stmt = conn
+            .prepare(
+                "SELECT doc_id, COUNT(*) AS cnt FROM yjs_updates GROUP BY doc_id HAVING cnt > 200",
+            )
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)))
+            .map_err(|e| e.to_string())?;
+        for (doc_id, count) in rows.flatten() {
+            issues.push(VaultHealthIssue {
+                kind: "heavy-history".to_string(),
+                path: Some(doc_id),
+                detail: format!("{count} uncompacted Yjs updates"),
+            });
+        }
+    }
+
+    // 4. linked-paths (symlinks) & 5. illegal-names (trailing space or control chars).
+    for entry in WalkDir::new(vault_root)
+        .follow_links(false)
+        .into_iter()
+        .flatten()
+    {
+        let p = entry.path();
+        if p == vault_root {
+            continue;
+        }
+        let Ok(rel) = p.strip_prefix(vault_root) else {
+            continue;
+        };
+        if rel.components().any(|c| c.as_os_str() == ".context") {
+            continue;
+        }
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if entry.file_type().is_symlink() {
+            issues.push(VaultHealthIssue {
+                kind: "linked-paths".to_string(),
+                path: Some(rel_str.clone()),
+                detail: "symbolic link detected inside vault".to_string(),
+            });
+        }
+        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            if name.ends_with(' ') || name.chars().any(|c| c.is_control()) {
+                issues.push(VaultHealthIssue {
+                    kind: "illegal-names".to_string(),
+                    path: Some(rel_str),
+                    detail: "ends with a space or contains a control character".to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(issues)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::index;
+    use tempfile::TempDir;
+
+    #[test]
+    fn trash_copy_lifecycle() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("note.md");
+        std::fs::write(&src, "# Hello Trash").unwrap();
+
+        let saved = save_trash_copy(tmp.path(), "note.md", &src).unwrap();
+        assert_eq!(saved.rel_path, "note.md");
+        assert!(saved.size > 0);
+
+        let list = list_trash_copies(tmp.path()).unwrap();
+        assert_eq!(list.len(), 1);
+        assert_eq!(list[0].stamp, saved.stamp);
+
+        let body = read_trash_copy(tmp.path(), &saved.stamp, &saved.rel_path).unwrap();
+        assert_eq!(body, "# Hello Trash");
+
+        delete_trash_copy(tmp.path(), &saved.stamp, &saved.rel_path).unwrap();
+        assert!(list_trash_copies(tmp.path()).unwrap().is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_symlinked_trash_dir() {
+        let tmp = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join(".context")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join(".context/trash")).unwrap();
+
+        assert_eq!(
+            list_trash_copies(tmp.path()).unwrap_err(),
+            "refusing a trash directory behind a symlink"
+        );
+        assert_eq!(
+            empty_trash(tmp.path()).unwrap_err(),
+            "refusing to empty a trash directory that is a symlink"
+        );
+    }
+
+    #[test]
+    fn health_checks_detect_stale_broken_and_illegal() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let note = tmp.path().join("bad.md");
+        std::fs::write(&note, "see [[Missing Note]]").unwrap();
+        index::index_vault(&mut db, tmp.path()).unwrap();
+        std::fs::remove_file(&note).unwrap();
+        std::fs::write(tmp.path().join("trailing .md"), "ok").unwrap();
+        std::fs::write(tmp.path().join("space "), "ok").unwrap();
+
+        let issues = run_vault_health_checks(&db, tmp.path()).unwrap();
+        assert!(issues.iter().any(|i| i.kind == "stale-index"));
+        assert!(issues.iter().any(|i| i.kind == "broken-links"));
+        assert!(issues.iter().any(|i| i.kind == "illegal-names"));
+    }
+}

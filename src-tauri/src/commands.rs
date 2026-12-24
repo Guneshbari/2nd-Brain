@@ -1,12 +1,17 @@
+use crate::clipboard::{self, ClipboardState};
 use crate::db::Database;
+use crate::folder_safety;
 use crate::index::{self, GraphEdge, NoteMeta, NoteQuery, NoteSearchHit, TreeEntry};
-use crate::notefile::validate_rel_path;
+use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use crate::state::{AppState, InnerState, VaultSummary};
+use crate::trash::{self, TrashCopy};
+use crate::watcher::{FilesChangedPayload, IndexReadyPayload, VaultWatcher};
 use crate::yjs::{self, DiskDriftEntry, YjsState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use tauri::State;
+use tauri::{AppHandle, Emitter, Manager, State};
+use tauri_plugin_dialog::DialogExt;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct AgentInfo {
@@ -142,13 +147,18 @@ pub fn set_background_relaunch(state: State<'_, AppState>, background: bool) -> 
 // --- Phase 3C.1 Vault, Note, Index, Search, Graph & Yjs Commands ---
 
 #[tauri::command]
-pub fn open_vault(state: State<'_, AppState>, path: String) -> Result<VaultSummary, String> {
+pub fn open_vault(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+) -> Result<VaultSummary, String> {
     let vault_path = PathBuf::from(&path);
+    folder_safety::validate_vault_location(&vault_path)?;
     if !vault_path.is_dir() {
         return Err("selected path is not a folder".to_string());
     }
     let mut db = Database::open_vault(&vault_path)?;
-    index::index_vault(&mut db, &vault_path)?;
+    let index_ok = index::index_vault(&mut db, &vault_path).is_ok();
 
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     let epoch = guard.next_epoch;
@@ -163,17 +173,76 @@ pub fn open_vault(state: State<'_, AppState>, path: String) -> Result<VaultSumma
         name,
         epoch,
     };
+
+    let app_for_watcher = app.clone();
+    let vault_for_watcher = vault_path.clone();
+    let watcher = VaultWatcher::start(&vault_path, move |changes, ignored| {
+        let should_reindex = changes.iter().any(|rel| {
+            let ext = std::path::Path::new(rel)
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase());
+            matches!(ext.as_deref(), Some("md" | "mdx" | "txt" | "htm" | "html"))
+        });
+        if should_reindex {
+            let app_state = app_for_watcher.state::<AppState>();
+            if let Ok(mut g) = app_state.0.lock() {
+                if g.current_vault.as_ref().map(|v| v.epoch) == Some(epoch) {
+                    if let Some(db_mut) = g.db.as_mut() {
+                        let _ = index::index_vault(db_mut, &vault_for_watcher);
+                    }
+                }
+            };
+        }
+        let _ = app_for_watcher.emit(
+            "files-changed",
+            FilesChangedPayload {
+                changes,
+                ignored,
+                epoch,
+            },
+        );
+    })
+    .ok();
+
     guard.vault_root = Some(vault_path);
     guard.db = Some(db);
+    guard.watcher = watcher;
     guard.current_vault = Some(summary.clone());
     guard.last_vault = Some(path.clone());
     guard.recent_vaults.retain(|v| v.path != path);
     guard.recent_vaults.insert(0, summary.clone());
+    drop(guard);
+
+    let _ = app.emit(
+        "index-ready",
+        IndexReadyPayload {
+            epoch,
+            ok: index_ok,
+        },
+    );
     Ok(summary)
 }
 
 #[tauri::command]
+pub fn open_vault_in_root(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    path: String,
+    create: Option<bool>,
+) -> Result<VaultSummary, String> {
+    let vault_path = PathBuf::from(&path);
+    folder_safety::validate_vault_location(&vault_path)?;
+    if create == Some(true) && !vault_path.exists() {
+        std::fs::create_dir_all(vault_path.join(".context"))
+            .map_err(|e| format!("failed to create vault folder: {e}"))?;
+    }
+    open_vault(app, state, path)
+}
+
+#[tauri::command]
 pub fn create_vault(
+    app: AppHandle,
     state: State<'_, AppState>,
     parent: String,
     name: String,
@@ -182,9 +251,10 @@ pub fn create_vault(
         return Err("invalid vault name".to_string());
     }
     let vault_path = PathBuf::from(&parent).join(name.trim());
+    folder_safety::validate_vault_location(&vault_path)?;
     std::fs::create_dir_all(vault_path.join(".context"))
         .map_err(|e| format!("failed to create vault folder: {e}"))?;
-    open_vault(state, vault_path.to_string_lossy().to_string())
+    open_vault(app, state, vault_path.to_string_lossy().to_string())
 }
 
 #[tauri::command]
@@ -196,6 +266,57 @@ pub fn list_tree(
     check_epoch(&guard, expected_epoch)?;
     let (_, db) = open_vault_parts(&mut guard)?;
     index::list_tree(db)
+}
+
+#[tauri::command]
+pub fn list_children(
+    state: State<'_, AppState>,
+    path: String,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<TreeEntry>, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    let dir = if path.is_empty() || path == "." {
+        root.clone()
+    } else {
+        validate_rel_path(root, &path)?
+    };
+    let mut entries = Vec::new();
+    let rd = std::fs::read_dir(&dir).map_err(|e| format!("failed to read folder: {e}"))?;
+    for item in rd.flatten() {
+        let name = item.file_name().to_string_lossy().to_string();
+        if name == ".context" || (name.starts_with(".tmp.") && name.ends_with(".part")) {
+            continue;
+        }
+        let item_path = item.path();
+        let is_dir = item_path.is_dir();
+        let rel = if path.is_empty() || path == "." {
+            name.clone()
+        } else {
+            format!("{}/{}", path.trim_end_matches('/'), name)
+        };
+        let ext = if is_dir {
+            None
+        } else {
+            item_path
+                .extension()
+                .and_then(|s| s.to_str())
+                .map(|s| s.to_ascii_lowercase())
+        };
+        entries.push(TreeEntry {
+            id: None,
+            path: rel,
+            name,
+            is_dir,
+            ext,
+        });
+    }
+    entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));
+    Ok(entries)
 }
 
 #[tauri::command]
@@ -271,6 +392,11 @@ pub fn delete_path(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
+    let abs = validate_rel_path(&root, &path)?;
+    folder_safety::validate_delete_target(&abs)?;
+    if abs.is_file() {
+        let _ = trash::save_trash_copy(&root, &path, &abs);
+    }
     index::delete_note(db, &root, &path)
 }
 
@@ -281,6 +407,104 @@ pub fn delete_file(
     expected_epoch: Option<u64>,
 ) -> Result<(), String> {
     delete_path(state, path, expected_epoch)
+}
+
+#[tauri::command]
+pub fn delete_folder_if_empty(
+    state: State<'_, AppState>,
+    path: String,
+    expected_epoch: Option<u64>,
+    _allow_excluded: Option<bool>,
+) -> Result<bool, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    let abs = validate_rel_path(root, &path)?;
+    folder_safety::validate_delete_target(&abs)?;
+    if !abs.is_dir() {
+        return Ok(false);
+    }
+    let mut entries = std::fs::read_dir(&abs).map_err(|e| format!("failed to read folder: {e}"))?;
+    if entries.next().is_some() {
+        return Ok(false);
+    }
+    std::fs::remove_dir(&abs).map_err(|e| format!("failed to remove folder: {e}"))?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn save_text_file(path: String, contents: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    if p.as_os_str().is_empty() {
+        return Err("empty destination path".to_string());
+    }
+    atomic_write_bytes(&p, contents.as_bytes())
+}
+
+#[tauri::command]
+pub fn list_trash_copies(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<TrashCopy>, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    trash::list_trash_copies(root)
+}
+
+#[tauri::command]
+pub fn read_trash_copy(
+    state: State<'_, AppState>,
+    stamp: String,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> Result<String, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    trash::read_trash_copy(root, &stamp, &rel_path)
+}
+
+#[tauri::command]
+pub fn delete_trash_copy(
+    state: State<'_, AppState>,
+    stamp: String,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    trash::delete_trash_copy(root, &stamp, &rel_path)
+}
+
+#[tauri::command]
+pub fn clipboard_write(
+    clipboard: State<'_, ClipboardState>,
+    text: String,
+    html: Option<String>,
+) -> Result<String, String> {
+    clipboard::clipboard_write(&clipboard, &text, html.as_deref())
+}
+
+#[tauri::command]
+pub fn clipboard_clear_if(
+    clipboard: State<'_, ClipboardState>,
+    expected_sha256: String,
+) -> Result<bool, String> {
+    clipboard::clipboard_clear_if(&clipboard, &expected_sha256)
 }
 
 #[tauri::command]
@@ -645,13 +869,53 @@ pub fn detect_agents() -> Result<Vec<AgentInfo>, String> {
 }
 
 #[tauri::command]
-pub fn pick_vault() -> Result<Option<String>, String> {
-    Err("unresolved in Phase 3C.1: dialog picker belongs to Phase 3C.2+".to_string())
+pub async fn pick_vault(app: AppHandle) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(app
+            .dialog()
+            .file()
+            .blocking_pick_folder()
+            .map(|p| p.to_string()))
+    })
+    .await
+    .map_err(|e| format!("dialog task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn pick_vaults_root() -> Result<Option<String>, String> {
-    Err("unresolved in Phase 3C.1: dialog picker belongs to Phase 3C.2+".to_string())
+pub async fn pick_vaults_root(app: AppHandle) -> Result<Option<String>, String> {
+    pick_vault(app).await
+}
+
+#[tauri::command]
+pub async fn pick_folder(app: AppHandle) -> Result<Option<String>, String> {
+    pick_vault(app).await
+}
+
+#[tauri::command]
+pub async fn pick_files(app: AppHandle) -> Result<Option<Vec<String>>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(app
+            .dialog()
+            .file()
+            .blocking_pick_files()
+            .map(|paths| paths.into_iter().map(|p| p.to_string()).collect()))
+    })
+    .await
+    .map_err(|e| format!("dialog task failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn save_file(app: AppHandle, default_name: String) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok(app
+            .dialog()
+            .file()
+            .set_file_name(default_name)
+            .blocking_save_file()
+            .map(|p| p.to_string()))
+    })
+    .await
+    .map_err(|e| format!("dialog task failed: {e}"))?
 }
 
 #[tauri::command]
