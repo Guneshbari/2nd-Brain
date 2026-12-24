@@ -4,14 +4,36 @@ use std::path::Path;
 use std::sync::mpsc;
 use std::thread;
 
-#[derive(Debug, Clone, Serialize)]
-pub struct FilesChangedPayload {
-    pub changes: Vec<String>,
-    pub ignored: Vec<String>,
-    pub epoch: u64,
+/// Verified `files-changed` item shape from original `index-DmslMJJJ.js`:
+/// `{ path, kind: "modified" | "removed" | "tree", gone?: boolean, unchanged?: boolean }`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FileChange {
+    pub path: String,
+    pub kind: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gone: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unchanged: Option<bool>,
 }
 
-#[derive(Debug, Clone, Serialize)]
+/// Verified `files-changed` event payload from `sG` in `index-DmslMJJJ.js`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct FilesChangedPayload {
+    pub changes: Vec<FileChange>,
+    pub ignored: Vec<String>,
+    pub rules_file: bool,
+}
+
+/// Verified `files-indexed` event payload from `rG` in `index-DmslMJJJ.js`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct FilesIndexedPayload {
+    pub paths: Vec<String>,
+}
+
+/// Verified `index-ready` event payload from `Wme` in `index-DmslMJJJ.js`.
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 pub struct IndexReadyPayload {
     pub epoch: u64,
     pub ok: bool,
@@ -29,6 +51,10 @@ impl std::fmt::Debug for VaultWatcher {
     }
 }
 
+fn is_rules_file(rel: &str) -> bool {
+    rel == ".benaiosignore" || rel == ".context/sync-rules.json"
+}
+
 fn should_ignore_rel(rel: &str) -> bool {
     if rel.is_empty() {
         return true;
@@ -40,17 +66,18 @@ fn should_ignore_rel(rel: &str) -> bool {
     file_name.starts_with(".tmp.") && file_name.ends_with(".part")
 }
 
-fn is_relevant_event(kind: &EventKind) -> bool {
-    matches!(
-        kind,
-        EventKind::Create(_) | EventKind::Modify(_) | EventKind::Remove(_)
-    )
+fn change_kind_for(kind: &EventKind) -> Option<&'static str> {
+    match kind {
+        EventKind::Create(_) | EventKind::Modify(_) => Some("modified"),
+        EventKind::Remove(_) => Some("removed"),
+        _ => None,
+    }
 }
 
 impl VaultWatcher {
     pub fn start(
         vault_root: &Path,
-        on_changes: impl Fn(Vec<String>, Vec<String>) + Send + 'static,
+        on_changes: impl Fn(FilesChangedPayload) + Send + 'static,
     ) -> Result<Self, String> {
         let root = std::fs::canonicalize(vault_root).unwrap_or_else(|_| vault_root.to_path_buf());
         let root_for_thread = root.clone();
@@ -70,30 +97,46 @@ impl VaultWatcher {
                 let Ok(event) = res else {
                     continue;
                 };
-                if !is_relevant_event(&event.kind) {
+                let Some(kind) = change_kind_for(&event.kind) else {
                     continue;
-                }
+                };
                 let mut changes = Vec::new();
                 let mut ignored = Vec::new();
+                let mut rules_file = false;
+
                 for path in event.paths {
                     let Ok(rel) = path.strip_prefix(&root_for_thread) else {
                         continue;
                     };
                     let rel_str = rel.to_string_lossy().replace('\\', "/");
+                    if is_rules_file(&rel_str) {
+                        rules_file = true;
+                        continue;
+                    }
                     if should_ignore_rel(&rel_str) {
                         if !rel_str.is_empty() {
                             ignored.push(rel_str);
                         }
                         continue;
                     }
-                    changes.push(rel_str);
+                    changes.push(FileChange {
+                        path: rel_str,
+                        kind: kind.to_string(),
+                        gone: if kind == "removed" { Some(true) } else { None },
+                        unchanged: None,
+                    });
                 }
-                if !changes.is_empty() || !ignored.is_empty() {
-                    changes.sort();
+
+                if !changes.is_empty() || !ignored.is_empty() || rules_file {
+                    changes.sort_by(|a, b| a.path.cmp(&b.path).then_with(|| a.kind.cmp(&b.kind)));
                     changes.dedup();
                     ignored.sort();
                     ignored.dedup();
-                    on_changes(changes, ignored);
+                    on_changes(FilesChangedPayload {
+                        changes,
+                        ignored,
+                        rules_file,
+                    });
                 }
             }
         });
@@ -109,34 +152,46 @@ mod tests {
     use tempfile::TempDir;
 
     #[test]
-    fn watcher_detects_note_creation_and_ignores_context_internals() {
+    fn watcher_emits_structured_file_changes_and_rules_flag() {
         let tmp = TempDir::new().unwrap();
         std::fs::create_dir_all(tmp.path().join(".context")).unwrap();
 
-        let (tx, rx) = mpsc::channel::<(Vec<String>, Vec<String>)>();
-        let _watcher = VaultWatcher::start(tmp.path(), move |changes, ignored| {
-            let _ = tx.send((changes, ignored));
+        let (tx, rx) = mpsc::channel::<FilesChangedPayload>();
+        let _watcher = VaultWatcher::start(tmp.path(), move |payload| {
+            let _ = tx.send(payload);
         })
         .unwrap();
 
-        // Write a .context file (should be ignored) and a note file (should appear in changes).
+        // `.context/index.db` must be ignored; `.benaiosignore` sets `rulesFile: true`.
         std::fs::write(tmp.path().join(".context/state.json"), "{}").unwrap();
+        std::fs::write(tmp.path().join(".benaiosignore"), "*.tmp\n").unwrap();
         std::fs::write(tmp.path().join("hello.md"), "# Hello").unwrap();
 
         let mut saw_hello = false;
+        let mut saw_rules = false;
         let deadline = std::time::Instant::now() + Duration::from_secs(3);
-        while std::time::Instant::now() < deadline {
+        while std::time::Instant::now() < deadline && !(saw_hello && saw_rules) {
             match rx.recv_timeout(Duration::from_millis(200)) {
-                Ok((changes, _ignored)) => {
-                    assert!(!changes.iter().any(|c| c.starts_with(".context")));
-                    if changes.iter().any(|c| c == "hello.md") {
+                Ok(payload) => {
+                    assert!(!payload
+                        .changes
+                        .iter()
+                        .any(|c| c.path.starts_with(".context")));
+                    if payload.rules_file {
+                        saw_rules = true;
+                    }
+                    if payload
+                        .changes
+                        .iter()
+                        .any(|c| c.path == "hello.md" && c.kind == "modified")
+                    {
                         saw_hello = true;
-                        break;
                     }
                 }
                 Err(_) => continue,
             }
         }
-        assert!(saw_hello, "watcher did not emit hello.md change");
+        assert!(saw_hello, "watcher did not emit hello.md FileChange");
+        assert!(saw_rules, "watcher did not emit rulesFile=true");
     }
 }

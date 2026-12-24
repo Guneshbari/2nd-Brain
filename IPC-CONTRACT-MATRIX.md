@@ -13,8 +13,8 @@
 | `cancel_agent` | `{runId:t}` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
 | `clear_last_vault` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `clear_yjs_doc` | `{docId:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `clipboard_clear_if` | `{expectedSha256:t}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
-| `clipboard_write` | `{text:t,html:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
+| `clipboard_clear_if` | `{expectedSha256:t}` | Yes | Implemented | Yes | Reconstructed (Stage 1.1) | Verified |
+| `clipboard_write` | `{text:t,html:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1.1) | Partial (JS ignores return) |
 | `content_evidence` | `{docIds:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `create_folder` | `{parent:t,name:e,expectedEpoch:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `create_note` | `{parent:t,name:e,expectedEpoch:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |

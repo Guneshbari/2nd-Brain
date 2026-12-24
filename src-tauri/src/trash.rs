@@ -69,16 +69,17 @@ fn validate_stamp(stamp: &str) -> Result<(), String> {
 
 fn validate_trash_rel(rel_path: &str) -> Result<PathBuf, String> {
     if rel_path.is_empty() || rel_path.contains('\0') || rel_path.contains('\\') {
-        return Err("invalid trash relative path".to_string());
+        return Err("invalid recovery copy path".to_string());
     }
     let p = Path::new(rel_path);
     if p.is_absolute() {
-        return Err("invalid trash relative path".to_string());
+        return Err("invalid recovery copy path".to_string());
     }
     for comp in p.components() {
         match comp {
             Component::Normal(_) | Component::CurDir => {}
-            _ => return Err("invalid trash relative path".to_string()),
+            Component::ParentDir => return Err("path traversal ('..') is not allowed".to_string()),
+            _ => return Err("invalid recovery copy path".to_string()),
         }
     }
     Ok(p.to_path_buf())
@@ -88,7 +89,9 @@ fn resolve_copy_path(vault_root: &Path, stamp: &str, rel_path: &str) -> Result<P
     validate_stamp(stamp)?;
     let rel = validate_trash_rel(rel_path)?;
     let dir = ensure_safe_trash_dir(vault_root, false)?
-        .ok_or_else(|| "recovery copy is not a file".to_string())?;
+        .ok_or_else(|| "recovery copy not found".to_string())?;
+    let canon_dir = std::fs::canonicalize(&dir)
+        .map_err(|e| format!("failed to canonicalize trash directory: {e}"))?;
     let stamp_dir = dir.join(stamp);
     if let Ok(meta) = std::fs::symlink_metadata(&stamp_dir) {
         if meta.file_type().is_symlink() {
@@ -108,18 +111,29 @@ fn resolve_copy_path(vault_root: &Path, stamp: &str, rel_path: &str) -> Result<P
         }
     }
 
-    let meta =
-        std::fs::symlink_metadata(&cur).map_err(|_| "recovery copy is not a file".to_string())?;
+    let meta = match std::fs::symlink_metadata(&cur) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Err("recovery copy not found".to_string());
+        }
+        Err(e) => return Err(format!("failed to inspect recovery copy: {e}")),
+    };
     if meta.file_type().is_symlink() {
         return Err("refusing a recovery copy behind a symlink".to_string());
     }
     if !meta.is_file() {
         return Err("recovery copy is not a file".to_string());
     }
+    let canon_cur = std::fs::canonicalize(&cur)
+        .map_err(|e| format!("failed to canonicalize recovery copy: {e}"))?;
+    if !canon_cur.starts_with(&canon_dir) {
+        return Err("recovery copy escapes the trash".to_string());
+    }
     Ok(cur)
 }
 
 /// Saves a recovery copy of an existing vault file under `.context/trash/<stamp>/<rel_path>`.
+/// Avoids overwriting an existing copy when two deletes happen within the same millisecond.
 pub fn save_trash_copy(vault_root: &Path, rel_path: &str, src: &Path) -> Result<TrashCopy, String> {
     let rel = validate_trash_rel(rel_path)?;
     let src_meta = std::fs::symlink_metadata(src)
@@ -133,12 +147,21 @@ pub fn save_trash_copy(vault_root: &Path, rel_path: &str, src: &Path) -> Result<
 
     let dir = ensure_safe_trash_dir(vault_root, true)?
         .ok_or_else(|| ".context/trash is not a directory".to_string())?;
-    let stamp = SystemTime::now()
+    let base_stamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()
         .as_millis()
         .to_string();
-    let dst = dir.join(&stamp).join(&rel);
+
+    let mut stamp = base_stamp.clone();
+    let mut dst = dir.join(&stamp).join(&rel);
+    let mut suffix = 1u64;
+    while dst.exists() {
+        stamp = format!("{base_stamp}-{suffix}");
+        dst = dir.join(&stamp).join(&rel);
+        suffix += 1;
+    }
+
     if let Some(parent) = dst.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|e| format!("failed to create trash copy directory: {e}"))?;
@@ -195,7 +218,8 @@ pub fn list_trash_copies(vault_root: &Path) -> Result<Vec<TrashCopy>, String> {
 
 pub fn read_trash_copy(vault_root: &Path, stamp: &str, rel_path: &str) -> Result<String, String> {
     let path = resolve_copy_path(vault_root, stamp, rel_path)?;
-    std::fs::read_to_string(&path).map_err(|e| format!("failed to read trash copy: {e}"))
+    let bytes = std::fs::read(&path).map_err(|e| format!("failed to read trash copy: {e}"))?;
+    String::from_utf8(bytes).map_err(|_| "recovery copy is not text".to_string())
 }
 
 pub fn delete_trash_copy(vault_root: &Path, stamp: &str, rel_path: &str) -> Result<(), String> {
@@ -399,5 +423,62 @@ mod tests {
         assert!(issues.iter().any(|i| i.kind == "stale-index"));
         assert!(issues.iter().any(|i| i.kind == "broken-links"));
         assert!(issues.iter().any(|i| i.kind == "illegal-names"));
+    }
+
+    #[test]
+    fn read_trash_copy_distinguishes_missing_traversal_and_binary() {
+        let tmp = TempDir::new().unwrap();
+        assert_eq!(
+            read_trash_copy(tmp.path(), "123", "missing.md").unwrap_err(),
+            "recovery copy not found"
+        );
+        assert_eq!(
+            read_trash_copy(tmp.path(), "123", "../escape.md").unwrap_err(),
+            "path traversal ('..') is not allowed"
+        );
+
+        let bin = tmp.path().join("image.bin");
+        std::fs::write(&bin, [0xff, 0xfe, 0x00, 0x01]).unwrap();
+        let saved = save_trash_copy(tmp.path(), "image.bin", &bin).unwrap();
+        assert_eq!(
+            read_trash_copy(tmp.path(), &saved.stamp, &saved.rel_path).unwrap_err(),
+            "recovery copy is not text"
+        );
+    }
+
+    #[test]
+    fn save_trash_copy_avoids_same_ms_collision() {
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("dup.md");
+        std::fs::write(&src, "first").unwrap();
+        let first = save_trash_copy(tmp.path(), "dup.md", &src).unwrap();
+        std::fs::write(&src, "second").unwrap();
+        let second = save_trash_copy(tmp.path(), "dup.md", &src).unwrap();
+        assert_ne!(first.stamp, second.stamp);
+        assert_eq!(
+            read_trash_copy(tmp.path(), &first.stamp, "dup.md").unwrap(),
+            "first"
+        );
+        assert_eq!(
+            read_trash_copy(tmp.path(), &second.stamp, "dup.md").unwrap(),
+            "second"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn refuses_nested_symlinked_recovery_copy() {
+        let tmp = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let secret = outside.path().join("secret.md");
+        std::fs::write(&secret, "secret").unwrap();
+        let nested = tmp.path().join(".context/trash/999/sub");
+        std::fs::create_dir_all(&nested).unwrap();
+        std::os::unix::fs::symlink(&secret, nested.join("linked.md")).unwrap();
+
+        assert_eq!(
+            read_trash_copy(tmp.path(), "999", "sub/linked.md").unwrap_err(),
+            "refusing a recovery copy behind a symlink"
+        );
     }
 }

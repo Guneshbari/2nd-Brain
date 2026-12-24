@@ -5,7 +5,7 @@ use crate::index::{self, GraphEdge, NoteMeta, NoteQuery, NoteSearchHit, TreeEntr
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use crate::state::{AppState, InnerState, VaultSummary};
 use crate::trash::{self, TrashCopy};
-use crate::watcher::{FilesChangedPayload, IndexReadyPayload, VaultWatcher};
+use crate::watcher::{FilesIndexedPayload, IndexReadyPayload, VaultWatcher};
 use crate::yjs::{self, DiskDriftEntry, YjsState};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -176,34 +176,49 @@ pub fn open_vault(
 
     let app_for_watcher = app.clone();
     let vault_for_watcher = vault_path.clone();
-    let watcher = VaultWatcher::start(&vault_path, move |changes, ignored| {
-        let should_reindex = changes.iter().any(|rel| {
-            let ext = std::path::Path::new(rel)
-                .extension()
-                .and_then(|s| s.to_str())
-                .map(|s| s.to_ascii_lowercase());
-            matches!(ext.as_deref(), Some("md" | "mdx" | "txt" | "htm" | "html"))
-        });
-        if should_reindex {
+    let watcher = match VaultWatcher::start(&vault_path, move |payload| {
+        let note_paths: Vec<String> = payload
+            .changes
+            .iter()
+            .filter(|c| {
+                let ext = std::path::Path::new(&c.path)
+                    .extension()
+                    .and_then(|s| s.to_str())
+                    .map(|s| s.to_ascii_lowercase());
+                matches!(ext.as_deref(), Some("md" | "mdx" | "txt" | "htm" | "html"))
+            })
+            .map(|c| c.path.clone())
+            .collect();
+
+        if !note_paths.is_empty() {
+            let mut reindexed = false;
             let app_state = app_for_watcher.state::<AppState>();
             if let Ok(mut g) = app_state.0.lock() {
                 if g.current_vault.as_ref().map(|v| v.epoch) == Some(epoch) {
                     if let Some(db_mut) = g.db.as_mut() {
-                        let _ = index::index_vault(db_mut, &vault_for_watcher);
+                        match index::index_vault(db_mut, &vault_for_watcher) {
+                            Ok(_) => reindexed = true,
+                            Err(e) => eprintln!("[watcher] index failed for vault: {e}"),
+                        }
                     }
                 }
             };
+            if reindexed {
+                let _ = app_for_watcher
+                    .emit("files-indexed", FilesIndexedPayload { paths: note_paths });
+            }
         }
-        let _ = app_for_watcher.emit(
-            "files-changed",
-            FilesChangedPayload {
-                changes,
-                ignored,
-                epoch,
-            },
-        );
-    })
-    .ok();
+        let _ = app_for_watcher.emit("files-changed", payload);
+    }) {
+        Ok(w) => Some(w),
+        Err(e) => {
+            eprintln!(
+                "[watcher] failed to start for {}: {e}",
+                vault_path.display()
+            );
+            None
+        }
+    };
 
     guard.vault_root = Some(vault_path);
     guard.db = Some(db);
@@ -214,6 +229,7 @@ pub fn open_vault(
     guard.recent_vaults.insert(0, summary.clone());
     drop(guard);
 
+    let _ = app.emit("vault-opened", &summary);
     let _ = app.emit(
         "index-ready",
         IndexReadyPayload {
@@ -383,6 +399,15 @@ pub fn write_note_if_missing(
     index::write_note_if_missing(db, &root, &path, &content, doc_id.as_deref())
 }
 
+fn delete_path_inner(db: &mut Database, root: &std::path::Path, path: &str) -> Result<(), String> {
+    let abs = validate_rel_path(root, path)?;
+    folder_safety::validate_delete_target(&abs)?;
+    if abs.is_file() {
+        trash::save_trash_copy(root, path, &abs)?;
+    }
+    index::delete_note(db, root, path)
+}
+
 #[tauri::command]
 pub fn delete_path(
     state: State<'_, AppState>,
@@ -392,12 +417,7 @@ pub fn delete_path(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    let abs = validate_rel_path(&root, &path)?;
-    folder_safety::validate_delete_target(&abs)?;
-    if abs.is_file() {
-        let _ = trash::save_trash_copy(&root, &path, &abs);
-    }
-    index::delete_note(db, &root, &path)
+    delete_path_inner(db, &root, &path)
 }
 
 #[tauri::command]
@@ -907,12 +927,11 @@ pub async fn pick_files(app: AppHandle) -> Result<Option<Vec<String>>, String> {
 #[tauri::command]
 pub async fn save_file(app: AppHandle, default_name: String) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        Ok(app
-            .dialog()
-            .file()
-            .set_file_name(default_name)
-            .blocking_save_file()
-            .map(|p| p.to_string()))
+        let mut dialog = app.dialog().file();
+        if !default_name.is_empty() {
+            dialog = dialog.set_file_name(default_name);
+        }
+        Ok(dialog.blocking_save_file().map(|p| p.to_string()))
     })
     .await
     .map_err(|e| format!("dialog task failed: {e}"))?
@@ -982,5 +1001,23 @@ mod tests {
         assert!(check_epoch(&inner, Some(2))
             .unwrap_err()
             .contains("vault_mismatch"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_path_aborts_when_trash_recovery_copy_fails() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let outside = tempfile::TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let note = tmp.path().join("important.md");
+        std::fs::write(&note, "keep me safe").unwrap();
+        index::index_vault(&mut db, tmp.path()).unwrap();
+
+        // Replace .context/trash with a symlink so save_trash_copy fails.
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join(".context/trash")).unwrap();
+        let err = delete_path_inner(&mut db, tmp.path(), "important.md").unwrap_err();
+        assert_eq!(err, "refusing a trash directory behind a symlink");
+        // Original note must remain untouched on disk.
+        assert!(note.is_file());
     }
 }
