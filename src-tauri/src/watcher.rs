@@ -1,3 +1,4 @@
+use notify::event::{CreateKind, RemoveKind};
 use notify::{Event, EventKind, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
 use std::path::Path;
@@ -66,10 +67,28 @@ fn should_ignore_rel(rel: &str) -> bool {
     file_name.starts_with(".tmp.") && file_name.ends_with(".part")
 }
 
-fn change_kind_for(kind: &EventKind) -> Option<&'static str> {
+fn classify_change(
+    kind: &EventKind,
+    abs_path: &Path,
+    rel_str: &str,
+) -> Option<(String, Option<bool>)> {
     match kind {
-        EventKind::Create(_) | EventKind::Modify(_) => Some("modified"),
-        EventKind::Remove(_) => Some("removed"),
+        EventKind::Create(CreateKind::Folder) => Some(("tree".to_string(), None)),
+        EventKind::Remove(RemoveKind::Folder) => Some(("tree".to_string(), Some(true))),
+        EventKind::Create(_) | EventKind::Modify(_) => {
+            if abs_path.is_dir() {
+                Some(("tree".to_string(), None))
+            } else {
+                Some(("modified".to_string(), None))
+            }
+        }
+        EventKind::Remove(_) => {
+            if rel_str.is_empty() {
+                Some(("tree".to_string(), Some(true)))
+            } else {
+                Some(("removed".to_string(), Some(true)))
+            }
+        }
         _ => None,
     }
 }
@@ -97,9 +116,6 @@ impl VaultWatcher {
                 let Ok(event) = res else {
                     continue;
                 };
-                let Some(kind) = change_kind_for(&event.kind) else {
-                    continue;
-                };
                 let mut changes = Vec::new();
                 let mut ignored = Vec::new();
                 let mut rules_file = false;
@@ -113,16 +129,30 @@ impl VaultWatcher {
                         rules_file = true;
                         continue;
                     }
+                    // Vault root removal (`path == ""`, `kind == "tree"`, `gone == true`) is significant.
+                    if rel_str.is_empty() && matches!(event.kind, EventKind::Remove(_)) {
+                        changes.push(FileChange {
+                            path: String::new(),
+                            kind: "tree".to_string(),
+                            gone: Some(true),
+                            unchanged: None,
+                        });
+                        continue;
+                    }
                     if should_ignore_rel(&rel_str) {
                         if !rel_str.is_empty() {
                             ignored.push(rel_str);
                         }
                         continue;
                     }
+                    let Some((change_kind, gone)) = classify_change(&event.kind, &path, &rel_str)
+                    else {
+                        continue;
+                    };
                     changes.push(FileChange {
                         path: rel_str,
-                        kind: kind.to_string(),
-                        gone: if kind == "removed" { Some(true) } else { None },
+                        kind: change_kind,
+                        gone,
                         unchanged: None,
                     });
                 }
@@ -193,5 +223,40 @@ mod tests {
         }
         assert!(saw_hello, "watcher did not emit hello.md FileChange");
         assert!(saw_rules, "watcher did not emit rulesFile=true");
+    }
+
+    #[test]
+    fn watcher_emits_tree_kind_for_directory_create_and_remove() {
+        let tmp = TempDir::new().unwrap();
+        let (tx, rx) = mpsc::channel::<FilesChangedPayload>();
+        let _watcher = VaultWatcher::start(tmp.path(), move |payload| {
+            let _ = tx.send(payload);
+        })
+        .unwrap();
+
+        let dir = tmp.path().join("notes-folder");
+        std::fs::create_dir(&dir).unwrap();
+        std::fs::remove_dir(&dir).unwrap();
+
+        let mut saw_tree_create = false;
+        let mut saw_tree_remove = false;
+        let deadline = std::time::Instant::now() + Duration::from_secs(3);
+        while std::time::Instant::now() < deadline && !(saw_tree_create && saw_tree_remove) {
+            match rx.recv_timeout(Duration::from_millis(200)) {
+                Ok(payload) => {
+                    for c in &payload.changes {
+                        if c.path == "notes-folder" && c.kind == "tree" && c.gone.is_none() {
+                            saw_tree_create = true;
+                        }
+                        if c.path == "notes-folder" && c.kind == "tree" && c.gone == Some(true) {
+                            saw_tree_remove = true;
+                        }
+                    }
+                }
+                Err(_) => continue,
+            }
+        }
+        assert!(saw_tree_create, "watcher did not emit tree create event");
+        assert!(saw_tree_remove, "watcher did not emit tree remove event");
     }
 }

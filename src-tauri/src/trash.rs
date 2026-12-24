@@ -1,5 +1,7 @@
 use crate::db::Database;
 use serde::{Deserialize, Serialize};
+use std::fs::OpenOptions;
+use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 use walkdir::WalkDir;
@@ -153,20 +155,40 @@ pub fn save_trash_copy(vault_root: &Path, rel_path: &str, src: &Path) -> Result<
         .as_millis()
         .to_string();
 
-    let mut stamp = base_stamp.clone();
-    let mut dst = dir.join(&stamp).join(&rel);
-    let mut suffix = 1u64;
-    while dst.exists() {
-        stamp = format!("{base_stamp}-{suffix}");
-        dst = dir.join(&stamp).join(&rel);
-        suffix += 1;
-    }
+    let mut suffix = 0u64;
+    let (stamp, dst, mut dst_file) = loop {
+        let candidate_stamp = if suffix == 0 {
+            base_stamp.clone()
+        } else {
+            format!("{base_stamp}-{suffix}")
+        };
+        let candidate_dst = dir.join(&candidate_stamp).join(&rel);
+        if let Some(parent) = candidate_dst.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create trash copy directory: {e}"))?;
+        }
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&candidate_dst)
+        {
+            Ok(f) => break (candidate_stamp, candidate_dst, f),
+            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => {
+                suffix += 1;
+            }
+            Err(e) => return Err(format!("failed to copy to trash: {e}")),
+        }
+    };
 
-    if let Some(parent) = dst.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|e| format!("failed to create trash copy directory: {e}"))?;
-    }
-    let bytes = std::fs::copy(src, &dst).map_err(|e| format!("failed to copy to trash: {e}"))?;
+    let mut src_file =
+        std::fs::File::open(src).map_err(|e| format!("failed to copy to trash: {e}"))?;
+    let bytes = match io::copy(&mut src_file, &mut dst_file) {
+        Ok(n) => n,
+        Err(e) => {
+            let _ = std::fs::remove_file(&dst);
+            return Err(format!("failed to copy to trash: {e}"));
+        }
+    };
     Ok(TrashCopy {
         stamp,
         rel_path: rel.to_string_lossy().replace('\\', "/"),
@@ -463,6 +485,40 @@ mod tests {
             read_trash_copy(tmp.path(), &second.stamp, "dup.md").unwrap(),
             "second"
         );
+    }
+
+    #[test]
+    fn save_trash_copy_is_race_safe_under_concurrent_same_ms_writes() {
+        use std::sync::{Arc, Barrier};
+        use std::thread;
+
+        let tmp = Arc::new(TempDir::new().unwrap());
+        let src = tmp.path().join("concurrent.md");
+        std::fs::write(&src, "shared content").unwrap();
+        let src = Arc::new(src);
+        let barrier = Arc::new(Barrier::new(8));
+
+        let handles: Vec<_> = (0..8)
+            .map(|_| {
+                let t = Arc::clone(&tmp);
+                let s = Arc::clone(&src);
+                let b = Arc::clone(&barrier);
+                thread::spawn(move || {
+                    b.wait();
+                    save_trash_copy(t.path(), "concurrent.md", &s).unwrap()
+                })
+            })
+            .collect();
+
+        let copies: Vec<_> = handles.into_iter().map(|h| h.join().unwrap()).collect();
+        let stamps: std::collections::HashSet<_> = copies.iter().map(|c| &c.stamp).collect();
+        assert_eq!(stamps.len(), 8);
+        for c in &copies {
+            assert_eq!(
+                read_trash_copy(tmp.path(), &c.stamp, "concurrent.md").unwrap(),
+                "shared content"
+            );
+        }
     }
 
     #[cfg(unix)]
