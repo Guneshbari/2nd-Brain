@@ -5,6 +5,10 @@
  *   - `Gpe` -> `decodeYjsStateFrame`
  *   - `Tme` -> `decodeLastUpdateId`
  *   - `Kpe` -> `decodeStateVectorsFrame`
+ *
+ * Includes explicit bounds checks before every `DataView` read so malformed
+ * frames fail with deterministic `"binary ipc: ..."` errors instead of
+ * native `RangeError`s.
  */
 
 export const LAST_UPDATE_TRAILER_BYTES = 9;
@@ -36,8 +40,11 @@ export function encodeG1Frame(meta: unknown, ...chunks: Uint8Array[]): Uint8Arra
   return frame;
 }
 
-/** Exact port of `Gpe(buf)`. */
+/** Bounds-checked port of `Gpe(buf)`. */
 export function decodeYjsStateFrame(buf: ArrayBuffer): Omit<DecodedYjsState, "lastUpdateId"> {
+  if (buf.byteLength < 5) {
+    throw new Error("binary ipc: truncated frame");
+  }
   const view = new DataView(buf);
   let offset = 0;
   const hasSnapshot = view.getUint8(offset) === 1;
@@ -50,10 +57,16 @@ export function decodeYjsStateFrame(buf: ArrayBuffer): Omit<DecodedYjsState, "la
   const snapshot = hasSnapshot ? new Uint8Array(buf, offset, snapLen) : null;
   offset += snapLen;
 
+  if (offset + 4 > buf.byteLength) {
+    throw new Error("binary ipc: truncated frame");
+  }
   const updateCount = view.getUint32(offset, true);
   offset += 4;
   const updates = new Array<Uint8Array>(updateCount);
   for (let i = 0; i < updateCount; i++) {
+    if (offset + 4 > buf.byteLength) {
+      throw new Error("binary ipc: truncated frame");
+    }
     const len = view.getUint32(offset, true);
     offset += 4;
     if (offset + len > buf.byteLength) {
@@ -83,8 +96,11 @@ export function decodeLoadYjsState(buf: ArrayBuffer): DecodedYjsState {
   };
 }
 
-/** Exact port of `Kpe(buf)`. */
+/** Bounds-checked port of `Kpe(buf)`. */
 export function decodeStateVectorsFrame(buf: ArrayBuffer): StateVectorEntry[] {
+  if (buf.byteLength < 4) {
+    throw new Error("binary ipc: truncated frame");
+  }
   const view = new DataView(buf);
   const decoder = new TextDecoder();
   let offset = 0;
@@ -92,6 +108,9 @@ export function decodeStateVectorsFrame(buf: ArrayBuffer): StateVectorEntry[] {
   offset += 4;
   const out = new Array<StateVectorEntry>(count);
   for (let i = 0; i < count; i++) {
+    if (offset + 4 > buf.byteLength) {
+      throw new Error("binary ipc: truncated frame");
+    }
     const idLen = view.getUint32(offset, true);
     offset += 4;
     if (offset + idLen > buf.byteLength) {
@@ -99,6 +118,9 @@ export function decodeStateVectorsFrame(buf: ArrayBuffer): StateVectorEntry[] {
     }
     const docId = decoder.decode(new Uint8Array(buf, offset, idLen));
     offset += idLen;
+    if (offset + 4 > buf.byteLength) {
+      throw new Error("binary ipc: truncated frame");
+    }
     const svLen = view.getUint32(offset, true);
     offset += 4;
     if (offset + svLen > buf.byteLength) {

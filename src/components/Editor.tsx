@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Save } from "lucide-react";
 import * as Y from "yjs";
-import { EditorState } from "@codemirror/state";
+import { Annotation, ChangeSpec, EditorState } from "@codemirror/state";
 import {
   drawSelection,
   EditorView,
@@ -9,7 +9,7 @@ import {
   keymap,
   lineNumbers,
 } from "@codemirror/view";
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import {
   bracketMatching,
@@ -21,6 +21,8 @@ import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { ipc } from "../api/ipc";
 import { useAppState } from "../state/appStore";
 
+const ySyncOrigin = Annotation.define<symbol>();
+
 function applyTextDiff(yText: Y.Text, next: string) {
   const prev = yText.toString();
   if (prev === next) return;
@@ -31,7 +33,11 @@ function applyTextDiff(yText: Y.Text, next: string) {
   }
   let prevEnd = prev.length;
   let nextEnd = next.length;
-  while (prevEnd > start && nextEnd > start && prev.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)) {
+  while (
+    prevEnd > start &&
+    nextEnd > start &&
+    prev.charCodeAt(prevEnd - 1) === next.charCodeAt(nextEnd - 1)
+  ) {
     prevEnd--;
     nextEnd--;
   }
@@ -39,6 +45,14 @@ function applyTextDiff(yText: Y.Text, next: string) {
   if (nextEnd > start) yText.insert(start, next.slice(start, nextEnd));
 }
 
+/**
+ * CodeMirror 6 + Yjs editor aligned with verified `Editor-Cw8vL9CJ.js` lifecycle:
+ * - No CodeMirror `history()` extension; undo/redo is driven exclusively by `Y.UndoManager`.
+ * - Bidirectional `yText.observe` applies non-local Yjs deltas back into CodeMirror
+ *   annotated with `ySyncOrigin` to prevent echo loops.
+ * - Remounts only when `activeFile.path`, `docId`, or `epoch` changes (never on
+ *   `noteContent` updates such as post-save refreshes).
+ */
 export const Editor: React.FC = () => {
   const { vault, activeFile, noteContent, saveCurrentNote } = useAppState();
   const hostRef = useRef<HTMLDivElement | null>(null);
@@ -46,9 +60,14 @@ export const Editor: React.FC = () => {
   const ydocRef = useRef<Y.Doc | null>(null);
   const undoMgrRef = useRef<Y.UndoManager | null>(null);
   const lastUpdateIdRef = useRef<number | null>(null);
+  const initialContentRef = useRef<string>(noteContent);
   const [dirty, setDirty] = useState(false);
 
+  // Keep latest noteContent available at mount time without triggering remounts on change.
+  initialContentRef.current = noteContent;
+
   const docId = activeFile?.id ?? activeFile?.path ?? null;
+  const activePath = activeFile?.path ?? null;
   const epoch = vault?.epoch ?? null;
 
   const persistSnapshot = async () => {
@@ -70,19 +89,43 @@ export const Editor: React.FC = () => {
   };
 
   useEffect(() => {
-    if (!hostRef.current || !activeFile || !docId) return;
+    if (!hostRef.current || !activePath || !docId) return;
 
     let cancelled = false;
+    const localToken = Symbol("cm-local");
     const ydoc = new Y.Doc();
     const yText = ydoc.getText("content");
-    const undoMgr = new Y.UndoManager(yText, { trackedOrigins: new Set(["cm-local"]) });
+    const undoMgr = new Y.UndoManager(yText, { trackedOrigins: new Set([localToken]) });
     ydocRef.current = ydoc;
     undoMgrRef.current = undoMgr;
     lastUpdateIdRef.current = null;
 
     let suppressYUpdate = true;
+
+    const onYTextChange = (event: Y.YTextEvent, transaction: Y.Transaction) => {
+      if (transaction.origin === localToken) return;
+      const view = viewRef.current;
+      if (!view) return;
+      const changes: ChangeSpec[] = [];
+      let index = 0;
+      for (const op of event.delta) {
+        if (op.insert != null && typeof op.insert === "string") {
+          changes.push({ from: index, to: index, insert: op.insert });
+        } else if (op.delete != null) {
+          changes.push({ from: index, to: index + op.delete, insert: "" });
+          index += op.delete;
+        } else if (op.retain != null) {
+          index += op.retain;
+        }
+      }
+      if (changes.length > 0) {
+        view.dispatch({ changes, annotations: ySyncOrigin.of(localToken) });
+      }
+    };
+    yText.observe(onYTextChange);
+
     const onYUpdate = (update: Uint8Array, origin: unknown) => {
-      if (suppressYUpdate || origin !== "cm-local") return;
+      if (suppressYUpdate || origin !== localToken) return;
       ipc.appendYjsUpdate(docId, update, epoch).catch(() => {
         // Ignore when persistence IPC is unavailable (e.g. unit tests / preview).
       });
@@ -101,7 +144,6 @@ export const Editor: React.FC = () => {
           drawSelection(),
           highlightActiveLine(),
           bracketMatching(),
-          history(),
           highlightSelectionMatches(),
           markdown(),
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
@@ -119,10 +161,6 @@ export const Editor: React.FC = () => {
               run: () => {
                 if (undoMgr.canUndo()) {
                   undoMgr.undo();
-                  const next = yText.toString();
-                  viewRef.current?.dispatch({
-                    changes: { from: 0, to: viewRef.current.state.doc.length, insert: next },
-                  });
                   return true;
                 }
                 return false;
@@ -133,29 +171,41 @@ export const Editor: React.FC = () => {
               run: () => {
                 if (undoMgr.canRedo()) {
                   undoMgr.redo();
-                  const next = yText.toString();
-                  viewRef.current?.dispatch({
-                    changes: { from: 0, to: viewRef.current.state.doc.length, insert: next },
-                  });
+                  return true;
+                }
+                return false;
+              },
+            },
+            {
+              key: "Mod-y",
+              run: () => {
+                if (undoMgr.canRedo()) {
+                  undoMgr.redo();
                   return true;
                 }
                 return false;
               },
             },
             ...defaultKeymap,
-            ...historyKeymap,
             ...searchKeymap,
             indentWithTab,
           ]),
           EditorView.updateListener.of((update) => {
             if (!update.docChanged) return;
+            const fromYSync = update.transactions.some(
+              (tr) => tr.annotation(ySyncOrigin) === localToken
+            );
+            if (fromYSync) return;
             const next = update.state.doc.toString();
             setDirty(true);
-            ydoc.transact(() => applyTextDiff(yText, next), "cm-local");
+            ydoc.transact(() => applyTextDiff(yText, next), localToken);
           }),
           EditorView.theme({
             "&": { height: "100%", fontSize: "14px", backgroundColor: "transparent" },
-            ".cm-scroller": { overflow: "auto", fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace" },
+            ".cm-scroller": {
+              overflow: "auto",
+              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+            },
             ".cm-content": { padding: "16px 20px" },
           }),
         ],
@@ -167,7 +217,7 @@ export const Editor: React.FC = () => {
     };
 
     (async () => {
-      let initial = noteContent;
+      let initial = initialContentRef.current;
       try {
         const persisted = await ipc.loadYjsState(docId, epoch);
         if (cancelled) return;
@@ -182,16 +232,17 @@ export const Editor: React.FC = () => {
           lastUpdateIdRef.current = persisted.lastUpdateId ?? null;
           initial = yText.toString();
         } else {
-          ydoc.transact(() => yText.insert(0, noteContent), "init");
+          ydoc.transact(() => yText.insert(0, initialContentRef.current), "init");
         }
       } catch {
-        ydoc.transact(() => yText.insert(0, noteContent), "init");
+        ydoc.transact(() => yText.insert(0, initialContentRef.current), "init");
       }
       mountEditor(initial);
     })();
 
     return () => {
       cancelled = true;
+      yText.unobserve(onYTextChange);
       ydoc.off("update", onYUpdate);
       undoMgr.destroy();
       ydoc.destroy();
@@ -200,7 +251,8 @@ export const Editor: React.FC = () => {
       ydocRef.current = null;
       undoMgrRef.current = null;
     };
-  }, [activeFile?.path, docId, epoch, noteContent]);
+    // Intentionally excludes `noteContent` so post-save refreshes never remount the editor.
+  }, [activePath, docId, epoch]);
 
   if (!activeFile) {
     return (

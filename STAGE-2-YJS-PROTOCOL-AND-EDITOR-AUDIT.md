@@ -43,23 +43,28 @@ repeat entry_count times:
 ```
 - JS `Kpe` returns `Array<{ docId: string, stateVector: Uint8Array }>`.
 
-### 1.4 Command Contract Comparison
+### 1.4 Command Contract Comparison (Pre-Stage-2 Baseline vs Final Stage 2.1 Status)
 
-| Command | Original Request Contract | Original Response | Current Stage 1.1.1 Status | Gap |
+| Command | Original Request Contract | Original Response | Pre-Stage-2 Baseline (1b07a48) | Final Stage 2.1 Status |
 |---|---|---|---|---|
-| `load_yjs_state` | JSON `{ docId, expectedEpoch }` | Binary `Gpe` + `Tme` | JSON `{ snapshot, stateVector, seq, updates }` (missing `lastUpdateId`) | Switch to binary `Response` + compute real `last_update_id` (`MAX(id)`). |
-| `append_yjs_update` | `G1({ docId, expectedEpoch }, updateBytes)` | `void` | JSON `{ docId, update: number[], expectedEpoch }` | Switch to raw `G1` decoder in Rust + encoder in TS. |
-| `save_yjs_snapshot` | `G1({ docId, expectedEpoch, snapshotLen, upTo }, snapshotBytes, stateVectorBytes)` | `void` (return unused by `Eme`) | JSON `{ docId, snapshot, stateVector, seq, compactUpToId }` | Switch to raw `G1` decoder (`upTo` maps to `compact_up_to_id`). |
-| `list_yjs_state_vectors` | JSON `{ expectedEpoch }` | Binary `Kpe` | JSON `Array<{ docId, stateVector, seq }>` | Switch to binary `Kpe` `Response`. |
-| `save_yjs_state_vectors` | `G1({ expectedEpoch, entries: Array<[docId, svLen]> }, ...svBytes)` | `void` | **Missing / unregistered** | Implement in `yjs.rs`, `commands.rs`, `lib.rs`, `ipc.ts`. |
-| `clear_yjs_doc` | JSON `{ docId, expectedEpoch }` | `void` | Implemented | Verified match. |
-| `prune_yjs_docs` | JSON `{ live, expectedEpoch }` | `number` | Implemented | Verified match (empty live-set guard preserved). |
+| `load_yjs_state` | JSON `{ docId, expectedEpoch }` | Binary `Gpe` + `Tme` | JSON (missing `lastUpdateId`) | **Implemented & verified** (`Response` + real `MAX(id)` trailer + bounds-checked TS decoder). |
+| `append_yjs_update` | `G1({ docId, expectedEpoch }, updateBytes)` | `void` | JSON args | **Implemented & verified** (`InvokeBody::Raw` + `encodeG1Frame`). |
+| `save_yjs_snapshot` | `G1({ docId, expectedEpoch, snapshotLen, upTo }, snapshotBytes, stateVectorBytes)` | `void` | JSON args | **Implemented & verified** (`InvokeBody::Raw` + `encodeG1Frame`). |
+| `list_yjs_state_vectors` | JSON `{ expectedEpoch }` | Binary `Kpe` | JSON array | **Implemented & verified** (`Response` + bounds-checked TS decoder). |
+| `save_yjs_state_vectors` | `G1({ expectedEpoch, entries: Array<[docId, svLen]> }, ...svBytes)` | `void` | Missing / unregistered | **Implemented & verified** (`yjs.rs`, `commands.rs`, `lib.rs`, `ipc.ts`). |
+| `clear_yjs_doc` | JSON `{ docId, expectedEpoch }` | `void` | Implemented | **Implemented & verified**. |
+| `prune_yjs_docs` | JSON `{ live, expectedEpoch }` | `number` | Implemented | **Implemented & verified** (empty live-set guard preserved). |
 
-## 2. Editor Audit (`Editor-Cw8vL9CJ.js`, `51,458` bytes)
-- Uses **CodeMirror 6** (`@codemirror/state`, `@codemirror/view`, `@codemirror/commands`, `@codemirror/lang-markdown`, `@codemirror/language`, `@codemirror/search`, `@codemirror/lint`) with:
-  - `lineNumbers` (optional), `history` / `UndoManager`, `fold`, `search`, `theme` (`cbk-theme` light/dark).
-  - **Yjs `Y.Doc`** collaborative document state backed by `load_yjs_state` (`nh`), `append_yjs_update` (`XY`), `save_yjs_snapshot` (`Eme`), `get_disk_base` (`Yf`), `set_disk_base` (`Mx`).
-  - Current `src/components/Editor.tsx` is a plain `<textarea>` calling `writeNote` with **no** CodeMirror 6 and **no** Yjs document lifecycle.
-- **Unresolved Unknowns (preserved):**
-  - All 5 Stage 1.1.1 unknowns remain documented in `STAGE-1.1-COMPATIBILITY-AUDIT.md`.
-  - Exact CodeMirror 6 custom decoration plugins inside minified `Editor-Cw8vL9CJ.js` (e.g., exact debounce intervals for snapshot compaction and inline frontmatter widget styling) are only partially inferred; Stage 2 will implement a clean, verified CodeMirror 6 + `yjs` + `Y.UndoManager` editor wired to the real binary Yjs IPC layer without inventing fake cloud sync behaviour.
+## 2. Editor Audit & Stage 2.1 Lifecycle Alignment (`Editor-Cw8vL9CJ.js`, `51,458` bytes)
+- Verified from `Editor-Cw8vL9CJ.js` (`y-codemirror.next` pattern):
+  - `this._ytext.observe(this._observer)` applies non-local `Y.Text` deltas back into CodeMirror annotated to prevent echo loops; `destroy()` calls `unobserve`.
+  - CodeMirror's own `history()` extension is **not** used; undo/redo is driven exclusively by `Y.UndoManager`.
+  - Editor mount lifecycle is keyed by document identity (`docId` / `activePath` / `epoch`), not `noteContent`.
+- **Stage 2.1 Corrections Applied (`src/components/Editor.tsx`):**
+  - Removed CodeMirror `history()` and `historyKeymap`; `Mod-z` / `Mod-Shift-z` / `Mod-y` call `Y.UndoManager` exclusively.
+  - Added bidirectional `yText.observe(onYTextChange)` applying non-local deltas back into `EditorView` with `ySyncOrigin` annotation; properly unobserves on cleanup.
+  - Removed `noteContent` from `useEffect` dependencies (uses `initialContentRef`) so post-save refreshes never destroy/remount `EditorView`, `Y.Doc`, or `Y.UndoManager`.
+  - Added lifecycle tests in `src/__tests__/editor.test.tsx` (no remount on `noteContent` update, reload on document switch, binary `G1` snapshot sent on Save).
+- **Still Partial / Unknown:**
+  - Custom CodeMirror decoration plugins (inline frontmatter/wikilink/callout widgets) and exact snapshot compaction debounce timer remain **Unknown**.
+  - All 5 Stage 1.1.1 unknowns remain preserved in `STAGE-1.1-COMPATIBILITY-AUDIT.md`.

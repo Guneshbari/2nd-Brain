@@ -1,7 +1,7 @@
 # Reconstruction Traceability Matrix
 
 **Target:** Agent Brain `0.1.127` (`desktop` `SHA-256: f02cc08fb009b98d16d580ca9f27777c82696d5675d463ca135678e94d80315d`)  
-**Status:** Stage 2 (Binary Yjs IPC Protocol & CodeMirror 6 Editor) Complete — 72 registered IPC handlers (65 implemented, 7 explicit stubs). Stage 1.1.1 unknowns preserved in `STAGE-1.1-COMPATIBILITY-AUDIT.md`.
+**Status:** Stage 2.1 (Editor Lifecycle & Binary Compatibility Closure) Complete — 72 registered IPC handlers (65 implemented, 7 explicit stubs). Binary Yjs IPC is **Verified**; CodeMirror 6 editor remains **Partial** (custom decorations & compaction debounce Unknown). Stage 1.1.1 unknowns preserved in `STAGE-1.1-COMPATIBILITY-AUDIT.md`.
 
 | Reconstructed Module | Original Subsystem | Ghidra Address(es) | REA Evidence ID(s) | Confidence | Notes / Differences |
 |---|---|---|---|---|---|
@@ -15,4 +15,4 @@
 | `src-tauri/src/skills_sync.rs` | `src/skills_sync.rs` | `0x260eb21` (15 xrefs) | `ghidra_decompiled_targets.json` | **Strong inference** | `SKILL.md`, 25 MiB cap, `.benaios-managed.json` atomic swap. |
 | `src-tauri/src/oauth.rs`, `keychain.rs` | `src/oauth.rs`, `src/keychain.rs` | `0x2616da0`, `0x21f6750`, `0x2418595`, `0x24fcb39` | `ev_e0ff7450...`, `ev_9f0a4c60...`, `ev_aab4743d...`, `ev_7e677b7a...` | **Verified** | `127.0.0.1:0` OAuth listener, `state` check, `keyring` + mock fallback. |
 | `src-tauri/src/yjs.rs`, `src/api/yjsBinary.ts` | `yjs_updates`, `yjs_snapshot`, `G1`/`Gpe`/`Kpe`/`Tme` | `.rodata` (`binary ipc:` errors) | `index-DmslMJJJ.js` | **Verified** | **Implemented (Stage 2).** Exact `G1`/`Gpe`/`Kpe`/`Tme` binary wire format, `last_update_id` (`MAX(id)`) trailer, `save_yjs_state_vectors`, and cross-layer round-trip/malformed-input tests. |
-| `src/components/Editor.tsx` | `Editor-Cw8vL9CJ.js` | — | `Editor-Cw8vL9CJ.js` (51 KB) | **Partial** | **Upgraded (Stage 2).** CodeMirror 6 + `yjs` `Y.Doc` + `Y.UndoManager` wired to binary Yjs IPC. Custom decoration plugins / exact compaction debounce remain Unknown. |
+| `src/components/Editor.tsx` | `Editor-Cw8vL9CJ.js` | — | `Editor-Cw8vL9CJ.js` (51 KB) | **Partial** | **Aligned (Stage 2.1).** Bidirectional `yText.observe` + `ySyncOrigin`, `Y.UndoManager`-only history (CM `history()` removed), stable mount across `noteContent` updates, lifecycle tests passing. Custom decoration plugins & compaction debounce remain Unknown. |

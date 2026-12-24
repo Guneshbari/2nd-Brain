@@ -76,6 +76,11 @@ describe("Binary Yjs IPC wire protocol (G1 / Gpe / Kpe / Tme)", () => {
     const decodedMeta = JSON.parse(new TextDecoder().decode(frame.slice(4, 4 + metaLen)));
     expect(decodedMeta).toEqual(meta);
     expect(Array.from(frame.slice(4 + metaLen))).toEqual([0xaa, 0xbb, 0xcc, 0xdd, 0xee]);
+
+    // Empty chunks round-trip
+    const emptyChunkFrame = encodeG1Frame({ docId: "empty" });
+    const emLen = new DataView(emptyChunkFrame.buffer).getUint32(0, true);
+    expect(emptyChunkFrame.byteLength).toBe(4 + emLen);
   });
 
   it("decodes Gpe + Tme frames with and without snapshot / lastUpdateId", () => {
@@ -99,7 +104,9 @@ describe("Binary Yjs IPC wire protocol (G1 / Gpe / Kpe / Tme)", () => {
     expect(decodeLastUpdateId(new ArrayBuffer(3))).toBeUndefined();
   });
 
-  it("decodes Kpe state-vector frames with UTF-8 doc IDs", () => {
+  it("decodes empty and multi-entry Kpe state-vector frames with UTF-8 doc IDs", () => {
+    expect(decodeStateVectorsFrame(buildKpeFrame([]))).toEqual([]);
+
     const frame = buildKpeFrame([
       ["doc-a", new Uint8Array([1, 2])],
       ["note-✓", new Uint8Array([3, 4, 5])],
@@ -112,11 +119,46 @@ describe("Binary Yjs IPC wire protocol (G1 / Gpe / Kpe / Tme)", () => {
     expect(Array.from(entries[1].stateVector)).toEqual([3, 4, 5]);
   });
 
-  it("rejects truncated Gpe and Kpe frames", () => {
-    const badSnap = new Uint8Array([1, 99, 0, 0, 0, 1, 2]).buffer;
-    expect(() => decodeLoadYjsState(badSnap)).toThrow("snapshot length past end of frame");
+  it("rejects every truncated Gpe and Kpe boundary without throwing RangeError", () => {
+    // Gpe boundaries
+    expect(() => decodeLoadYjsState(new ArrayBuffer(0))).toThrow("binary ipc: truncated frame");
+    expect(() => decodeLoadYjsState(new ArrayBuffer(4))).toThrow("binary ipc: truncated frame");
+    expect(() => decodeLoadYjsState(new Uint8Array([1, 99, 0, 0, 0, 1, 2]).buffer)).toThrow(
+      "snapshot length past end of frame"
+    );
+    // Truncated before updateCount
+    expect(() => decodeLoadYjsState(new Uint8Array([0, 0, 0, 0, 0, 1, 2]).buffer)).toThrow(
+      "binary ipc: truncated frame"
+    );
+    // Truncated inside update length field
+    expect(() =>
+      decodeLoadYjsState(new Uint8Array([0, 0, 0, 0, 0, 1, 0, 0, 0, 2, 0]).buffer)
+    ).toThrow("binary ipc: truncated frame");
+    // Truncated inside update payload
+    expect(() =>
+      decodeLoadYjsState(new Uint8Array([0, 0, 0, 0, 0, 1, 0, 0, 0, 5, 0, 0, 0, 1]).buffer)
+    ).toThrow("binary ipc: truncated frame");
 
-    const badKpe = new Uint8Array([1, 0, 0, 0, 2, 0, 0, 0, 65, 66, 99, 0, 0, 0, 1]).buffer;
-    expect(() => decodeStateVectorsFrame(badKpe)).toThrow("state vector past end of frame");
+    // Kpe boundaries
+    expect(() => decodeStateVectorsFrame(new ArrayBuffer(0))).toThrow("binary ipc: truncated frame");
+    expect(() => decodeStateVectorsFrame(new ArrayBuffer(3))).toThrow("binary ipc: truncated frame");
+    // Truncated before docIdLen
+    expect(() => decodeStateVectorsFrame(new Uint8Array([1, 0, 0, 0, 2]).buffer)).toThrow(
+      "binary ipc: truncated frame"
+    );
+    // Truncated inside docId bytes
+    expect(() =>
+      decodeStateVectorsFrame(new Uint8Array([1, 0, 0, 0, 5, 0, 0, 0, 65, 66]).buffer)
+    ).toThrow("binary ipc: truncated frame");
+    // Truncated before svLen
+    expect(() =>
+      decodeStateVectorsFrame(new Uint8Array([1, 0, 0, 0, 2, 0, 0, 0, 65, 66, 1]).buffer)
+    ).toThrow("binary ipc: truncated frame");
+    // Truncated inside state vector payload
+    expect(() =>
+      decodeStateVectorsFrame(
+        new Uint8Array([1, 0, 0, 0, 2, 0, 0, 0, 65, 66, 99, 0, 0, 0, 1]).buffer
+      )
+    ).toThrow("state vector past end of frame");
   });
 });
