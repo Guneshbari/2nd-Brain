@@ -135,6 +135,12 @@ fn home_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(PathBuf::from)
 }
 
+fn real_non_symlink_dir_exists(path: &Path) -> bool {
+    std::fs::symlink_metadata(path)
+        .map(|m| !m.file_type().is_symlink() && m.is_dir())
+        .unwrap_or(false)
+}
+
 /// Verified managed sync targets (`claude`, `agents`) from `index-DmslMJJJ.js` `Yme`/`Gme`.
 pub fn skills_targets_for_home(home: &Path) -> Vec<SkillTarget> {
     let entries = [
@@ -145,11 +151,10 @@ pub fn skills_targets_for_home(home: &Path) -> Vec<SkillTarget> {
         .into_iter()
         .map(|(target, rel, verified)| {
             let p = home.join(rel);
-            let exists = p.is_dir();
             SkillTarget {
                 target: target.to_string(),
                 path: p.to_string_lossy().to_string(),
-                exists,
+                exists: real_non_symlink_dir_exists(&p),
                 verified,
             }
         })
@@ -170,11 +175,10 @@ pub fn device_skill_roots_for_home(home: &Path) -> Vec<SkillTarget> {
         .into_iter()
         .map(|(target, rel, verified)| {
             let p = home.join(rel);
-            let exists = p.is_dir();
             SkillTarget {
                 target: target.to_string(),
                 path: p.to_string_lossy().to_string(),
-                exists,
+                exists: real_non_symlink_dir_exists(&p),
                 verified,
             }
         })
@@ -292,17 +296,20 @@ pub fn skills_scan(target: &str) -> Result<Vec<ScannedSkill>, String> {
     scan_target_root(target, Path::new(&found.path))
 }
 
+pub fn scan_device_roots_for_home(home: &Path) -> Result<Vec<ScannedSkill>, String> {
+    let mut out = Vec::new();
+    for t in device_skill_roots_for_home(home) {
+        let mut items = scan_target_root(&t.target, Path::new(&t.path))?;
+        out.append(&mut items);
+    }
+    Ok(out)
+}
+
 pub fn skills_scan_device() -> Result<Vec<ScannedSkill>, String> {
     let Some(home) = home_dir() else {
         return Ok(Vec::new());
     };
-    let mut out = Vec::new();
-    for t in device_skill_roots_for_home(&home) {
-        if let Ok(mut items) = scan_target_root(&t.target, Path::new(&t.path)) {
-            out.append(&mut items);
-        }
-    }
-    Ok(out)
+    scan_device_roots_for_home(&home)
 }
 
 pub fn skills_read_folder(folder: &Path) -> Result<ParsedSkillPackage, String> {
@@ -338,8 +345,19 @@ pub fn skills_read_folder(folder: &Path) -> Result<ParsedSkillPackage, String> {
             continue;
         }
         let rel_path = validate_skill_rel_path(&raw_rel)?;
-        let bytes =
-            std::fs::read(entry.path()).map_err(|e| format!("failed to read skill file: {e}"))?;
+        let fmeta = entry
+            .metadata()
+            .map_err(|e| format!("failed to stat skill file: {e}"))?;
+        let remaining = MAX_SKILL_BYTES.saturating_sub(total_bytes);
+        if fmeta.len() > remaining {
+            return Err("skill too large (max 25 MiB)".to_string());
+        }
+        let file = std::fs::File::open(entry.path())
+            .map_err(|e| format!("failed to open skill file: {e}"))?;
+        let mut bytes = Vec::new();
+        file.take(remaining.saturating_add(1))
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("failed to read skill file: {e}"))?;
         total_bytes = total_bytes
             .checked_add(bytes.len() as u64)
             .ok_or_else(|| "skill too large (max 25 MiB)".to_string())?;
@@ -360,7 +378,7 @@ pub fn skills_read_folder(folder: &Path) -> Result<ParsedSkillPackage, String> {
 
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
     let md = skill_md_text.ok_or("SKILL.md not found at the top of the folder")?;
-    let (fm_name, description) = parse_skill_frontmatter(&md).unwrap_or((None, None));
+    let (fm_name, description) = parse_skill_frontmatter(&md)?;
     let fallback_name = folder
         .file_name()
         .and_then(|s| s.to_str())
@@ -456,7 +474,7 @@ pub fn skills_read_zip(zip_path: &Path) -> Result<ParsedSkillPackage, String> {
 
     let md = skill_md_text.ok_or_else(|| "SKILL.md not found".to_string())?;
     files.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    let (fm_name, description) = parse_skill_frontmatter(&md).unwrap_or((None, None));
+    let (fm_name, description) = parse_skill_frontmatter(&md)?;
     let fallback_name = strip_prefix.unwrap_or_else(|| {
         zip_path
             .file_stem()
@@ -508,23 +526,50 @@ pub fn skills_list_device_skill_files(skill_dir: &Path) -> Result<Vec<String>, S
 
 pub fn skills_read_device_skill_file(skill_dir: &Path, rel_path: &str) -> Result<String, String> {
     let valid_rel = validate_skill_rel_path(rel_path)?;
-    let canon_root = std::fs::canonicalize(skill_dir)
+    let root_meta = std::fs::symlink_metadata(skill_dir)
         .map_err(|e| format!("failed to inspect skill folder: {e}"))?;
-    let target = skill_dir.join(&valid_rel);
-    let meta = std::fs::symlink_metadata(&target)
-        .map_err(|e| format!("failed to stat skill file: {e}"))?;
-    if meta.file_type().is_symlink() {
+    if root_meta.file_type().is_symlink() {
         return Err("skills root is a symlink".to_string());
+    }
+    if !root_meta.is_dir() {
+        return Err("SKILL.md not found at the top of the folder".to_string());
+    }
+
+    // Reject symlinks on EVERY intermediate component as well as the final target.
+    let mut cur = skill_dir.to_path_buf();
+    for seg in valid_rel.split('/') {
+        cur.push(seg);
+        let seg_meta = std::fs::symlink_metadata(&cur)
+            .map_err(|e| format!("failed to stat skill file: {e}"))?;
+        if seg_meta.file_type().is_symlink() {
+            return Err("skills root is a symlink".to_string());
+        }
+    }
+
+    let meta =
+        std::fs::symlink_metadata(&cur).map_err(|e| format!("failed to stat skill file: {e}"))?;
+    if !meta.is_file() {
+        return Err("SKILL.md not found".to_string());
     }
     if meta.len() > MAX_SKILL_BYTES {
         return Err("skill too large (max 25 MiB)".to_string());
     }
+
+    let canon_root = std::fs::canonicalize(skill_dir)
+        .map_err(|e| format!("failed to inspect skill folder: {e}"))?;
     let canon_target =
-        std::fs::canonicalize(&target).map_err(|e| format!("failed to resolve skill file: {e}"))?;
+        std::fs::canonicalize(&cur).map_err(|e| format!("failed to resolve skill file: {e}"))?;
     if !canon_target.starts_with(&canon_root) {
         return Err("relative path component".to_string());
     }
-    let bytes = std::fs::read(&target).map_err(|e| format!("failed to read skill file: {e}"))?;
+    let file = std::fs::File::open(&cur).map_err(|e| format!("failed to open skill file: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(MAX_SKILL_BYTES.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("failed to read skill file: {e}"))?;
+    if bytes.len() as u64 > MAX_SKILL_BYTES {
+        return Err("skill too large (max 25 MiB)".to_string());
+    }
     String::from_utf8(bytes).map_err(|_| format!("invalid UTF-8 in {valid_rel}"))
 }
 
@@ -659,15 +704,24 @@ mod tests {
             "relative path component"
         );
 
+        // Crafted raw ZIP containing two distinct raw entry names that normalize
+        // to the same `rel_path` (`SKILL.md`), bypassing ZipWriter's duplicate
+        // check so `skills_read_zip`'s own duplicate-path rejection is exercised.
         let dup = tmp.path().join("dup.zip");
-        let dup_f = std::fs::File::create(&dup).unwrap();
-        let mut zw = zip::ZipWriter::new(dup_f);
-        let opts = SimpleFileOptions::default();
-        zw.start_file("SKILL.md", opts).unwrap();
-        zw.write_all(b"a").unwrap();
-        // `zip::ZipWriter` itself rejects duplicate entry names at archive creation time.
-        assert!(zw.start_file("SKILL.md", opts).is_err());
-        zw.finish().unwrap();
+        std::fs::write(
+            &dup,
+            craft_duplicate_entry_zip(
+                "my-skill/SKILL.md",
+                "my-skill\\SKILL.md",
+                b"---\nname: dup\n---\na",
+                b"---\nname: dup\n---\nb",
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            skills_read_zip(&dup).unwrap_err(),
+            "duplicate path in zip: SKILL.md"
+        );
 
         let bad_utf8 = tmp.path().join("utf8.zip");
         make_zip(&bad_utf8, &[("SKILL.md", &[0xff, 0xfe])]);
@@ -676,15 +730,129 @@ mod tests {
             .contains("invalid UTF-8"));
     }
 
+    fn craft_duplicate_entry_zip(name1: &str, name2: &str, body1: &[u8], body2: &[u8]) -> Vec<u8> {
+        let entries = [(name1.as_bytes(), body1), (name2.as_bytes(), body2)];
+        let mut out = Vec::new();
+        let mut offsets = Vec::new();
+        for (name_b, body) in entries {
+            offsets.push(out.len() as u32);
+            out.extend_from_slice(&0x04034b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc32(body).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name_b);
+            out.extend_from_slice(body);
+        }
+        let cd_start = out.len() as u32;
+        for ((name_b, body), off) in entries.into_iter().zip(offsets) {
+            out.extend_from_slice(&0x02014b50u32.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc32(body).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(body.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name_b.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u32.to_le_bytes());
+            out.extend_from_slice(&off.to_le_bytes());
+            out.extend_from_slice(name_b);
+        }
+        let cd_size = out.len() as u32 - cd_start;
+        out.extend_from_slice(&0x06054b50u32.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&2u16.to_le_bytes());
+        out.extend_from_slice(&cd_size.to_le_bytes());
+        out.extend_from_slice(&cd_start.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc: u32 = 0xffff_ffff;
+        for &b in data {
+            crc ^= b as u32;
+            for _ in 0..8 {
+                crc = if (crc & 1) != 0 {
+                    (crc >> 1) ^ 0xedb8_8320
+                } else {
+                    crc >> 1
+                };
+            }
+        }
+        !crc
+    }
+
     #[cfg(unix)]
     #[test]
-    fn refuses_symlinked_skills_root() {
+    fn refuses_symlinked_skills_root_intermediate_and_reports_frontmatter_and_scan_errors() {
         let tmp = TempDir::new().unwrap();
         let target = TempDir::new().unwrap();
         let link = tmp.path().join("skills-link");
         std::os::unix::fs::symlink(target.path(), &link).unwrap();
         assert_eq!(
             scan_target_root("claude", &link).unwrap_err(),
+            "skills root is a symlink"
+        );
+        std::fs::write(target.path().join("SKILL.md"), "ok").unwrap();
+        assert_eq!(
+            skills_read_device_skill_file(&link, "SKILL.md").unwrap_err(),
+            "skills root is a symlink"
+        );
+
+        let real_dir = tmp.path().join("real_sub");
+        std::fs::create_dir_all(&real_dir).unwrap();
+        std::fs::write(real_dir.join("guide.md"), "inside").unwrap();
+        std::os::unix::fs::symlink(&real_dir, tmp.path().join("link_sub")).unwrap();
+        assert_eq!(
+            skills_read_device_skill_file(tmp.path(), "link_sub/guide.md").unwrap_err(),
+            "skills root is a symlink"
+        );
+
+        let no_fm = TempDir::new().unwrap();
+        std::fs::write(no_fm.path().join("SKILL.md"), "# No frontmatter\n").unwrap();
+        assert_eq!(
+            skills_read_folder(no_fm.path()).unwrap_err(),
+            "no_frontmatter"
+        );
+
+        let bad_yaml = TempDir::new().unwrap();
+        std::fs::write(
+            bad_yaml.path().join("SKILL.md"),
+            "---\nname: [unclosed\n---\nbody\n",
+        )
+        .unwrap();
+        assert_eq!(skills_read_folder(bad_yaml.path()).unwrap_err(), "bad_yaml");
+
+        let home = TempDir::new().unwrap();
+        std::fs::create_dir_all(home.path().join(".claude")).unwrap();
+        std::os::unix::fs::symlink(target.path(), home.path().join(".claude/skills")).unwrap();
+        let targets = skills_targets_for_home(home.path());
+        assert!(
+            !targets
+                .iter()
+                .find(|t| t.target == "claude")
+                .unwrap()
+                .exists
+        );
+
+        assert_eq!(
+            scan_device_roots_for_home(home.path()).unwrap_err(),
             "skills root is a symlink"
         );
     }

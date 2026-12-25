@@ -26,7 +26,17 @@
 
 *(Total registered IPC handlers: **90** — **87** implemented, **3** explicit stubs: `google_oauth_*`.)*
 
-## 3. Remaining Unknowns & Stage 5.3 Deferrals
-- Exact full field schemas returned by original `skills_scan_device`, `skills_read_folder`, and `skills_read_zip` were not present as direct callers in `index-DmslMJJJ.js` / `VaultSettingsDialog-C14rhuUq.js`; reconstructed structs expose clean camelCase fields consistent with verified `target`, `name`, `description`, and `files` semantics.
+## 3. Return-Schema Confidence & Stage 5.2.1 Security Closures
+- **Security & compatibility fixes applied in Stage 5.2.1:**
+  - `skills_read_device_skill_file` now checks `symlink_metadata` on the root **and every intermediate path component** before canonicalizing.
+  - `skills_read_folder` now checks `entry.metadata()` and reads via `File::take(remaining + 1)` before allocating, preventing unbounded allocation on oversized files.
+  - `skills_read_folder` and `skills_read_zip` now propagate `parse_skill_frontmatter` errors (`no_frontmatter`, `bad_yaml`).
+  - `skills_scan_device` (`scan_device_roots_for_home`) now propagates individual root errors (e.g., symlinked root) instead of swallowing them with `if let Ok(...)`.
+  - `skills_targets_for_home` / `device_skill_roots_for_home` use `symlink_metadata` so symlinked target directories are not reported as real existing directories.
+  - Duplicate ZIP entry test now uses a crafted raw ZIP archive with two distinct raw central-directory names (`my-skill/SKILL.md` and `my-skill\SKILL.md`) that normalize to the same `rel_path` (`SKILL.md`), since `zip 2.6.1` collapses byte-identical raw names inside `ZipArchive::new`.
+- **Field-level return-schema confidence:**
+  - `SkillTarget.target` — **Verified** (`index-DmslMJJJ.js` `Yme`/`Gme`: `M[W.target] = await Gme(W.target)`).
+  - `SkillTarget.{path, exists, verified}` — **Partial / Reconstructed** (not directly read in recovered JS).
+  - `ScannedSkill`, `ParsedSkillPackage`, `SkillFileEntry` — **Partial / Reconstructed** (exact serialized field names not recovered from frontend callers).
 - `skills_install`, `skills_remove`, and `skills_export_zip` remain **deferred to Stage 5.3**.
 - All earlier Stage 1.1.1–5.1.1 limitations remain preserved.
