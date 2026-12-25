@@ -40,3 +40,4 @@
 - Stage 2.1 CodeMirror decoration plugins & compaction debounce remain in `STAGE-2-YJS-PROTOCOL-AND-EDITOR-AUDIT.md`.
 - Exact extraction byte limit for `text_status = "skipped_size"` in `src/extract.rs` is not recovered (**Unknown**; we do not claim the 10 MB viewer constant is the backend indexing cap).
 - Exact legacy binary OLE (`.doc`/`.xls`/`.ppt`) extraction streams remain **Unknown**; unsupported formats record `text_status = "unsupported"`.
+- **Stage 3.2 Compatibility Limitation (`src/utils/xlsxPreview.ts`):** Relationship-based fallback runs only when `resolvedSheets.length === 0`. If a workbook has partial valid relationships (e.g., 2 of 3 sheets resolve), the unresolvable sheet is not recovered by fallback. Documented as a narrow edge-case limitation.

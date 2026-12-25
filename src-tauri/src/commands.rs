@@ -1,5 +1,6 @@
 use crate::attachments::{self, BinaryEntry, FileStat, WriteBinaryMeta};
 use crate::clipboard::{self, ClipboardState};
+use crate::dashboard::{DashboardBounds, DashboardState};
 use crate::db::Database;
 use crate::extract::{self, FileRow};
 use crate::folder_safety;
@@ -528,6 +529,58 @@ pub fn clipboard_clear_if(
     expected_sha256: String,
 ) -> Result<bool, String> {
     clipboard::clipboard_clear_if(&clipboard, &expected_sha256)
+}
+
+#[tauri::command]
+pub fn dashboard_mount_view(
+    state: State<'_, AppState>,
+    dashboards: State<'_, DashboardState>,
+    path: String,
+    epoch: u64,
+) -> Result<String, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, Some(epoch))?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    dashboards.mount_view(root, &path, epoch)
+}
+
+#[tauri::command]
+pub fn dashboard_unmount_view(
+    dashboards: State<'_, DashboardState>,
+    lease: String,
+    epoch: u64,
+) -> Result<(), String> {
+    dashboards.unmount_view(&lease, epoch)
+}
+
+#[tauri::command]
+pub fn mount_dashboard_link(
+    dashboards: State<'_, DashboardState>,
+    url: String,
+    bounds: DashboardBounds,
+) -> Result<String, String> {
+    dashboards.mount_link(&url, bounds)
+}
+
+#[tauri::command]
+pub fn update_dashboard_link(
+    dashboards: State<'_, DashboardState>,
+    label: String,
+    bounds: DashboardBounds,
+    visible: bool,
+) -> Result<(), String> {
+    dashboards.update_link(&label, bounds, visible)
+}
+
+#[tauri::command]
+pub fn unmount_dashboard_link(
+    dashboards: State<'_, DashboardState>,
+    label: String,
+) -> Result<(), String> {
+    dashboards.unmount_link(&label)
 }
 
 #[tauri::command]

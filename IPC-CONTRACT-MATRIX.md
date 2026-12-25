@@ -2,8 +2,8 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 79 (73 implemented, 6 explicit Phase 3C.2+ stubs)
-- **Frontend wrappers invoking unregistered commands:** 46
+- **Registered in `src-tauri/src/lib.rs`:** 84 (78 implemented, 6 explicit Phase 3C.2+ stubs)
+- **Frontend wrappers invoking unregistered commands:** 41
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
 |---|---|---|---|---|---|---|
@@ -20,8 +20,8 @@
 | `create_note` | `{parent:t,name:e,expectedEpoch:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `create_vault` | `{parent:t,name:e}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `cxttapstart` | Cytoscape UI event (not IPC) | No | N/A | No | Non-IPC | N/A |
-| `dashboard_mount_view` | `{path:t,epoch:e}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `dashboard_unmount_view` | `{lease:F,epoch:e}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `dashboard_mount_view` | `{path:t,epoch:e}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
+| `dashboard_unmount_view` | `{lease:F,epoch:e}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `delete_departed_vault` | `{path:t,organizationId:e}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `delete_file` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `delete_files_batch` | `{items:t,expectedEpoch:e!=null?e:null,allowExcluded:(s=` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
@@ -76,7 +76,7 @@
 | `list_yjs_state_vectors` | `{expectedEpoch:t!=null?t:null}` → binary `Kpe` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `Kpe`) | Verified |
 | `load_yjs_state` | `{docId:t,expectedEpoch:e!=null?e:null}` → binary `Gpe`+`Tme` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `Gpe`+`Tme`) | Verified |
 | `materialize_notes_batch` | `{items:t,expectedEpoch:e!=null?e:null,indexOnly:(s=n==n` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `mount_dashboard_link` | `{url:t,bounds:e,onLoad:s}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `mount_dashboard_link` | `{url:t,bounds:e,onLoad:s}` | Yes | Implemented | Yes | Reconstructed (Stage 4, `nav_guard` enforced) | Partial |
 | `note_exists` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `open_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `open_vault_in_root` | `{path:t,create:(n=e==null?void 0:e.create)!=null?n:!1}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
@@ -122,8 +122,8 @@
 | `skills_scan_device` | `` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `skills_targets` | `` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
 | `swap_note_ids` | `{entries:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `unmount_dashboard_link` | `{label:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `update_dashboard_link` | `{label:t,bounds:e,visible:n}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `unmount_dashboard_link` | `{label:t}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
+| `update_dashboard_link` | `{label:t,bounds:e,visible:n}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `upload_attachment` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `vault_root_state` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `vault_secret_delete` | `{key:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |

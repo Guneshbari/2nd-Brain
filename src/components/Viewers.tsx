@@ -660,22 +660,179 @@ export const XlsxView: React.FC<{ path: string; text?: string | null; sheets?: P
   );
 };
 
+type GraphEdgeRow = {
+  src?: string;
+  dst?: string;
+  srcPath?: string;
+  dstPath?: string;
+  src_path?: string;
+  dst_path?: string;
+  source?: string;
+  target?: string;
+};
+
+type GraphLayoutMode = "force" | "flat" | "globe";
+
 export const GraphView: React.FC = () => {
-  const [edges, setEdges] = useState<unknown[]>([]);
+  const { selectFile } = useAppState();
+  const [edges, setEdges] = useState<GraphEdgeRow[]>([]);
+  const [error, setError] = useState<string | null>(null);
+  const [layout, setLayout] = useState<GraphLayoutMode>("force");
+  const [search, setSearch] = useState("");
+  const [folder, setFolder] = useState("");
+  const [showLabels, setShowLabels] = useState(true);
+  const [showOrphans, setShowOrphans] = useState(true);
 
   useEffect(() => {
-    ipc.graphEdges().then(setEdges).catch(() => setEdges([]));
+    let cancelled = false;
+    setError(null);
+    ipc
+      .graphEdges()
+      .then((rows) => {
+        if (!cancelled) setEdges(Array.isArray(rows) ? (rows as GraphEdgeRow[]) : []);
+      })
+      .catch(() => {
+        if (!cancelled) setError("Couldn't load graph edges.");
+      });
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
+  const normalizedEdges = edges
+    .map((e) => ({
+      src: e.srcPath ?? e.src_path ?? e.source ?? e.src ?? "",
+      dst: e.dstPath ?? e.dst_path ?? e.target ?? e.dst ?? "",
+    }))
+    .filter((e) => e.src && e.dst);
+
+  const degreeMap = new Map<string, number>();
+  for (const e of normalizedEdges) {
+    degreeMap.set(e.src, (degreeMap.get(e.src) ?? 0) + 1);
+    degreeMap.set(e.dst, (degreeMap.get(e.dst) ?? 0) + 1);
+  }
+
+  const allNodes = Array.from(degreeMap.keys()).sort();
+  const folders = Array.from(
+    new Set(
+      allNodes.map((p) => {
+        const idx = p.lastIndexOf("/");
+        return idx === -1 ? "" : p.slice(0, idx);
+      })
+    )
+  ).sort();
+
+  const q = search.trim().toLowerCase();
+  const visibleNodes = allNodes.filter((p) => {
+    if (folder && !p.startsWith(`${folder}/`)) return false;
+    if (q && !p.toLowerCase().includes(q)) return false;
+    if (!showOrphans && (degreeMap.get(p) ?? 0) === 0) return false;
+    return true;
+  });
+  const visibleSet = new Set(visibleNodes);
+  const visibleEdges = normalizedEdges.filter((e) => visibleSet.has(e.src) && visibleSet.has(e.dst));
+
+  const positions = new Map<string, { x: number; y: number }>();
+  const width = 760;
+  const height = 460;
+  visibleNodes.forEach((node, i) => {
+    const count = Math.max(visibleNodes.length, 1);
+    if (layout === "flat") {
+      const cols = Math.ceil(Math.sqrt(count));
+      const row = Math.floor(i / cols);
+      const col = i % cols;
+      positions.set(node, {
+        x: 80 + (cols > 1 ? (col / (cols - 1)) * (width - 160) : (width - 160) / 2),
+        y: 60 + Math.floor(row) * 72,
+      });
+    } else if (layout === "globe") {
+      const angle = (i / count) * Math.PI * 2;
+      positions.set(node, {
+        x: width / 2 + Math.cos(angle) * 200,
+        y: height / 2 + Math.sin(angle) * 140,
+      });
+    } else {
+      const angle = (i / count) * Math.PI * 2;
+      const deg = degreeMap.get(node) ?? 1;
+      const radius = Math.max(70, 210 - deg * 18);
+      positions.set(node, {
+        x: width / 2 + Math.cos(angle) * radius,
+        y: height / 2 + Math.sin(angle) * (radius * 0.72),
+      });
+    }
+  });
+
+  if (error) return <FileFallback path="Knowledge Graph" reason={error} />;
+
   return (
-    <div style={{ padding: 24 }}>
-      <h2 style={{ fontSize: 18, marginBottom: 12 }}>Knowledge Graph</h2>
-      <p style={{ opacity: 0.7, marginBottom: 16 }}>
-        {edges.length} indexed edge(s). Cytoscape/dagre canvas reconstruction pending Stage 4.
-      </p>
-      <pre style={{ fontSize: 12, opacity: 0.85, overflow: "auto", maxHeight: 400 }}>
-        {JSON.stringify(edges.slice(0, 50), null, 2)}
-      </pre>
+    <div data-viewer="graph" style={{ display: "flex", flexDirection: "column", height: "100%", padding: 16, gap: 12 }}>
+      <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+        <h2 style={{ fontSize: 18, margin: 0, marginRight: 8 }}>Knowledge Graph</h2>
+        <input
+          type="search"
+          aria-label="Filter graph notes"
+          placeholder="Filter notes…"
+          value={search}
+          onChange={(e) => setSearch(e.target.value)}
+          style={{ padding: "4px 8px" }}
+        />
+        <select aria-label="Filter by folder" value={folder} onChange={(e) => setFolder(e.target.value)}>
+          <option value="">All folders</option>
+          {folders.filter(Boolean).map((f) => (
+            <option key={f} value={f}>{f}</option>
+          ))}
+        </select>
+        <select aria-label="Graph layout" value={layout} onChange={(e) => setLayout(e.target.value as GraphLayoutMode)}>
+          <option value="force">Force</option>
+          <option value="flat">Flat</option>
+          <option value="globe">Globe</option>
+        </select>
+        <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 13 }}>
+          <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} /> Labels
+        </label>
+        <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 13 }}>
+          <input type="checkbox" checked={showOrphans} onChange={(e) => setShowOrphans(e.target.checked)} /> Orphans
+        </label>
+        <span style={{ marginLeft: "auto", fontSize: 12, opacity: 0.75 }}>
+          {visibleNodes.length} node(s) · {visibleEdges.length} edge(s)
+        </span>
+      </div>
+
+      {visibleNodes.length === 0 ? (
+        <div className="editor-empty" style={{ padding: 24, opacity: 0.75 }}>
+          No notes or links match the current filters.
+        </div>
+      ) : (
+        <svg viewBox={`0 0 ${width} ${height}`} style={{ width: "100%", flex: 1, minHeight: 320, border: "1px solid var(--benai-line, #e2e2e2)", borderRadius: 8 }}>
+          {visibleEdges.map((edge, idx) => {
+            const a = positions.get(edge.src);
+            const b = positions.get(edge.dst);
+            if (!a || !b) return null;
+            return <line key={idx} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#999" strokeOpacity={0.5} strokeWidth={1.2} />;
+          })}
+          {visibleNodes.map((node) => {
+            const p = positions.get(node)!;
+            const deg = degreeMap.get(node) ?? 1;
+            const r = Math.min(18, 6 + deg * 2);
+            const label = node.split("/").pop() ?? node;
+            return (
+              <g
+                key={node}
+                data-node={node}
+                style={{ cursor: "pointer" }}
+                onClick={() => void selectFile?.({ path: node, name: label, isDir: false })}
+              >
+                <circle cx={p.x} cy={p.y} r={r} fill="var(--accent, #2563eb)" />
+                {showLabels && (
+                  <text x={p.x} y={p.y + r + 12} textAnchor="middle" fontSize={11} fill="currentColor">
+                    {label}
+                  </text>
+                )}
+              </g>
+            );
+          })}
+        </svg>
+      )}
     </div>
   );
 };

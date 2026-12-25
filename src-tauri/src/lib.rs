@@ -1,10 +1,12 @@
 pub mod attachments;
 pub mod clipboard;
 pub mod commands;
+pub mod dashboard;
 pub mod db;
 pub mod extract;
 pub mod folder_safety;
 pub mod index;
+pub mod nav_guard;
 pub mod notefile;
 pub mod state;
 pub mod trash;
@@ -12,6 +14,7 @@ pub mod watcher;
 pub mod yjs;
 
 use clipboard::ClipboardState;
+use dashboard::DashboardState;
 use state::AppState;
 use tauri::Manager;
 
@@ -20,6 +23,7 @@ pub fn run() {
     let mut builder = tauri::Builder::default()
         .manage(AppState::default())
         .manage(ClipboardState::default())
+        .manage(DashboardState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_log::Builder::new().build())
@@ -71,6 +75,11 @@ pub fn run() {
             commands::delete_trash_copy,
             commands::clipboard_write,
             commands::clipboard_clear_if,
+            commands::dashboard_mount_view,
+            commands::dashboard_unmount_view,
+            commands::mount_dashboard_link,
+            commands::update_dashboard_link,
+            commands::unmount_dashboard_link,
             commands::get_note_meta,
             commands::search_notes,
             commands::query_notes,
