@@ -197,7 +197,20 @@ pub fn extract_text_for_bytes(ext: &str, bytes: &[u8]) -> (TextStatus, Option<St
 
 /// Indexes a file row into `files`, caches extracted text by content SHA-256 in `file_text`,
 /// and updates `files_fts`. Reuses cached `file_text` when `sha256` is already present.
+///
+/// NOTE: The original backend byte threshold for `TextStatus::SkippedSize` is **Unknown**
+/// (see `STAGE-3-FILE-INTELLIGENCE-AUDIT.md`), so `index_file` passes `None` rather than
+/// inventing a constant. Use `index_file_with_limit` when a verified cap is available.
 pub fn index_file(db: &mut Database, rel_path: &str, abs_path: &Path) -> Result<FileRow, String> {
+    index_file_with_limit(db, rel_path, abs_path, None)
+}
+
+pub fn index_file_with_limit(
+    db: &mut Database,
+    rel_path: &str,
+    abs_path: &Path,
+    max_extract_bytes: Option<u64>,
+) -> Result<FileRow, String> {
     let meta = std::fs::metadata(abs_path).map_err(|e| format!("failed to stat file: {e}"))?;
     let size = meta.len() as i64;
     let mtime = meta
@@ -212,14 +225,88 @@ pub fn index_file(db: &mut Database, rel_path: &str, abs_path: &Path) -> Result<
         .map(|s| s.to_ascii_lowercase())
         .unwrap_or_default();
     let kind = classify_kind(&ext).to_string();
-    let bytes = std::fs::read(abs_path).map_err(|e| format!("failed to read file: {e}"))?;
-    let sha = sha256_hex(&bytes);
     let now = now_ms();
     let name = abs_path
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or(rel_path)
         .to_string();
+
+    if let Some(cap) = max_extract_bytes {
+        if meta.len() > cap {
+            let tx = db
+                .conn_mut()
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|e| e.to_string())?;
+            let existing_id: Option<(String, i64)> = tx
+                .query_row(
+                    "SELECT id, rowid FROM files WHERE path = ?1",
+                    [rel_path],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            let id = existing_id
+                .as_ref()
+                .map(|(id, _)| id.clone())
+                .unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
+            if let Some((_, old_rowid)) = existing_id {
+                tx.execute("DELETE FROM files_fts WHERE rowid = ?1", [old_rowid])
+                    .map_err(|e| e.to_string())?;
+            }
+            tx.execute(
+                "INSERT INTO files (id, path, ext, kind, size, mtime, sha256, text_sha, text_status, indexed_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL, NULL, ?7, ?8)
+                 ON CONFLICT(path) DO UPDATE SET
+                   ext=excluded.ext,
+                   kind=excluded.kind,
+                   size=excluded.size,
+                   mtime=excluded.mtime,
+                   sha256=NULL,
+                   text_sha=NULL,
+                   text_status=excluded.text_status,
+                   indexed_at=excluded.indexed_at",
+                params![
+                    &id,
+                    rel_path,
+                    if ext.is_empty() { None::<String> } else { Some(ext.clone()) },
+                    &kind,
+                    size,
+                    mtime,
+                    TextStatus::SkippedSize.as_str(),
+                    now,
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+            let rowid: i64 = tx
+                .query_row("SELECT rowid FROM files WHERE path = ?1", [rel_path], |r| {
+                    r.get(0)
+                })
+                .map_err(|e| e.to_string())?;
+            tx.execute(
+                "INSERT INTO files_fts (rowid, name, body) VALUES (?1, ?2, '')",
+                params![rowid, &name],
+            )
+            .map_err(|e| e.to_string())?;
+            tx.commit().map_err(|e| e.to_string())?;
+
+            return Ok(FileRow {
+                id,
+                path: rel_path.to_string(),
+                ext: if ext.is_empty() { None } else { Some(ext) },
+                kind: Some(kind),
+                size,
+                mtime,
+                sha256: None,
+                text_sha: None,
+                text_status: Some(TextStatus::SkippedSize.as_str().to_string()),
+                indexed_at: now,
+            });
+        }
+    }
+
+    let bytes = std::fs::read(abs_path).map_err(|e| format!("failed to read file: {e}"))?;
+    let sha = sha256_hex(&bytes);
 
     let tx = db
         .conn_mut()
@@ -494,5 +581,19 @@ mod tests {
         assert_eq!(bin_row.text_status.as_deref(), Some("unsupported"));
 
         assert_eq!(prune_orphaned_file_texts(&db).unwrap(), 0);
+    }
+
+    #[test]
+    fn skipped_size_avoids_reading_when_caller_supplies_limit() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let big = tmp.path().join("notes.txt");
+        std::fs::write(&big, "0123456789abcdef").unwrap();
+
+        let row = index_file_with_limit(&mut db, "notes.txt", &big, Some(8)).unwrap();
+        assert_eq!(row.text_status.as_deref(), Some("skipped_size"));
+        assert!(row.sha256.is_none());
+        assert!(row.text_sha.is_none());
+        assert!(get_file_text(&db, "notes.txt").unwrap().is_none());
     }
 }

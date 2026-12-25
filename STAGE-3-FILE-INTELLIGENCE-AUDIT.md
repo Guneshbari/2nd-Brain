@@ -13,9 +13,12 @@
 | `file_text` cache | `file_text(sha256 PRIMARY KEY, chars, body, created_at)`; orphan prune log `[extract] pruned <n> orphaned cached texts` (`0xd8266`) | **Verified** |
 | `attachment_hashes` | `attachment_hashes(path PRIMARY KEY, size, mtime_ns, sha256)`; avoids re-reading unchanged binaries | **Verified** |
 | Binary IPC contracts | `index-DmslMJJJ.js`: `read_binary_file` returns raw `ArrayBuffer`; `write_binary_file` & `write_tree_binary` send **`G1({ relPath, expectedEpoch }, bytes)`** | **Verified** |
-| `DataTable` limits | `DataTable-CaemzfUl.js`: `MAX_ROWS = 2000`, `MAX_COLS = 200` | **Verified** |
-| `CodeView`/`XlsxView` limit | `CodeView-C6Ek4S9f.js` & `XlsxView-BlSzIq_v.js`: `10 * 1024 * 1024` (10 MB) | **Verified** |
-| `CsvView` delimiter | `CsvView-BNXAuqtg.js`: `/\.tsv$/i` → `"\t"`, else `","` | **Verified** |
+| `DataTable` limits | `DataTable-CaemzfUl.js`: `MAX_ROWS = 2000`, `MAX_COLS = 200`, empty state `"This file has no rows."`, `#` gutter | **Verified** |
+| `CodeView` limit | `CodeView-C6Ek4S9f.js`: `MAX_CODE_BYTES = 10 * 1024 * 1024` checked via `file_stat` before read | **Verified** |
+| `CsvView` parser & limit | `CsvView-BNXAuqtg.js`: `MAX_CSV_BYTES = 5 * 1024 * 1024`; exact `W` parser (BOM strip, quoted fields, `""` escapes, embedded newlines, `/\.tsv$/i` → `"\t"`) | **Verified** |
+| `DocxView` / `XlsxView` | `DocxView-BbEsvYQR.js` & `XlsxView-BlSzIq_v.js`: `10 MB` confirmation prompts; `XlsxView` multi-sheet tabs + `DataTable` (pure-frontend `fflate` OOXML parser) | **Verified** (limits/table) / **Partial** (DOCX renders extracted text, not `mammoth` HTML) |
+| `AudioView` / `VideoView` | `AudioView-BMLN4OsI.js` & `VideoView-CsswxL6P.js`: `engineCanPlay`, local binary `read_binary_file` → `Blob` URL with `revokeObjectURL` cleanup & fallback error | **Verified** |
+| `skipped_size` handling | `src-tauri/src/extract.rs::index_file_with_limit` avoids reading oversized files into memory when a caller passes an explicit cap; default `index_file` passes `None` (no invented threshold) | **Verified** (mechanism) / **Unknown** (original cap value) |
 | OLE (`cfb`) legacy formats | Mentioned in binary crate inventory; exact `.doc`/`.xls`/`.ppt` stream parsing not fully recovered | **Unknown** (deferred, not invented) |
 | Cloud attachment upload/download | `upload_attachment` / `download_attachment` require cloud `/api/*` | **Deferred to Stage 6** |
 
