@@ -9,6 +9,7 @@ pub mod folder_safety;
 pub mod index;
 pub mod nav_guard;
 pub mod notefile;
+pub mod skills_sync;
 pub mod state;
 pub mod trash;
 pub mod watcher;
@@ -122,6 +123,12 @@ pub fn run() {
             commands::write_binary_file,
             commands::write_tree_binary,
             commands::skills_targets,
+            commands::skills_scan,
+            commands::skills_scan_device,
+            commands::skills_read_folder,
+            commands::skills_read_zip,
+            commands::skills_list_device_skill_files,
+            commands::skills_read_device_skill_file,
             commands::run_agent,
             commands::cancel_agent,
             commands::google_oauth_listen,

@@ -7,6 +7,7 @@ use crate::extract::{self, FileRow};
 use crate::folder_safety;
 use crate::index::{self, GraphEdge, NoteMeta, NoteQuery, NoteSearchHit, TreeEntry};
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
+use crate::skills_sync::{self, ParsedSkillPackage, ScannedSkill, SkillTarget};
 use crate::state::{AppState, InnerState, VaultSummary};
 use crate::trash::{self, TrashCopy};
 use crate::watcher::{FilesIndexedPayload, IndexReadyPayload, VaultWatcher};
@@ -1085,8 +1086,38 @@ pub fn write_tree_binary(
 }
 
 #[tauri::command]
-pub fn skills_targets() -> Result<Vec<Value>, String> {
-    Err("unresolved in Phase 3C.1: skills_sync belongs to Phase 3C.2+".to_string())
+pub fn skills_targets() -> Result<Vec<SkillTarget>, String> {
+    Ok(skills_sync::skills_targets())
+}
+
+#[tauri::command]
+pub fn skills_scan(target: String) -> Result<Vec<ScannedSkill>, String> {
+    skills_sync::skills_scan(&target)
+}
+
+#[tauri::command]
+pub fn skills_scan_device() -> Result<Vec<ScannedSkill>, String> {
+    skills_sync::skills_scan_device()
+}
+
+#[tauri::command]
+pub fn skills_read_folder(path: String) -> Result<ParsedSkillPackage, String> {
+    skills_sync::skills_read_folder(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub fn skills_read_zip(path: String) -> Result<ParsedSkillPackage, String> {
+    skills_sync::skills_read_zip(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub fn skills_list_device_skill_files(path: String) -> Result<Vec<String>, String> {
+    skills_sync::skills_list_device_skill_files(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub fn skills_read_device_skill_file(path: String, rel_path: String) -> Result<String, String> {
+    skills_sync::skills_read_device_skill_file(std::path::Path::new(&path), &rel_path)
 }
 
 #[tauri::command]

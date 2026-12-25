@@ -2,8 +2,8 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 84 (80 implemented, 4 explicit stubs: `skills_targets`, `google_oauth_*`)
-- **Frontend wrappers invoking unregistered commands:** 41
+- **Registered in `src-tauri/src/lib.rs`:** 90 (87 implemented, 3 explicit stubs: `google_oauth_*`)
+- **Frontend wrappers invoking unregistered commands:** 35
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
 |---|---|---|---|---|---|---|
@@ -113,14 +113,14 @@
 | `set_vault_types` | `{content:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `skills_export_zip` | `{dest:t,name:e,files:n}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `skills_install` | `{target:t,name:e,marker:n,files:s,force:i,replaceUnmana` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_list_device_skill_files` | `{path:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_read_device_skill_file` | `{path:t,relPath:e}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_read_folder` | `{path:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_read_zip` | `{path:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_remove` | `{target:t,name:e,owner:n,mode:s}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_scan` | `{target:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_scan_device` | `` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_targets` | `` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
+| `skills_list_device_skill_files` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
+| `skills_read_device_skill_file` | `{path:t,relPath:e}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
+| `skills_read_folder` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
+| `skills_read_zip` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
+| `skills_remove` | `{target:t,name:e,owner:n,mode:s}` | Yes | Missing | No | Not yet reconstructed (Stage 5.3) | Unknown |
+| `skills_scan` | `{target:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
+| `skills_scan_device` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
+| `skills_targets` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Verified (`target`) / Partial |
 | `swap_note_ids` | `{entries:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `unmount_dashboard_link` | `{label:t}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `update_dashboard_link` | `{label:t,bounds:e,visible:n}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
