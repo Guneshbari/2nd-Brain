@@ -5,10 +5,13 @@ import {
   CodeView,
   CsvView,
   DataTable,
+  DOCX_CONFIRM_BYTES,
   DocxView,
   MAX_CODE_BYTES,
   MAX_CSV_BYTES,
   parseCsv,
+  VideoView,
+  XLSX_CONFIRM_BYTES,
   XlsxView,
 } from "../components/Viewers";
 
@@ -101,6 +104,91 @@ describe("Stage 3.1 Document Viewers & Parser Parity", () => {
     await waitFor(() => {
       expect(screen.getByText("Couldn't read this media file.")).toBeTruthy();
     });
+  });
+
+  it("resets confirmation state when switching between large DOCX/XLSX files", async () => {
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "file_stat") return Promise.resolve({ size: DOCX_CONFIRM_BYTES + 10 });
+      if (cmd === "get_file_text") return Promise.resolve("Doc body");
+      return Promise.resolve(new Uint8Array());
+    });
+
+    const { rerender } = render(<DocxView path="big1.docx" />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Render anyway" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Render anyway" }));
+    await waitFor(() => expect(screen.getByText("Doc body")).toBeTruthy());
+
+    // Switching to another large DOCX must re-prompt instead of reusing confirmation.
+    rerender(<DocxView path="big2.docx" />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Render anyway" })).toBeTruthy());
+
+    mockInvoke.mockImplementation((cmd: string) => {
+      if (cmd === "file_stat") return Promise.resolve({ size: XLSX_CONFIRM_BYTES + 10 });
+      return Promise.reject(new Error("should not read before confirm"));
+    });
+    const xr = render(<XlsxView path="book1.xlsx" />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open anyway" })).toBeTruthy());
+    fireEvent.click(screen.getByRole("button", { name: "Open anyway" }));
+    xr.rerender(<XlsxView path="book2.xlsx" />);
+    await waitFor(() => expect(screen.getByRole("button", { name: "Open anyway" })).toBeTruthy());
+  });
+
+  it("handles AudioView/VideoView Blob creation, revocation, cancellation, and codec recalculation", async () => {
+    const createUrl = vi.fn().mockReturnValue("blob:mock-media-1");
+    const revokeUrl = vi.fn();
+    const origCreate = URL.createObjectURL;
+    const origRevoke = URL.revokeObjectURL;
+    URL.createObjectURL = createUrl;
+    URL.revokeObjectURL = revokeUrl;
+
+    const origCreateEl = document.createElement.bind(document);
+    const spyEl = vi.spyOn(document, "createElement").mockImplementation((tag: string) => {
+      const el = origCreateEl(tag);
+      if (tag === "audio" || tag === "video") {
+        (el as HTMLMediaElement).canPlayType = (mime: string) =>
+          mime === "video/webm" ? "probably" : "";
+      }
+      return el;
+    });
+
+    try {
+      mockInvoke.mockResolvedValueOnce(new Uint8Array([1, 2, 3]).buffer);
+      const { container, rerender, unmount } = render(<VideoView path="clip.webm" />);
+      await waitFor(() => {
+        const video = container.querySelector("video");
+        expect(video?.getAttribute("src")).toBe("blob:mock-media-1");
+      });
+      expect(createUrl).toHaveBeenCalledTimes(1);
+
+      // Switching to unplayable format recalculates capability immediately.
+      mockInvoke.mockResolvedValueOnce(new Uint8Array([4, 5]).buffer);
+      rerender(<VideoView path="clip.mkv" />);
+      await waitFor(() => {
+        expect(screen.getByText(/can't decode video\/x-matroska/)).toBeTruthy();
+      });
+      expect(revokeUrl).toHaveBeenCalledWith("blob:mock-media-1");
+
+      unmount();
+
+      // Cancellation: first read resolves after path switch and must be ignored.
+      createUrl.mockClear();
+      let resolveFirst!: (v: ArrayBuffer) => void;
+      mockInvoke
+        .mockImplementationOnce(() => new Promise<ArrayBuffer>((r) => (resolveFirst = r)))
+        .mockResolvedValueOnce(new Uint8Array([9]).buffer);
+      const audioRender = render(<AudioView path="first.mp3" />);
+      audioRender.rerender(<AudioView path="second.mp3" />);
+      resolveFirst(new Uint8Array([1]).buffer);
+      await waitFor(() => {
+        expect(screen.getByText(/can't decode audio\/mpeg/)).toBeTruthy();
+      });
+      // Only "second.mp3" should create a Blob URL; cancelled "first.mp3" must be ignored.
+      expect(createUrl).toHaveBeenCalledTimes(1);
+    } finally {
+      spyEl.mockRestore();
+      URL.createObjectURL = origCreate;
+      URL.revokeObjectURL = origRevoke;
+    }
   });
 
   it("renders DocxView extracted text", () => {

@@ -1,7 +1,7 @@
 # Reconstruction Traceability Matrix
 
 **Target:** Agent Brain `0.1.127` (`desktop` `SHA-256: f02cc08fb009b98d16d580ca9f27777c82696d5675d463ca135678e94d80315d`)  
-**Status:** Stage 3.1 (Viewer Parity & Extraction Compatibility Audit) Complete — 79 registered IPC handlers (73 implemented, 6 explicit stubs). Stage 1.1.1, Stage 2.1, and Stage 3 unknowns remain preserved.
+**Status:** Stage 3.2 (Final Viewer Lifecycle & OOXML Relationship Closure) Complete — 79 registered IPC handlers (73 implemented, 6 explicit stubs). DOCX HTML rendering remains **Partial**; all Stage 1.1.1, Stage 2.1, and Stage 3 unknowns remain preserved.
 
 | Reconstructed Module | Original Subsystem | Ghidra Address(es) | REA Evidence ID(s) | Confidence | Notes / Differences |
 |---|---|---|---|---|---|

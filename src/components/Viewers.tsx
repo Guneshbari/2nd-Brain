@@ -428,6 +428,10 @@ export const AudioView: React.FC<{ path: string; src?: string }> = ({ path, src 
   const media = useLocalMediaUrl(path, src);
   const name = path.split("/").pop() ?? path;
 
+  useEffect(() => {
+    setCantDecode(!engineCanPlay("audio", mime));
+  }, [path, mime]);
+
   if (media.kind === "error") return <FileFallback path={path} reason={media.reason} />;
   if (cantDecode) {
     return (
@@ -463,6 +467,10 @@ export const VideoView: React.FC<{ path: string; src?: string }> = ({ path, src 
   const [cantDecode, setCantDecode] = useState(() => !engineCanPlay("video", mime));
   const media = useLocalMediaUrl(path, src);
 
+  useEffect(() => {
+    setCantDecode(!engineCanPlay("video", mime));
+  }, [path, mime]);
+
   if (media.kind === "error") return <FileFallback path={path} reason={media.reason} />;
   if (cantDecode) {
     return (
@@ -496,8 +504,9 @@ export const DocxView: React.FC<{ path: string; text?: string | null }> = ({ pat
   const epoch = vault?.epoch ?? null;
   const [body, setBody] = useState<string | null>(text ?? null);
   const [confirmSize, setConfirmSize] = useState<number | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedPath, setConfirmedPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const confirmed = confirmedPath === path;
 
   useEffect(() => {
     if (text !== undefined) {
@@ -534,7 +543,7 @@ export const DocxView: React.FC<{ path: string; text?: string | null }> = ({ pat
     return (
       <div className="file-ask" style={{ padding: 24 }}>
         <p>This document is {formatBytes(confirmSize)}. Rendering it may take a few seconds.</p>
-        <button type="button" className="btn-primary" onClick={() => setConfirmed(true)}>
+        <button type="button" className="btn-primary" onClick={() => setConfirmedPath(path)}>
           Render anyway
         </button>
       </div>
@@ -560,8 +569,9 @@ export const XlsxView: React.FC<{ path: string; text?: string | null; sheets?: P
   const [sheets, setSheets] = useState<ParsedSheet[] | null>(initialSheets ?? null);
   const [activeSheet, setActiveSheet] = useState(0);
   const [confirmSize, setConfirmSize] = useState<number | null>(null);
-  const [confirmed, setConfirmed] = useState(false);
+  const [confirmedPath, setConfirmedPath] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const confirmed = confirmedPath === path;
 
   useEffect(() => {
     if (initialSheets) {
@@ -607,7 +617,7 @@ export const XlsxView: React.FC<{ path: string; text?: string | null; sheets?: P
     return (
       <div className="file-ask" style={{ padding: 24 }}>
         <p>This workbook is {formatBytes(confirmSize)}. Reading it may take a few seconds.</p>
-        <button type="button" className="btn-primary" onClick={() => setConfirmed(true)}>
+        <button type="button" className="btn-primary" onClick={() => setConfirmedPath(path)}>
           Open anyway
         </button>
       </div>
