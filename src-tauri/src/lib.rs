@@ -1,3 +1,4 @@
+pub mod agent_runner;
 pub mod attachments;
 pub mod clipboard;
 pub mod commands;
@@ -13,6 +14,7 @@ pub mod trash;
 pub mod watcher;
 pub mod yjs;
 
+use agent_runner::AgentRunnerState;
 use clipboard::ClipboardState;
 use dashboard::DashboardState;
 use state::AppState;
@@ -24,6 +26,7 @@ pub fn run() {
         .manage(AppState::default())
         .manage(ClipboardState::default())
         .manage(DashboardState::default())
+        .manage(AgentRunnerState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_log::Builder::new().build())

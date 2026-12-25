@@ -2,7 +2,7 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 84 (78 implemented, 6 explicit Phase 3C.2+ stubs)
+- **Registered in `src-tauri/src/lib.rs`:** 84 (80 implemented, 4 explicit stubs: `skills_targets`, `google_oauth_*`)
 - **Frontend wrappers invoking unregistered commands:** 41
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
@@ -10,7 +10,7 @@
 | `append_yjs_update` | `G1({docId, expectedEpoch}, update)` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `G1`) | Verified |
 | `apply_bootstrap_batch` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `binary_exists` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
-| `cancel_agent` | `{runId:t}` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
+| `cancel_agent` | `{runId:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.1) | Verified |
 | `clear_last_vault` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `clear_yjs_doc` | `{docId:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `clipboard_clear_if` | `{expectedSha256:t}` | Yes | Implemented | Yes | Reconstructed (Stage 1.1) | Verified |
@@ -29,7 +29,7 @@
 | `delete_path` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `delete_trash_copy` | `{stamp:t,relPath:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `delete_vault` | `{path:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `detect_agents` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
+| `detect_agents` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.1, version probe) | Verified |
 | `download_attachment` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `ensure_folder` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `excluded_hashes` | `{paths:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
@@ -98,7 +98,7 @@
 | `reset_vault_local_copy` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `reset_vaults_root` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `resolve_wikilink` | `{name:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `run_agent` | `{request:t,onEvent:n}` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
+| `run_agent` | `{request:t,onEvent:Channel<AgentEvent>}` | Yes | Implemented | Yes | Reconstructed (Stage 5.1) | Verified (contract) / Partial (stream-json unwrap) |
 | `save_file` | `{defaultName:t}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `save_text_file` | `{path:t,contents:e}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `save_yjs_snapshot` | `G1({docId, expectedEpoch, snapshotLen, upTo}, snapshot, stateVector)` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `G1`) | Verified |
