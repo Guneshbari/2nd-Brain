@@ -249,10 +249,33 @@ pub fn check_codex_config_conflicts(vault_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Isolated environment hook. Exact original allowlist/denylist remains **Unknown**
-/// (documented in `STAGE-5-AGENT-RUNTIME-AND-SKILLS-AUDIT.md`).
+/// Marks the child process with `AGENT_BRAIN_SCOPED_RUN=1`.
+///
+/// NOTE: This does **not** filter inherited environment variables. The original
+/// agent-runner environment allowlist/denylist remains **Unknown** (see
+/// `STAGE-5.1-AGENT-RUNTIME-IMPLEMENTATION-REPORT.md`).
 fn prepare_env(cmd: &mut Command) {
     cmd.env("AGENT_BRAIN_SCOPED_RUN", "1");
+}
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+    }
+    const SIGKILL: i32 = 9;
+    // Negative PID signals the entire process group created via `process_group(0)`.
+    unsafe {
+        let _ = kill(-(pid as i32), SIGKILL);
+    }
+}
+
+#[cfg(not(unix))]
+fn kill_process_group(_pid: u32) {}
+
+fn terminate_child_tree(child: &mut Child) {
+    kill_process_group(child.id());
+    let _ = child.kill();
 }
 
 impl AgentRunnerState {
@@ -263,7 +286,7 @@ impl AgentRunnerState {
                 active.cancelled.store(true, Ordering::SeqCst);
                 if let Ok(mut child_guard) = active.child.lock() {
                     if let Some(child) = child_guard.as_mut() {
-                        let _ = child.kill();
+                        terminate_child_tree(child);
                     }
                 }
             }
@@ -331,11 +354,17 @@ impl AgentRunnerState {
             .current_dir(vault_root)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         prepare_env(&mut cmd);
 
         let mut child = cmd
             .spawn()
             .map_err(|e| format!("failed to spawn {} agent: {e}", req.agent))?;
+        let child_pid = child.id();
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
         {
@@ -346,8 +375,9 @@ impl AgentRunnerState {
         let emit = Arc::new(emit);
         emit(AgentEvent::Started);
 
+        let (out_done_tx, out_done_rx) = std::sync::mpsc::channel::<()>();
         let out_emit = Arc::clone(&emit);
-        let out_thread = thread::spawn(move || {
+        let _out_thread = thread::spawn(move || {
             if let Some(stdout) = stdout {
                 for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                     if !line.trim().is_empty() {
@@ -355,10 +385,12 @@ impl AgentRunnerState {
                     }
                 }
             }
+            let _ = out_done_tx.send(());
         });
 
+        let (err_done_tx, err_done_rx) = std::sync::mpsc::channel::<()>();
         let err_emit = Arc::clone(&emit);
-        let err_thread = thread::spawn(move || {
+        let _err_thread = thread::spawn(move || {
             if let Some(stderr) = stderr {
                 for line in BufReader::new(stderr).lines().map_while(Result::ok) {
                     if !line.trim().is_empty() {
@@ -366,6 +398,7 @@ impl AgentRunnerState {
                     }
                 }
             }
+            let _ = err_done_tx.send(());
         });
 
         let status = loop {
@@ -382,17 +415,24 @@ impl AgentRunnerState {
             if cancelled.load(Ordering::SeqCst) {
                 if let Ok(mut cg) = child_slot.lock() {
                     if let Some(c) = cg.as_mut() {
-                        let _ = c.kill();
+                        terminate_child_tree(c);
                     }
                 }
             }
             thread::sleep(std::time::Duration::from_millis(15));
         };
 
-        let _ = out_thread.join();
-        let _ = err_thread.join();
-
+        // Ensure no orphaned process-group descendants keep pipes open on cancel.
         let was_cancelled = cancelled.load(Ordering::SeqCst);
+        if was_cancelled {
+            kill_process_group(child_pid);
+        }
+
+        // Bound pipe draining so a detached descendant holding stdout/stderr cannot hang forever.
+        let drain_timeout = std::time::Duration::from_millis(250);
+        let _ = out_done_rx.recv_timeout(drain_timeout);
+        let _ = err_done_rx.recv_timeout(drain_timeout);
+
         let success = !was_cancelled && status.map(|s| s.success()).unwrap_or(false);
         emit(AgentEvent::Finished {
             success,
@@ -407,6 +447,10 @@ impl AgentRunnerState {
         req: &RunAgentRequest,
         emit: impl Fn(AgentEvent) + Send + Sync + 'static,
     ) -> Result<(), String> {
+        // Validate agent identifier BEFORE executable PATH lookup.
+        if !matches!(req.agent.as_str(), "claude" | "codex") {
+            return Err(INVALID_REQUEST_ERROR.to_string());
+        }
         let bin = find_on_path(&req.agent)
             .ok_or_else(|| format!("{} CLI not found on PATH", req.agent))?;
         self.run_agent_with_binary(vault_root, req, &bin, emit)
@@ -582,5 +626,110 @@ mod tests {
             success: false,
             cancelled: true
         }));
+    }
+
+    #[test]
+    fn rejects_invalid_agent_before_path_lookup() {
+        let vault = TempDir::new().unwrap();
+        let runner = AgentRunnerState::default();
+        assert_eq!(
+            runner
+                .run_agent(
+                    vault.path(),
+                    &RunAgentRequest {
+                        agent: "evil-binary".into(),
+                        prompt: "hi".into(),
+                        dashboard_path: "dash.html".into(),
+                        expected_epoch: None,
+                        run_id: "bad-agent".into(),
+                    },
+                    |_| {},
+                )
+                .unwrap_err(),
+            INVALID_REQUEST_ERROR
+        );
+    }
+
+    #[test]
+    fn cancellation_kills_descendant_and_exit_does_not_hang_on_inherited_pipe() {
+        let vault = TempDir::new().unwrap();
+        std::fs::write(vault.path().join("dash.html"), "<h1>hi</h1>").unwrap();
+        let bin_dir = TempDir::new().unwrap();
+        let pid_file = vault.path().join("child.pid");
+
+        // 1. Descendant survives direct child only if process group isn't killed.
+        let tree_script = write_script(
+            bin_dir.path(),
+            "claude-tree",
+            &format!(
+                "#!/bin/sh\nsleep 15 &\necho $! > \"{}\"\nwait\n",
+                pid_file.display()
+            ),
+        );
+        let runner = AgentRunnerState::default();
+        let runner_bg = runner.clone();
+        let vp = vault.path().to_path_buf();
+        let handle = thread::spawn(move || {
+            runner_bg.run_agent_with_binary(
+                &vp,
+                &RunAgentRequest {
+                    agent: "claude".into(),
+                    prompt: "tree".into(),
+                    dashboard_path: "dash.html".into(),
+                    expected_epoch: None,
+                    run_id: "run-tree".into(),
+                },
+                &tree_script,
+                |_| {},
+            )
+        });
+        thread::sleep(std::time::Duration::from_millis(120));
+        runner.cancel_agent("run-tree").unwrap();
+        handle.join().unwrap().unwrap();
+        thread::sleep(std::time::Duration::from_millis(80));
+        let desc_pid: u32 = std::fs::read_to_string(&pid_file)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert!(
+            !PathBuf::from(format!("/proc/{desc_pid}")).exists(),
+            "descendant process {desc_pid} should have been terminated with its process group"
+        );
+
+        // 2. Direct child exits immediately while a background descendant holds stdout open.
+        let pipe_script = write_script(
+            bin_dir.path(),
+            "claude-pipe",
+            "#!/bin/sh\necho 'before-exit'\n(sleep 5) &\nexit 0\n",
+        );
+        let start = std::time::Instant::now();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let ev_c = Arc::clone(&events);
+        runner
+            .run_agent_with_binary(
+                vault.path(),
+                &RunAgentRequest {
+                    agent: "claude".into(),
+                    prompt: "pipe".into(),
+                    dashboard_path: "dash.html".into(),
+                    expected_epoch: None,
+                    run_id: "run-pipe".into(),
+                },
+                &pipe_script,
+                move |e| ev_c.lock().unwrap().push(e),
+            )
+            .unwrap();
+        assert!(
+            start.elapsed() < std::time::Duration::from_secs(2),
+            "run_agent hung waiting on descendant-held pipe"
+        );
+        assert_eq!(
+            events.lock().unwrap().last(),
+            Some(&AgentEvent::Finished {
+                success: true,
+                cancelled: false
+            })
+        );
     }
 }

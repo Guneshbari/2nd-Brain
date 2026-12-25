@@ -22,13 +22,19 @@
   - Single-run lock (`"Another dashboard agent is already running"`) released via `ActiveRunGuard` on drop.
   - Process-kill cancellation via `cancel_agent({ runId })` emitting `Finished { success: false, cancelled: true }`.
 
-## 2. Reconstructed Behaviour & Remaining Unknowns
-- **Environment isolation (`prepare_env`):** Isolated in a dedicated helper setting `AGENT_BRAIN_SCOPED_RUN=1`; the exact original environment variable allowlist/denylist remains **Unknown**.
-- **CLI auth state probing:** Detection distinguishes `available` (on `PATH`) vs `ready` (version check passed) and exposes `authHint` (`"claude auth login"` / `"codex login"`). Active OAuth/CLI sign-in probing is **Unknown** and not fabricated.
-- **CLI `stream-json` parsing:** Currently streams stdout lines as `AgentEvent::Text` and stderr lines as `AgentEvent::Status`; structured JSON event-to-text unwrapping from real Claude/Codex `stream-json` output remains **Partial**.
+## 2. Reconstructed Behaviour, Omissions & Remaining Unknowns (Stage 5.1.1)
+- **Claude flags present in `.rodata` with unrecovered values (`0x1523bd`–`0x152401`):** `--permission-prompts`, `--setting-sources`, and `--settings` appear in `.rodata`, but no corresponding values (`disableAllHooks`, `allowManagedHooksOnly`, etc.) were found in the binary. Per reconstruction rules, they are **not guessed** and remain omitted pending further native decompilation.
+- **Process-tree cancellation (`setpgid` at `0x2f9f8f9`):** Unix spawns agent children in their own process group (`process_group(0)`), and `cancel_agent` signals the entire group (`kill(-pid, SIGKILL)`) + direct child kill.
+- **Bounded pipe drain:** Stdout/stderr reader completion waits up to `250 ms` after child exit/cancellation so a detached descendant inheriting the pipes cannot hang `run_agent`.
+- **Environment variables (`prepare_env`):** Does **not** filter inherited environment variables; it only adds `AGENT_BRAIN_SCOPED_RUN=1`. The original environment allowlist/denylist remains **Unknown**.
+- **Validation order:** `run_agent` validates `req.agent` is exactly `"claude"` or `"codex"` **before** resolving the executable on `PATH`.
+- **CLI auth state probing:** Detection distinguishes `available` (on `PATH`) vs `ready` (version check passed) and exposes `authHint` (`"claude auth login"` / `"codex login"`). Active OAuth/CLI sign-in probing is **Unknown**.
+- **CLI `stream-json` parsing:** Currently streams stdout lines as `AgentEvent::Text` and stderr lines as `AgentEvent::Status`; structured JSON event-to-text unwrapping remains **Partial**.
 - **All Stage 1.1.1, Stage 2.1, Stage 3/3.2, and Stage 4.1 limitations** remain preserved.
 
 ## 3. Mock CLI Tests Added (`src-tauri/src/agent_runner.rs`)
 - `validates_semver_and_codex_version_gate` (`0.159.9` rejected with exact error, `0.160.1` accepted)
 - `builds_exact_claude_and_codex_args_and_runs_mock_clis` (args, cwd, env, stdout `Text`, stderr `Status`, exit 0, Codex inline TOML sandbox, `.codex/config.toml` conflict)
 - `enforces_guards_duplicate_run_lock_and_cancellation` (trusted-window guard, missing dashboard, concurrent duplicate rejection, `cancel_agent` killing slow mock process and emitting `Finished { cancelled: true }`)
+- `rejects_invalid_agent_before_path_lookup` (rejects `"evil-binary"` with `INVALID_REQUEST_ERROR` before `PATH` lookup)
+- `cancellation_kills_descendant_and_exit_does_not_hang_on_inherited_pipe` (verifies descendant PID in `/proc` is terminated on process-group cancel and normal exit returns in `< 2 s` despite a background descendant holding stdout open)
