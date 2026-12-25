@@ -7,11 +7,11 @@
 
 | Subsystem | Evidence | Verified Behaviour | Confidence |
 |---|---|---|---|
-| `src/nav_guard.rs` | `.rodata` `0x1bb0e91` | Allowed remote dashboard HTTPS hosts: `claude.ai`, `claude.site`, `chatgpt.com`, `openai.com` (and subdomains). Error: `"Use an HTTPS dashboard link from a supported provider"`. | **Verified** |
-| `src/dashboard.rs` | `.rodata` `0xea0bb`, `0x14d0a7`, `0x151308`–`0x151381` | `benaios-view://` scheme, `dashboard-templates/<name>.html`, lease-based mount/unmount (`dashboard_mount_view`, `dashboard_unmount_view`), caller guards (`"Invalid dashboard viewer"`, `"Only the main webview can control dashboards"`). | **Verified** |
-| Remote Dashboard Links | `index-DmslMJJJ.js` | `mount_dashboard_link({ url, bounds, onLoad })`, `update_dashboard_link({ label, bounds, visible })`, `unmount_dashboard_link({ label })`. | **Verified** |
-| `GraphView-DWrGiE1P.js` | `70,226` B chunk | 3 layout modes (`force`, `flat`, `globe`), `degree` sizing, `colorMode`, `folder` filter, `search` filter, `orphan` toggle, `labels` toggle, `openNote` navigation via `graph_edges()`. | **Verified** |
-| `/__benaios/sdk.js` | Embedded template script strings | `window.benaios` bridge, 64 KB state limit previously noted in inventory. Exact binary-side injection details remain partially inferred. | **Strong inference** |
+| `src/nav_guard.rs` | `.rodata` `0x1bb0e91` | Allowed remote dashboard HTTPS hosts: `claude.ai`, `claude.site`, `chatgpt.com`, `openai.com` (and subdomains). Error: `"Use an HTTPS dashboard link from a supported provider"`. **Stage 4.1:** Uses `tauri::Url` parser (validating scheme, host, trailing dot, ports, IPv6, userinfo, and malformed authorities). | **Verified** |
+| `src/dashboard.rs` | `.rodata` `0xea0bb`, `0x1bb0ede`, `0x151308`–`0x151381` | `benaios-view://` scheme, `dashboard-templates/<name>.html`, lease-based mount/unmount (`dashboard_mount_view`, `dashboard_unmount_view`). **Stage 4.1:** Enforces `ensure_main_webview(window.label())` (`"Only the main webview can control dashboards"`). | **Verified** (guards/leases) / **Unknown** (template-only vs arbitrary vault path scope) |
+| Remote Dashboard Links | `index-DmslMJJJ.js` | `mount_dashboard_link({ url, bounds, onLoad })` (`onLoad` is `tauri::ipc::Channel<Value>`), `update_dashboard_link({ label, bounds, visible })`, `unmount_dashboard_link({ label })`. | **Verified** (contract) / **Partial** (headless validation, no multi-webview embed) |
+| `GraphView-DWrGiE1P.js` | `70,226` B chunk | **Stage 4.1:** Real iterative `force` simulation, 3D orthographic Fibonacci-sphere `globe` projection, `flat`, `radial`, `ring` layouts; exact `colorMode` options (`folder`, `degree`, `uniform`); complete note-node loading via `list_note_titles` + `graph_edges` so zero-edge **orphans** toggle properly; search/folder/label filters; `selectFile` navigation. | **Partial** (SVG reconstruction vs original WebGL shaders) |
+| Widget state limit | Binary check: `"Dashboard state exceeds"` **not found** in `.rodata` | 64 KB state limit implemented as reconstructed safeguard (`DASHBOARD_STATE_MAX_BYTES`). | **Strong inference** (not directly verified in `.rodata`) |
 
 ## 2. IPC Contract Comparison
 

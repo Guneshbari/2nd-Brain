@@ -6,6 +6,16 @@ use std::path::Path;
 use std::sync::Mutex;
 
 pub const DASHBOARD_STATE_MAX_BYTES: usize = 64 * 1024;
+pub const MAIN_WEBVIEW_ONLY_ERROR: &str = "Only the main webview can control dashboards";
+
+/// Enforces the exact caller restriction recovered from `desktop` `.rodata` (`0x1bb0ede`).
+pub fn ensure_main_webview(window_label: &str) -> Result<(), String> {
+    if window_label == "main" {
+        Ok(())
+    } else {
+        Err(MAIN_WEBVIEW_ONLY_ERROR.to_string())
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -196,5 +206,14 @@ mod tests {
                 true
             )
             .is_err());
+    }
+
+    #[test]
+    fn enforces_main_webview_caller_guard() {
+        assert!(ensure_main_webview("main").is_ok());
+        assert_eq!(
+            ensure_main_webview("dashboard-child").unwrap_err(),
+            MAIN_WEBVIEW_ONLY_ERROR
+        );
     }
 }

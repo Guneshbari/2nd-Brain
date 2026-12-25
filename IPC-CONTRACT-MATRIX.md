@@ -76,7 +76,7 @@
 | `list_yjs_state_vectors` | `{expectedEpoch:t!=null?t:null}` → binary `Kpe` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `Kpe`) | Verified |
 | `load_yjs_state` | `{docId:t,expectedEpoch:e!=null?e:null}` → binary `Gpe`+`Tme` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `Gpe`+`Tme`) | Verified |
 | `materialize_notes_batch` | `{items:t,expectedEpoch:e!=null?e:null,indexOnly:(s=n==n` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `mount_dashboard_link` | `{url:t,bounds:e,onLoad:s}` | Yes | Implemented | Yes | Reconstructed (Stage 4, `nav_guard` enforced) | Partial |
+| `mount_dashboard_link` | `{url:t,bounds:e,onLoad:Channel}` | Yes | Implemented | Yes | Reconstructed (Stage 4.1, `nav_guard` + main-webview guard + `Channel`) | Partial |
 | `note_exists` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `open_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `open_vault_in_root` | `{path:t,create:(n=e==null?void 0:e.create)!=null?n:!1}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |

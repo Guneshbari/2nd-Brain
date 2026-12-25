@@ -1,6 +1,6 @@
 use crate::attachments::{self, BinaryEntry, FileStat, WriteBinaryMeta};
 use crate::clipboard::{self, ClipboardState};
-use crate::dashboard::{DashboardBounds, DashboardState};
+use crate::dashboard::{self, DashboardBounds, DashboardState};
 use crate::db::Database;
 use crate::extract::{self, FileRow};
 use crate::folder_safety;
@@ -13,8 +13,8 @@ use crate::yjs::{self, AppendYjsUpdateMeta, DiskDriftEntry};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::PathBuf;
-use tauri::ipc::{InvokeBody, Request, Response};
-use tauri::{AppHandle, Emitter, Manager, State};
+use tauri::ipc::{Channel, InvokeBody, Request, Response};
+use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -533,11 +533,13 @@ pub fn clipboard_clear_if(
 
 #[tauri::command]
 pub fn dashboard_mount_view(
+    window: WebviewWindow,
     state: State<'_, AppState>,
     dashboards: State<'_, DashboardState>,
     path: String,
     epoch: u64,
 ) -> Result<String, String> {
+    dashboard::ensure_main_webview(window.label())?;
     let guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, Some(epoch))?;
     let root = guard
@@ -549,37 +551,48 @@ pub fn dashboard_mount_view(
 
 #[tauri::command]
 pub fn dashboard_unmount_view(
+    window: WebviewWindow,
     dashboards: State<'_, DashboardState>,
     lease: String,
     epoch: u64,
 ) -> Result<(), String> {
+    dashboard::ensure_main_webview(window.label())?;
     dashboards.unmount_view(&lease, epoch)
 }
 
 #[tauri::command]
 pub fn mount_dashboard_link(
+    window: WebviewWindow,
     dashboards: State<'_, DashboardState>,
     url: String,
     bounds: DashboardBounds,
+    on_load: Channel<Value>,
 ) -> Result<String, String> {
-    dashboards.mount_link(&url, bounds)
+    dashboard::ensure_main_webview(window.label())?;
+    let label = dashboards.mount_link(&url, bounds)?;
+    let _ = on_load.send(json!({ "label": label, "status": "validated" }));
+    Ok(label)
 }
 
 #[tauri::command]
 pub fn update_dashboard_link(
+    window: WebviewWindow,
     dashboards: State<'_, DashboardState>,
     label: String,
     bounds: DashboardBounds,
     visible: bool,
 ) -> Result<(), String> {
+    dashboard::ensure_main_webview(window.label())?;
     dashboards.update_link(&label, bounds, visible)
 }
 
 #[tauri::command]
 pub fn unmount_dashboard_link(
+    window: WebviewWindow,
     dashboards: State<'_, DashboardState>,
     label: String,
 ) -> Result<(), String> {
+    dashboard::ensure_main_webview(window.label())?;
     dashboards.unmount_link(&label)
 }
 

@@ -671,13 +671,145 @@ type GraphEdgeRow = {
   target?: string;
 };
 
-type GraphLayoutMode = "force" | "flat" | "globe";
+type NoteTitleRow = {
+  id?: string;
+  path?: string;
+  title?: string;
+};
+
+export type GraphLayoutMode = "force" | "globe" | "flat" | "radial" | "ring";
+export type GraphColorMode = "folder" | "degree" | "uniform";
+
+const FOLDER_PALETTE = [
+  "#2563eb",
+  "#059669",
+  "#d97706",
+  "#7c3aed",
+  "#dc2626",
+  "#0891b2",
+  "#db2777",
+  "#4f46e5",
+];
+
+function folderColor(path: string): string {
+  const idx = path.lastIndexOf("/");
+  const folder = idx === -1 ? "" : path.slice(0, idx);
+  let hash = 0;
+  for (let i = 0; i < folder.length; i++) {
+    hash = (hash * 31 + folder.charCodeAt(i)) | 0;
+  }
+  return FOLDER_PALETTE[Math.abs(hash) % FOLDER_PALETTE.length];
+}
+
+function degreeColor(deg: number, maxDeg: number): string {
+  const t = maxDeg > 0 ? deg / maxDeg : 0;
+  const lightness = Math.round(68 - t * 32);
+  return `hsl(217, 78%, ${lightness}%)`;
+}
+
+function computeForceLayout(
+  nodes: string[],
+  edges: Array<{ src: string; dst: string }>,
+  width: number,
+  height: number
+): Map<string, { x: number; y: number; depth: number }> {
+  const count = nodes.length;
+  const pos = nodes.map((_, i) => {
+    const angle = (i / Math.max(count, 1)) * Math.PI * 2;
+    const rad = Math.min(width, height) * 0.32;
+    return { x: width / 2 + Math.cos(angle) * rad, y: height / 2 + Math.sin(angle) * rad, vx: 0, vy: 0 };
+  });
+  const indexById = new Map(nodes.map((n, i) => [n, i]));
+
+  const repulsion = 3600;
+  const springLen = 110;
+  const springK = 0.04;
+  const gravity = 0.02;
+  const damping = 0.82;
+
+  for (let iter = 0; iter < 60; iter++) {
+    for (let i = 0; i < count; i++) {
+      for (let j = i + 1; j < count; j++) {
+        const dx = pos[j].x - pos[i].x;
+        const dy = pos[j].y - pos[i].y;
+        const distSq = dx * dx + dy * dy + 16;
+        const dist = Math.sqrt(distSq);
+        const f = repulsion / distSq;
+        const fx = (dx / dist) * f;
+        const fy = (dy / dist) * f;
+        pos[i].vx -= fx;
+        pos[i].vy -= fy;
+        pos[j].vx += fx;
+        pos[j].vy += fy;
+      }
+    }
+    for (const e of edges) {
+      const ai = indexById.get(e.src);
+      const bi = indexById.get(e.dst);
+      if (ai === undefined || bi === undefined) continue;
+      const dx = pos[bi].x - pos[ai].x;
+      const dy = pos[bi].y - pos[ai].y;
+      const dist = Math.sqrt(dx * dx + dy * dy) || 1;
+      const f = (dist - springLen) * springK;
+      const fx = (dx / dist) * f;
+      const fy = (dy / dist) * f;
+      pos[ai].vx += fx;
+      pos[ai].vy += fy;
+      pos[bi].vx -= fx;
+      pos[bi].vy -= fy;
+    }
+    for (let i = 0; i < count; i++) {
+      pos[i].vx = (pos[i].vx + (width / 2 - pos[i].x) * gravity) * damping;
+      pos[i].vy = (pos[i].vy + (height / 2 - pos[i].y) * gravity) * damping;
+      pos[i].x = Math.max(40, Math.min(width - 40, pos[i].x + pos[i].vx));
+      pos[i].y = Math.max(40, Math.min(height - 40, pos[i].y + pos[i].vy));
+    }
+  }
+
+  const out = new Map<string, { x: number; y: number; depth: number }>();
+  nodes.forEach((n, i) => out.set(n, { x: pos[i].x, y: pos[i].y, depth: 1 }));
+  return out;
+}
+
+function computeGlobeLayout(
+  nodes: string[],
+  width: number,
+  height: number
+): Map<string, { x: number; y: number; depth: number }> {
+  const out = new Map<string, { x: number; y: number; depth: number }>();
+  const n = Math.max(nodes.length, 1);
+  const goldenAngle = Math.PI * (3 - Math.sqrt(5));
+  const radius = Math.min(width, height) * 0.36;
+  const cx = width / 2;
+  const cy = height / 2;
+
+  nodes.forEach((node, i) => {
+    const y = n === 1 ? 0 : 1 - (i / (n - 1)) * 2;
+    const r = Math.sqrt(Math.max(0, 1 - y * y));
+    const theta = goldenAngle * i;
+    const x = Math.cos(theta) * r;
+    const z = Math.sin(theta) * r;
+    // Slight tilt for clear 3D orthographic sphere silhouette.
+    const tilt = 0.35;
+    const yt = y * Math.cos(tilt) - z * Math.sin(tilt);
+    const zt = y * Math.sin(tilt) + z * Math.cos(tilt);
+    out.set(node, {
+      x: cx + x * radius,
+      y: cy - yt * radius,
+      depth: 0.45 + 0.55 * ((zt + 1) / 2),
+    });
+  });
+  return out;
+}
 
 export const GraphView: React.FC = () => {
-  const { selectFile } = useAppState();
+  const { vault, selectFile } = useAppState();
+  const epoch = vault?.epoch ?? null;
   const [edges, setEdges] = useState<GraphEdgeRow[]>([]);
+  const [notePaths, setNotePaths] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
   const [layout, setLayout] = useState<GraphLayoutMode>("force");
+  const [colorMode, setColorMode] = useState<GraphColorMode>("folder");
   const [search, setSearch] = useState("");
   const [folder, setFolder] = useState("");
   const [showLabels, setShowLabels] = useState(true);
@@ -686,10 +818,19 @@ export const GraphView: React.FC = () => {
   useEffect(() => {
     let cancelled = false;
     setError(null);
-    ipc
-      .graphEdges()
-      .then((rows) => {
-        if (!cancelled) setEdges(Array.isArray(rows) ? (rows as GraphEdgeRow[]) : []);
+    Promise.all([
+      ipc.graphEdges(),
+      ipc.listNoteTitles(epoch).catch(() => [] as unknown[]),
+    ])
+      .then(([edgeRows, titleRows]) => {
+        if (cancelled) return;
+        setEdges(Array.isArray(edgeRows) ? (edgeRows as GraphEdgeRow[]) : []);
+        const paths = Array.isArray(titleRows)
+          ? (titleRows as NoteTitleRow[])
+              .map((r) => r.path ?? "")
+              .filter((p) => p.length > 0)
+          : [];
+        setNotePaths(paths);
       })
       .catch(() => {
         if (!cancelled) setError("Couldn't load graph edges.");
@@ -697,7 +838,7 @@ export const GraphView: React.FC = () => {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [epoch]);
 
   const normalizedEdges = edges
     .map((e) => ({
@@ -707,12 +848,16 @@ export const GraphView: React.FC = () => {
     .filter((e) => e.src && e.dst);
 
   const degreeMap = new Map<string, number>();
+  for (const p of notePaths) {
+    degreeMap.set(p, degreeMap.get(p) ?? 0);
+  }
   for (const e of normalizedEdges) {
     degreeMap.set(e.src, (degreeMap.get(e.src) ?? 0) + 1);
     degreeMap.set(e.dst, (degreeMap.get(e.dst) ?? 0) + 1);
   }
 
   const allNodes = Array.from(degreeMap.keys()).sort();
+  const maxDegree = allNodes.reduce((m, p) => Math.max(m, degreeMap.get(p) ?? 0), 0);
   const folders = Array.from(
     new Set(
       allNodes.map((p) => {
@@ -732,40 +877,60 @@ export const GraphView: React.FC = () => {
   const visibleSet = new Set(visibleNodes);
   const visibleEdges = normalizedEdges.filter((e) => visibleSet.has(e.src) && visibleSet.has(e.dst));
 
-  const positions = new Map<string, { x: number; y: number }>();
   const width = 760;
   const height = 460;
-  visibleNodes.forEach((node, i) => {
+  let positions: Map<string, { x: number; y: number; depth: number }>;
+  if (layout === "force") {
+    positions = computeForceLayout(visibleNodes, visibleEdges, width, height);
+  } else if (layout === "globe") {
+    positions = computeGlobeLayout(visibleNodes, width, height);
+  } else {
+    positions = new Map();
     const count = Math.max(visibleNodes.length, 1);
-    if (layout === "flat") {
-      const cols = Math.ceil(Math.sqrt(count));
-      const row = Math.floor(i / cols);
-      const col = i % cols;
-      positions.set(node, {
-        x: 80 + (cols > 1 ? (col / (cols - 1)) * (width - 160) : (width - 160) / 2),
-        y: 60 + Math.floor(row) * 72,
-      });
-    } else if (layout === "globe") {
-      const angle = (i / count) * Math.PI * 2;
-      positions.set(node, {
-        x: width / 2 + Math.cos(angle) * 200,
-        y: height / 2 + Math.sin(angle) * 140,
-      });
-    } else {
-      const angle = (i / count) * Math.PI * 2;
-      const deg = degreeMap.get(node) ?? 1;
-      const radius = Math.max(70, 210 - deg * 18);
-      positions.set(node, {
-        x: width / 2 + Math.cos(angle) * radius,
-        y: height / 2 + Math.sin(angle) * (radius * 0.72),
-      });
-    }
-  });
+    const ordered =
+      layout === "radial"
+        ? [...visibleNodes].sort((a, b) => (degreeMap.get(b) ?? 0) - (degreeMap.get(a) ?? 0))
+        : visibleNodes;
+    ordered.forEach((node, i) => {
+      if (layout === "flat") {
+        const cols = Math.ceil(Math.sqrt(count));
+        const row = Math.floor(i / cols);
+        const col = i % cols;
+        positions.set(node, {
+          x: 80 + (cols > 1 ? (col / (cols - 1)) * (width - 160) : (width - 160) / 2),
+          y: 60 + row * 72,
+          depth: 1,
+        });
+      } else if (layout === "radial") {
+        const deg = degreeMap.get(node) ?? 0;
+        const rad = Math.max(40, 195 - (maxDegree > 0 ? (deg / maxDegree) * 145 : 0));
+        const angle = (i / count) * Math.PI * 2;
+        positions.set(node, {
+          x: width / 2 + Math.cos(angle) * rad,
+          y: height / 2 + Math.sin(angle) * (rad * 0.78),
+          depth: 1,
+        });
+      } else {
+        const angle = (i / count) * Math.PI * 2;
+        positions.set(node, {
+          x: width / 2 + Math.cos(angle) * 185,
+          y: height / 2 + Math.sin(angle) * 155,
+          depth: 1,
+        });
+      }
+    });
+  }
+
+  const nodeColor = (node: string): string => {
+    if (colorMode === "folder") return folderColor(node);
+    if (colorMode === "degree") return degreeColor(degreeMap.get(node) ?? 0, maxDegree);
+    return "var(--accent, #2563eb)";
+  };
 
   if (error) return <FileFallback path="Knowledge Graph" reason={error} />;
 
   return (
-    <div data-viewer="graph" style={{ display: "flex", flexDirection: "column", height: "100%", padding: 16, gap: 12 }}>
+    <div data-viewer="graph" data-layout={layout} data-color-mode={colorMode} style={{ display: "flex", flexDirection: "column", height: "100%", padding: 16, gap: 12 }}>
       <div style={{ display: "flex", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
         <h2 style={{ fontSize: 18, margin: 0, marginRight: 8 }}>Knowledge Graph</h2>
         <input
@@ -784,8 +949,15 @@ export const GraphView: React.FC = () => {
         </select>
         <select aria-label="Graph layout" value={layout} onChange={(e) => setLayout(e.target.value as GraphLayoutMode)}>
           <option value="force">Force</option>
-          <option value="flat">Flat</option>
           <option value="globe">Globe</option>
+          <option value="flat">Flat</option>
+          <option value="radial">Radial</option>
+          <option value="ring">Ring</option>
+        </select>
+        <select aria-label="Color mode" value={colorMode} onChange={(e) => setColorMode(e.target.value as GraphColorMode)}>
+          <option value="folder">Folder</option>
+          <option value="degree">Degree</option>
+          <option value="uniform">Uniform</option>
         </select>
         <label style={{ display: "flex", alignItems: "center", gap: 4, fontSize: 13 }}>
           <input type="checkbox" checked={showLabels} onChange={(e) => setShowLabels(e.target.checked)} /> Labels
@@ -804,25 +976,29 @@ export const GraphView: React.FC = () => {
         </div>
       ) : (
         <svg viewBox={`0 0 ${width} ${height}`} style={{ width: "100%", flex: 1, minHeight: 320, border: "1px solid var(--benai-line, #e2e2e2)", borderRadius: 8 }}>
+          {layout === "globe" && (
+            <circle cx={width / 2} cy={height / 2} r={Math.min(width, height) * 0.36} fill="none" stroke="var(--benai-line, #e2e2e2)" strokeDasharray="4 4" />
+          )}
           {visibleEdges.map((edge, idx) => {
             const a = positions.get(edge.src);
             const b = positions.get(edge.dst);
             if (!a || !b) return null;
-            return <line key={idx} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#999" strokeOpacity={0.5} strokeWidth={1.2} />;
+            return <line key={idx} x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#999" strokeOpacity={Math.min(a.depth, b.depth) * 0.55} strokeWidth={1.2} />;
           })}
           {visibleNodes.map((node) => {
             const p = positions.get(node)!;
-            const deg = degreeMap.get(node) ?? 1;
-            const r = Math.min(18, 6 + deg * 2);
+            const deg = degreeMap.get(node) ?? 0;
+            const r = Math.min(18, (6 + deg * 2) * (0.75 + 0.25 * p.depth));
             const label = node.split("/").pop() ?? node;
             return (
               <g
                 key={node}
                 data-node={node}
+                opacity={p.depth}
                 style={{ cursor: "pointer" }}
                 onClick={() => void selectFile?.({ path: node, name: label, isDir: false })}
               >
-                <circle cx={p.x} cy={p.y} r={r} fill="var(--accent, #2563eb)" />
+                <circle cx={p.x} cy={p.y} r={r} fill={nodeColor(node)} />
                 {showLabels && (
                   <text x={p.x} y={p.y + r + 12} textAnchor="middle" fontSize={11} fill="currentColor">
                     {label}
