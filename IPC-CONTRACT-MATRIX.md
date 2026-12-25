@@ -111,13 +111,13 @@
 | `set_sync_rules` | `{doc:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `set_vault_config` | `{content:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `set_vault_types` | `{content:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_export_zip` | `{dest:t,name:e,files:n}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `skills_install` | `{target:t,name:e,marker:n,files:s,force:i,replaceUnmana` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `skills_export_zip` | `{dest:t,name:e,files:n}` | Yes | Implemented | Yes | Reconstructed (Stage 5.3) | Verified (path/ext errors) / Partial (`files` entry shape) |
+| `skills_install` | `{target:t,name:e,marker:n,files:s,force:i,replaceUnmanaged:r}` | Yes | Implemented | Yes | Reconstructed (Stage 5.3) | Verified (marker/files/status/detail) |
 | `skills_list_device_skill_files` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
 | `skills_read_device_skill_file` | `{path:t,relPath:e}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
 | `skills_read_folder` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
 | `skills_read_zip` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
-| `skills_remove` | `{target:t,name:e,owner:n,mode:s}` | Yes | Missing | No | Not yet reconstructed (Stage 5.3) | Unknown |
+| `skills_remove` | `{target:t,name:e,owner:n,mode:s}` | Yes | Implemented | Yes | Reconstructed (Stage 5.3) | Verified (owner/mode/status) |
 | `skills_scan` | `{target:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
 | `skills_scan_device` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
 | `skills_targets` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Verified (`target`) / Partial |

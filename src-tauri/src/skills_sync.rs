@@ -1,14 +1,17 @@
-//! Stage 5.2 — Skills Discovery & Parsing (`src/skills_sync.rs`).
+//! Stage 5.2 / 5.3 — Skills Discovery, Parsing, Synchronization & Managed-File Lifecycle (`src/skills_sync.rs`).
 //!
-//! Strictly limited to target discovery, path/size validation, scanning,
-//! folder/ZIP reading, and device skill-file inspection.
-//! Installation, removal, managed-file writes, and ZIP export belong to Stage 5.3.
+//! Target discovery, path/size validation, scanning, folder/ZIP reading, device inspection,
+//! plus atomic managed installation/replacement/rollback, ownership-checked removal/release,
+//! and ZIP export backed by recovered `.rodata` strings and `index-DmslMJJJ.js` contracts.
 
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
-use std::io::Read;
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashSet};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use uuid::Uuid;
 use walkdir::WalkDir;
+use zip::write::SimpleFileOptions;
 use zip::ZipArchive;
 
 pub const MAX_SKILL_BYTES: u64 = 25 * 1024 * 1024;
@@ -16,6 +19,8 @@ pub const MAX_REL_PATH_LEN: usize = 240;
 pub const MAX_COMPONENT_LEN: usize = 100;
 pub const SKILL_MD_FILE: &str = "SKILL.md";
 pub const MANAGED_MARKER_FILE: &str = ".benaios-managed.json";
+pub const STAGING_PREFIX: &str = ".benaios-staging-";
+pub const OLD_PREFIX: &str = ".benaios-old-";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -573,6 +578,676 @@ pub fn skills_read_device_skill_file(skill_dir: &Path, rel_path: &str) -> Result
     String::from_utf8(bytes).map_err(|_| format!("invalid UTF-8 in {valid_rel}"))
 }
 
+// ---------------------------------------------------------------------------
+// Stage 5.3 — Managed-File Lifecycle, Atomic Install/Remove & ZIP Export
+// ---------------------------------------------------------------------------
+
+/// Verified `.benaios-managed.json` marker schema from `index-DmslMJJJ.js` `uM()`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillMarker {
+    pub skill_id: String,
+    pub org_id: String,
+    pub server_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+    pub name: String,
+    pub version: String,
+    pub bundle_sha256: String,
+    pub files: BTreeMap<String, String>,
+}
+
+/// Verified owner descriptor passed to `skills_remove` (`index-DmslMJJJ.js`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SkillOwner {
+    pub skill_id: String,
+    pub org_id: String,
+    pub server_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub user_id: Option<String>,
+}
+
+/// Verified install file payload from `index-DmslMJJJ.js` `cM()`.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallSkillFile {
+    pub path: String,
+    pub content_base64: String,
+    pub sha256: String,
+    #[serde(default)]
+    pub executable: bool,
+}
+
+/// Status returned by `skills_install` (matched against `_Se` and `Qte` in `index-DmslMJJJ.js`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct InstallSkillResult {
+    pub status: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub detail: Option<String>,
+}
+
+/// Status returned by `skills_remove` (`index-DmslMJJJ.js` checks `"removed"` / `"released"`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct RemoveSkillResult {
+    pub status: String,
+}
+
+/// File entry accepted by `skills_export_zip`.
+/// Accepts either UTF-8 `content` or `contentBase64` so callers using either shape remain compatible.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportSkillFile {
+    pub path: String,
+    #[serde(default)]
+    pub content: Option<String>,
+    #[serde(default)]
+    pub content_base64: Option<String>,
+    #[serde(default)]
+    pub executable: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum InstallStageHook {
+    BeforeSwapIn,
+    AfterBackupBeforeSwapIn,
+    AfterSwapInBeforeRemoveOld,
+}
+
+fn normalize_server_url(url: &str) -> String {
+    url.trim().trim_end_matches('/').to_ascii_lowercase()
+}
+
+fn owner_matches(marker: &SkillMarker, owner: &SkillOwner) -> bool {
+    if marker.skill_id != owner.skill_id || marker.org_id != owner.org_id {
+        return false;
+    }
+    if normalize_server_url(&marker.server_url) != normalize_server_url(&owner.server_url) {
+        return false;
+    }
+    match marker.user_id.as_deref().filter(|s| !s.is_empty()) {
+        None => true,
+        Some(mu) => owner.user_id.as_deref() == Some(mu),
+    }
+}
+
+fn validate_skill_name(name: &str) -> Result<String, String> {
+    let valid = validate_skill_rel_path(name)?;
+    if valid.contains('/') {
+        return Err("skill name must be a single path component".to_string());
+    }
+    Ok(valid)
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    hex::encode(Sha256::digest(bytes))
+}
+
+/// Strict RFC 4648 base64 decoder (no external crate needed).
+fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
+    let bytes = input.as_bytes();
+    if bytes.is_empty() {
+        return Ok(Vec::new());
+    }
+    if bytes.len() % 4 != 0 {
+        return Err("invalid base64 length".to_string());
+    }
+    fn val(b: u8) -> Result<u8, String> {
+        match b {
+            b'A'..=b'Z' => Ok(b - b'A'),
+            b'a'..=b'z' => Ok(b - b'a' + 26),
+            b'0'..=b'9' => Ok(b - b'0' + 52),
+            b'+' => Ok(62),
+            b'/' => Ok(63),
+            _ => Err("invalid base64 character".to_string()),
+        }
+    }
+    let mut out = Vec::with_capacity((bytes.len() / 4) * 3);
+    for (idx, chunk) in bytes.as_chunks::<4>().0.iter().enumerate() {
+        let is_last = idx + 1 == bytes.len() / 4;
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        match (chunk[2], chunk[3]) {
+            (b'=', b'=') if is_last => {
+                if (b & 0x0f) != 0 {
+                    return Err("invalid base64 padding".to_string());
+                }
+                out.push((a << 2) | (b >> 4));
+            }
+            (b'=', _) => return Err("invalid base64 padding".to_string()),
+            (c, b'=') if is_last => {
+                let c = val(c)?;
+                if (c & 0x03) != 0 {
+                    return Err("invalid base64 padding".to_string());
+                }
+                out.push((a << 2) | (b >> 4));
+                out.push((b << 4) | (c >> 2));
+            }
+            (c, d) => {
+                let c = val(c)?;
+                let d = val(d)?;
+                out.push((a << 2) | (b >> 4));
+                out.push((b << 4) | (c >> 2));
+                out.push((c << 6) | d);
+            }
+        }
+    }
+    Ok(out)
+}
+
+fn ensure_non_symlink_root_dir(root: &Path, create_if_missing: bool) -> Result<(), String> {
+    match std::fs::symlink_metadata(root) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() {
+                return Err("skills root is a symlink".to_string());
+            }
+            if !meta.is_dir() {
+                return Err("skills root is not a directory".to_string());
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            if create_if_missing {
+                std::fs::create_dir_all(root)
+                    .map_err(|err| format!("failed to create skills root: {err}"))?;
+                let meta = std::fs::symlink_metadata(root)
+                    .map_err(|err| format!("failed to inspect skills root: {err}"))?;
+                if meta.file_type().is_symlink() || !meta.is_dir() {
+                    return Err("skills root is a symlink".to_string());
+                }
+            }
+        }
+        Err(e) => return Err(format!("failed to inspect skills root: {e}")),
+    }
+    Ok(())
+}
+
+fn resolve_managed_target_root_for_home(home: &Path, target: &str) -> Result<PathBuf, String> {
+    let targets = skills_targets_for_home(home);
+    let found = targets
+        .into_iter()
+        .find(|t| t.target == target)
+        .ok_or_else(|| format!("unknown skills target: {target}"))?;
+    Ok(PathBuf::from(found.path))
+}
+
+fn read_marker_if_valid(skill_dir: &Path) -> Option<SkillMarker> {
+    let marker_path = skill_dir.join(MANAGED_MARKER_FILE);
+    let meta = std::fs::symlink_metadata(&marker_path).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return None;
+    }
+    let text = std::fs::read_to_string(&marker_path).ok()?;
+    serde_json::from_str::<SkillMarker>(&text).ok()
+}
+
+/// Computes `rel_path -> sha256` for all non-marker files under `skill_dir`.
+/// Returns `Err(())` if any symlink or non-regular file is found.
+fn hash_skill_dir_files(skill_dir: &Path) -> Result<BTreeMap<String, String>, ()> {
+    let mut map = BTreeMap::new();
+    for entry in WalkDir::new(skill_dir).follow_links(false) {
+        let entry = entry.map_err(|_| ())?;
+        if entry.path() == skill_dir {
+            continue;
+        }
+        let ft = entry.file_type();
+        if ft.is_symlink() {
+            return Err(());
+        }
+        if ft.is_dir() {
+            continue;
+        }
+        if !ft.is_file() {
+            return Err(());
+        }
+        let rel = entry
+            .path()
+            .strip_prefix(skill_dir)
+            .map_err(|_| ())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        if rel == MANAGED_MARKER_FILE {
+            continue;
+        }
+        let file = std::fs::File::open(entry.path()).map_err(|_| ())?;
+        let mut buf = Vec::new();
+        file.take(MAX_SKILL_BYTES.saturating_add(1))
+            .read_to_end(&mut buf)
+            .map_err(|_| ())?;
+        if buf.len() as u64 > MAX_SKILL_BYTES {
+            return Err(());
+        }
+        map.insert(rel, sha256_hex(&buf));
+    }
+    Ok(map)
+}
+
+type DecodedSkillFile = (String, Vec<u8>, bool);
+
+fn validate_install_payload(
+    name: &str,
+    marker: &SkillMarker,
+    files: &[InstallSkillFile],
+) -> Result<(String, Vec<DecodedSkillFile>), String> {
+    let valid_name = validate_skill_name(name)?;
+    if marker.skill_id.trim().is_empty()
+        || marker.org_id.trim().is_empty()
+        || marker.server_url.trim().is_empty()
+    {
+        return Err("marker is missing its owner".to_string());
+    }
+    if marker.name != valid_name {
+        return Err("marker name does not match the skill name".to_string());
+    }
+
+    let mut seen = HashSet::new();
+    let mut total_bytes = 0u64;
+    let mut has_skill_md = false;
+    let mut payload_hashes = BTreeMap::new();
+    let mut decoded_files = Vec::with_capacity(files.len());
+
+    for f in files {
+        let rel = validate_skill_rel_path(&f.path)?;
+        if !seen.insert(rel.clone()) {
+            return Err(format!("duplicate path in payload: {rel}"));
+        }
+        if rel == SKILL_MD_FILE {
+            has_skill_md = true;
+        }
+        let bytes = decode_base64(&f.content_base64)?;
+        total_bytes = total_bytes
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| "skill too large (max 25 MiB)".to_string())?;
+        if total_bytes > MAX_SKILL_BYTES {
+            return Err("skill too large (max 25 MiB)".to_string());
+        }
+        let actual_sha = sha256_hex(&bytes);
+        if !actual_sha.eq_ignore_ascii_case(&f.sha256) {
+            return Err(format!("sha256 mismatch for {rel}"));
+        }
+        payload_hashes.insert(rel.clone(), f.sha256.clone());
+        decoded_files.push((rel, bytes, f.executable));
+    }
+
+    if !has_skill_md {
+        return Err("SKILL.md not found".to_string());
+    }
+
+    if marker.files.len() != payload_hashes.len() {
+        return Err("marker files do not match the payload".to_string());
+    }
+    for (k, v) in &marker.files {
+        match payload_hashes.get(k) {
+            Some(pv) if pv.eq_ignore_ascii_case(v) => {}
+            _ => return Err("marker files do not match the payload".to_string()),
+        }
+    }
+
+    Ok((valid_name, decoded_files))
+}
+
+fn write_staging_dir(
+    staging: &Path,
+    marker: &SkillMarker,
+    files: &[DecodedSkillFile],
+) -> Result<(), String> {
+    std::fs::create_dir(staging).map_err(|e| format!("failed to create staging dir: {e}"))?;
+    for (rel, bytes, executable) in files {
+        let dest = staging.join(rel);
+        if let Some(parent) = dest.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|e| format!("failed to create skill subdirectory: {e}"))?;
+        }
+        let mut f = std::fs::File::create(&dest)
+            .map_err(|e| format!("failed to create staged file {rel}: {e}"))?;
+        f.write_all(bytes)
+            .map_err(|e| format!("failed to write staged file {rel}: {e}"))?;
+        #[cfg(unix)]
+        if *executable {
+            use std::os::unix::fs::PermissionsExt;
+            let perms = std::fs::Permissions::from_mode(0o755);
+            std::fs::set_permissions(&dest, perms)
+                .map_err(|e| format!("failed to set executable bit on {rel}: {e}"))?;
+        }
+        #[cfg(not(unix))]
+        let _ = executable;
+    }
+    let marker_json = serde_json::to_vec_pretty(marker)
+        .map_err(|e| format!("failed to serialize marker: {e}"))?;
+    let mut mf = std::fs::File::create(staging.join(MANAGED_MARKER_FILE))
+        .map_err(|e| format!("failed to create marker file: {e}"))?;
+    mf.write_all(&marker_json)
+        .map_err(|e| format!("failed to write marker file: {e}"))?;
+    Ok(())
+}
+
+fn install_skill_in_root_with_hook<F>(
+    root: &Path,
+    name: &str,
+    marker: &SkillMarker,
+    files: &[InstallSkillFile],
+    force: bool,
+    replace_unmanaged: bool,
+    mut hook: F,
+) -> Result<InstallSkillResult, String>
+where
+    F: FnMut(InstallStageHook, &Path, &Path, &Path) -> Result<(), String>,
+{
+    let (valid_name, decoded_files) = validate_install_payload(name, marker, files)?;
+    ensure_non_symlink_root_dir(root, true)?;
+
+    let dest = root.join(&valid_name);
+    let existing_meta = match std::fs::symlink_metadata(&dest) {
+        Ok(m) => {
+            if m.file_type().is_symlink() {
+                return Err("skills root is a symlink".to_string());
+            }
+            Some(m)
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("failed to inspect destination: {e}")),
+    };
+
+    if existing_meta.is_some() {
+        match read_marker_if_valid(&dest) {
+            None => {
+                if !replace_unmanaged {
+                    return Ok(InstallSkillResult {
+                        status: "conflict".to_string(),
+                        detail: Some("unmanaged".to_string()),
+                    });
+                }
+            }
+            Some(existing_marker) => {
+                let target_owner = SkillOwner {
+                    skill_id: marker.skill_id.clone(),
+                    org_id: marker.org_id.clone(),
+                    server_url: marker.server_url.clone(),
+                    user_id: marker.user_id.clone(),
+                };
+                if !owner_matches(&existing_marker, &target_owner) {
+                    return Ok(InstallSkillResult {
+                        status: "conflict".to_string(),
+                        detail: Some("other_owner".to_string()),
+                    });
+                }
+
+                // Detect local edits against the currently recorded marker.
+                let disk_hashes = hash_skill_dir_files(&dest);
+                let normalized_existing: BTreeMap<String, String> = existing_marker
+                    .files
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.to_ascii_lowercase()))
+                    .collect();
+                let normalized_new: BTreeMap<String, String> = marker
+                    .files
+                    .iter()
+                    .map(|(k, v)| (k.clone(), v.to_ascii_lowercase()))
+                    .collect();
+                let matches_existing = disk_hashes.as_ref().ok() == Some(&normalized_existing);
+                let matches_new = disk_hashes.as_ref().ok() == Some(&normalized_new)
+                    && existing_marker
+                        .bundle_sha256
+                        .eq_ignore_ascii_case(&marker.bundle_sha256)
+                    && existing_marker.version == marker.version;
+
+                if matches_new {
+                    return Ok(InstallSkillResult {
+                        status: "unchanged".to_string(),
+                        detail: None,
+                    });
+                }
+                if !matches_existing && !force {
+                    return Ok(InstallSkillResult {
+                        status: "edited".to_string(),
+                        detail: None,
+                    });
+                }
+            }
+        }
+    }
+
+    let id = Uuid::new_v4().simple().to_string();
+    let staging = root.join(format!("{STAGING_PREFIX}{id}"));
+    let old = root.join(format!("{OLD_PREFIX}{id}"));
+
+    if let Err(e) = write_staging_dir(&staging, marker, &decoded_files) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    if let Err(e) = hook(InstallStageHook::BeforeSwapIn, &staging, &dest, &old) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(e);
+    }
+
+    if existing_meta.is_some() {
+        if let Err(e) = std::fs::rename(&dest, &old) {
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("failed to back up existing skill: {e}"));
+        }
+
+        if let Err(e) = hook(
+            InstallStageHook::AfterBackupBeforeSwapIn,
+            &staging,
+            &dest,
+            &old,
+        ) {
+            let _ = std::fs::rename(&old, &dest);
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(e);
+        }
+
+        if let Err(e) = std::fs::rename(&staging, &dest) {
+            let _ = std::fs::rename(&old, &dest);
+            let _ = std::fs::remove_dir_all(&staging);
+            return Err(format!("failed to activate staged skill: {e}"));
+        }
+
+        if let Err(e) = hook(
+            InstallStageHook::AfterSwapInBeforeRemoveOld,
+            &staging,
+            &dest,
+            &old,
+        ) {
+            // Destination is already live with new version; preserve old cleanup error cleanly.
+            let _ = std::fs::remove_dir_all(&old);
+            return Err(e);
+        }
+
+        let _ = std::fs::remove_dir_all(&old);
+    } else if let Err(e) = std::fs::rename(&staging, &dest) {
+        let _ = std::fs::remove_dir_all(&staging);
+        return Err(format!("failed to activate staged skill: {e}"));
+    }
+
+    Ok(InstallSkillResult {
+        status: "installed".to_string(),
+        detail: None,
+    })
+}
+
+pub fn install_skill_in_root(
+    root: &Path,
+    name: &str,
+    marker: &SkillMarker,
+    files: &[InstallSkillFile],
+    force: bool,
+    replace_unmanaged: bool,
+) -> Result<InstallSkillResult, String> {
+    install_skill_in_root_with_hook(
+        root,
+        name,
+        marker,
+        files,
+        force,
+        replace_unmanaged,
+        |_, _, _, _| Ok(()),
+    )
+}
+
+pub fn skills_install(
+    target: &str,
+    name: &str,
+    marker: &SkillMarker,
+    files: &[InstallSkillFile],
+    force: bool,
+    replace_unmanaged: bool,
+) -> Result<InstallSkillResult, String> {
+    let home = home_dir().ok_or_else(|| "HOME directory is not set".to_string())?;
+    let root = resolve_managed_target_root_for_home(&home, target)?;
+    install_skill_in_root(&root, name, marker, files, force, replace_unmanaged)
+}
+
+pub fn remove_skill_in_root(
+    root: &Path,
+    name: &str,
+    owner: &SkillOwner,
+    mode: &str,
+) -> Result<RemoveSkillResult, String> {
+    let valid_name = validate_skill_name(name)?;
+    if mode != "delete" && mode != "release" {
+        return Err(format!("invalid skills_remove mode: {mode}"));
+    }
+    ensure_non_symlink_root_dir(root, false)?;
+
+    let dest = root.join(&valid_name);
+    match std::fs::symlink_metadata(&dest) {
+        Ok(m) => {
+            if m.file_type().is_symlink() {
+                return Err("skills root is a symlink".to_string());
+            }
+            if !m.is_dir() {
+                return Ok(RemoveSkillResult {
+                    status: "skipped".to_string(),
+                });
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(RemoveSkillResult {
+                status: "missing".to_string(),
+            });
+        }
+        Err(e) => return Err(format!("failed to inspect skill directory: {e}")),
+    }
+
+    let Some(marker) = read_marker_if_valid(&dest) else {
+        return Ok(RemoveSkillResult {
+            status: "skipped".to_string(),
+        });
+    };
+    if !owner_matches(&marker, owner) {
+        return Ok(RemoveSkillResult {
+            status: "skipped".to_string(),
+        });
+    }
+
+    if mode == "release" {
+        let marker_path = dest.join(MANAGED_MARKER_FILE);
+        std::fs::remove_file(&marker_path)
+            .map_err(|e| format!("failed to release managed marker: {e}"))?;
+        return Ok(RemoveSkillResult {
+            status: "released".to_string(),
+        });
+    }
+
+    let old = root.join(format!("{OLD_PREFIX}{}", Uuid::new_v4().simple()));
+    std::fs::rename(&dest, &old).map_err(|e| format!("failed to remove skill: {e}"))?;
+    std::fs::remove_dir_all(&old).map_err(|e| format!("failed to delete skill backup: {e}"))?;
+    Ok(RemoveSkillResult {
+        status: "removed".to_string(),
+    })
+}
+
+pub fn skills_remove(
+    target: &str,
+    name: &str,
+    owner: &SkillOwner,
+    mode: &str,
+) -> Result<RemoveSkillResult, String> {
+    let home = home_dir().ok_or_else(|| "HOME directory is not set".to_string())?;
+    let root = resolve_managed_target_root_for_home(&home, target)?;
+    remove_skill_in_root(&root, name, owner, mode)
+}
+
+/// Exports skill files to a `.zip` archive at an absolute destination path.
+/// Enforces verified `.rodata` errors: `"export path must be absolute"` and `"export path must end in .zip"`.
+pub fn skills_export_zip(dest: &Path, name: &str, files: &[ExportSkillFile]) -> Result<(), String> {
+    if !dest.is_absolute() {
+        return Err("export path must be absolute".to_string());
+    }
+    if !dest
+        .to_string_lossy()
+        .to_ascii_lowercase()
+        .ends_with(".zip")
+    {
+        return Err("export path must end in .zip".to_string());
+    }
+    let valid_name = validate_skill_name(name)?;
+
+    let mut seen = HashSet::new();
+    let mut total_bytes = 0u64;
+    let mut entries = Vec::with_capacity(files.len());
+    for f in files {
+        let rel = validate_skill_rel_path(&f.path)?;
+        if !seen.insert(rel.clone()) {
+            return Err(format!("duplicate path in export: {rel}"));
+        }
+        let bytes = match (&f.content_base64, &f.content) {
+            (Some(b64), _) => decode_base64(b64)?,
+            (None, Some(text)) => text.as_bytes().to_vec(),
+            (None, None) => return Err(format!("missing content for {rel}")),
+        };
+        total_bytes = total_bytes
+            .checked_add(bytes.len() as u64)
+            .ok_or_else(|| "skill too large (max 25 MiB)".to_string())?;
+        if total_bytes > MAX_SKILL_BYTES {
+            return Err("skill too large (max 25 MiB)".to_string());
+        }
+        entries.push((rel, bytes, f.executable));
+    }
+
+    let parent = dest
+        .parent()
+        .ok_or_else(|| "export path has no parent directory".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|e| format!("failed to create export directory: {e}"))?;
+    let tmp_path = parent.join(format!("{STAGING_PREFIX}{}.zip", Uuid::new_v4().simple()));
+
+    let write_res = (|| -> Result<(), String> {
+        let f = std::fs::File::create(&tmp_path)
+            .map_err(|e| format!("failed to create export zip: {e}"))?;
+        let mut zw = zip::ZipWriter::new(f);
+        for (rel, bytes, executable) in entries {
+            let mut opts = SimpleFileOptions::default();
+            if executable {
+                opts = opts.unix_permissions(0o755);
+            }
+            let entry_name = format!("{valid_name}/{rel}");
+            zw.start_file(entry_name, opts)
+                .map_err(|e| format!("failed to start zip entry: {e}"))?;
+            zw.write_all(&bytes)
+                .map_err(|e| format!("failed to write zip entry: {e}"))?;
+        }
+        zw.finish()
+            .map_err(|e| format!("failed to finalize export zip: {e}"))?;
+        Ok(())
+    })();
+
+    if let Err(e) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(e);
+    }
+
+    if let Err(e) = std::fs::rename(&tmp_path, dest) {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(format!("failed to move export zip into place: {e}"));
+    }
+
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -855,5 +1530,326 @@ mod tests {
             scan_device_roots_for_home(home.path()).unwrap_err(),
             "skills root is a symlink"
         );
+    }
+
+    fn encode_base64(input: &[u8]) -> String {
+        const TABLE: &[u8; 64] =
+            b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
+        for chunk in input.chunks(3) {
+            let b0 = chunk[0] as u32;
+            let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+            let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+            let n = (b0 << 16) | (b1 << 8) | b2;
+            out.push(TABLE[((n >> 18) & 63) as usize] as char);
+            out.push(TABLE[((n >> 12) & 63) as usize] as char);
+            out.push(if chunk.len() > 1 {
+                TABLE[((n >> 6) & 63) as usize] as char
+            } else {
+                '='
+            });
+            out.push(if chunk.len() > 2 {
+                TABLE[(n & 63) as usize] as char
+            } else {
+                '='
+            });
+        }
+        out
+    }
+
+    fn make_payload(
+        skill_id: &str,
+        org_id: &str,
+        server_url: &str,
+        user_id: Option<&str>,
+        name: &str,
+        version: &str,
+        raw_files: &[(&str, &[u8], bool)],
+    ) -> (SkillMarker, Vec<InstallSkillFile>) {
+        let mut marker_files = BTreeMap::new();
+        let mut files = Vec::new();
+        for (path, bytes, executable) in raw_files {
+            let sha = sha256_hex(bytes);
+            marker_files.insert((*path).to_string(), sha.clone());
+            files.push(InstallSkillFile {
+                path: (*path).to_string(),
+                content_base64: encode_base64(bytes),
+                sha256: sha,
+                executable: *executable,
+            });
+        }
+        let bundle_sha256 = sha256_hex(
+            marker_files
+                .iter()
+                .map(|(k, v)| format!("{k}:{v}"))
+                .collect::<Vec<_>>()
+                .join("\n")
+                .as_bytes(),
+        );
+        let marker = SkillMarker {
+            skill_id: skill_id.to_string(),
+            org_id: org_id.to_string(),
+            server_url: server_url.to_string(),
+            user_id: user_id.map(ToString::to_string),
+            name: name.to_string(),
+            version: version.to_string(),
+            bundle_sha256,
+            files: marker_files,
+        };
+        (marker, files)
+    }
+
+    #[test]
+    fn install_validates_marker_enforces_ownership_and_detects_edits() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("skills");
+        let md_v1 = b"---\nname: demo\ndescription: v1\n---\nHello v1\n";
+        let md_v2 = b"---\nname: demo\ndescription: v2\n---\nHello v2\n";
+        let script = b"#!/bin/sh\necho ok\n";
+
+        let (mut bad_owner, files_v1) = make_payload(
+            "",
+            "org-1",
+            "https://api.example.com/",
+            Some("u-1"),
+            "demo",
+            "1.0.0",
+            &[("SKILL.md", md_v1, false)],
+        );
+        assert_eq!(
+            install_skill_in_root(&root, "demo", &bad_owner, &files_v1, false, false).unwrap_err(),
+            "marker is missing its owner"
+        );
+        bad_owner.skill_id = "sk-1".to_string();
+        bad_owner.name = "other".to_string();
+        assert_eq!(
+            install_skill_in_root(&root, "demo", &bad_owner, &files_v1, false, false).unwrap_err(),
+            "marker name does not match the skill name"
+        );
+        bad_owner.name = "demo".to_string();
+        bad_owner
+            .files
+            .insert("extra.md".to_string(), "00".repeat(32));
+        assert_eq!(
+            install_skill_in_root(&root, "demo", &bad_owner, &files_v1, false, false).unwrap_err(),
+            "marker files do not match the payload"
+        );
+
+        let (m1, f1) = make_payload(
+            "sk-1",
+            "org-1",
+            "https://api.example.com/",
+            Some("u-1"),
+            "demo",
+            "1.0.0",
+            &[("SKILL.md", md_v1, false), ("bin/run.sh", script, true)],
+        );
+        let res = install_skill_in_root(&root, "demo", &m1, &f1, false, false).unwrap();
+        assert_eq!(res.status, "installed");
+        assert!(root.join("demo").join(MANAGED_MARKER_FILE).is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(root.join("demo/bin/run.sh"))
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_ne!(mode & 0o111, 0);
+        }
+
+        // Repeat install with identical payload reports unchanged.
+        let again = install_skill_in_root(&root, "demo", &m1, &f1, false, false).unwrap();
+        assert_eq!(again.status, "unchanged");
+
+        // Different owner returns conflict / other_owner.
+        let (other_m, other_f) = make_payload(
+            "sk-2",
+            "org-1",
+            "https://api.example.com",
+            Some("u-1"),
+            "demo",
+            "1.0.0",
+            &[("SKILL.md", md_v1, false)],
+        );
+        let conflict =
+            install_skill_in_root(&root, "demo", &other_m, &other_f, true, true).unwrap();
+        assert_eq!(conflict.status, "conflict");
+        assert_eq!(conflict.detail.as_deref(), Some("other_owner"));
+
+        // Local edit blocks non-forced update, force=true replaces.
+        std::fs::write(root.join("demo/SKILL.md"), b"local edit").unwrap();
+        let (m2, f2) = make_payload(
+            "sk-1",
+            "org-1",
+            "https://api.example.com",
+            Some("u-1"),
+            "demo",
+            "2.0.0",
+            &[("SKILL.md", md_v2, false)],
+        );
+        let edited = install_skill_in_root(&root, "demo", &m2, &f2, false, false).unwrap();
+        assert_eq!(edited.status, "edited");
+        let forced = install_skill_in_root(&root, "demo", &m2, &f2, true, false).unwrap();
+        assert_eq!(forced.status, "installed");
+        assert_eq!(std::fs::read(root.join("demo/SKILL.md")).unwrap(), md_v2);
+    }
+
+    #[test]
+    fn install_handles_unmanaged_conflicts_and_rolls_back_on_swap_failures() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("skills");
+        let unmanaged = root.join("mine");
+        std::fs::create_dir_all(&unmanaged).unwrap();
+        std::fs::write(unmanaged.join("SKILL.md"), b"user skill").unwrap();
+
+        let md = b"---\nname: mine\ndescription: managed\n---\nNew\n";
+        let (m, f) = make_payload(
+            "sk-m",
+            "org-1",
+            "https://api.example.com",
+            Some("u-1"),
+            "mine",
+            "1.0.0",
+            &[("SKILL.md", md, false)],
+        );
+
+        let c = install_skill_in_root(&root, "mine", &m, &f, false, false).unwrap();
+        assert_eq!(c.status, "conflict");
+        assert_eq!(c.detail.as_deref(), Some("unmanaged"));
+        assert_eq!(
+            std::fs::read_to_string(unmanaged.join("SKILL.md")).unwrap(),
+            "user skill"
+        );
+
+        // Failure before swap leaves original untouched and removes staging dir.
+        let err =
+            install_skill_in_root_with_hook(&root, "mine", &m, &f, false, true, |h, _, _, _| {
+                if h == InstallStageHook::BeforeSwapIn {
+                    return Err("injected before swap".to_string());
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(err, "injected before swap");
+        assert_eq!(
+            std::fs::read_to_string(unmanaged.join("SKILL.md")).unwrap(),
+            "user skill"
+        );
+
+        // Failure after backup restores `.benaios-old-` and removes staging dir.
+        let err =
+            install_skill_in_root_with_hook(&root, "mine", &m, &f, false, true, |h, _, _, _| {
+                if h == InstallStageHook::AfterBackupBeforeSwapIn {
+                    return Err("injected after backup".to_string());
+                }
+                Ok(())
+            })
+            .unwrap_err();
+        assert_eq!(err, "injected after backup");
+        assert_eq!(
+            std::fs::read_to_string(unmanaged.join("SKILL.md")).unwrap(),
+            "user skill"
+        );
+
+        // Replace unmanaged succeeds cleanly and leaves no staging/old dirs behind.
+        let ok = install_skill_in_root(&root, "mine", &m, &f, false, true).unwrap();
+        assert_eq!(ok.status, "installed");
+        assert_eq!(std::fs::read(root.join("mine/SKILL.md")).unwrap(), md);
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with(STAGING_PREFIX) || n.starts_with(OLD_PREFIX))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        // Ownership-checked release and delete.
+        let wrong_owner = SkillOwner {
+            skill_id: "sk-other".to_string(),
+            org_id: "org-1".to_string(),
+            server_url: "https://api.example.com".to_string(),
+            user_id: Some("u-1".to_string()),
+        };
+        let right_owner = SkillOwner {
+            skill_id: "sk-m".to_string(),
+            org_id: "org-1".to_string(),
+            server_url: "https://api.example.com/".to_string(),
+            user_id: Some("u-1".to_string()),
+        };
+        assert_eq!(
+            remove_skill_in_root(&root, "mine", &wrong_owner, "delete")
+                .unwrap()
+                .status,
+            "skipped"
+        );
+        assert_eq!(
+            remove_skill_in_root(&root, "mine", &right_owner, "release")
+                .unwrap()
+                .status,
+            "released"
+        );
+        assert!(!root.join("mine").join(MANAGED_MARKER_FILE).exists());
+        assert!(root.join("mine/SKILL.md").is_file());
+
+        // Re-adopt with replace_unmanaged, then delete cleanly.
+        assert_eq!(
+            install_skill_in_root(&root, "mine", &m, &f, false, true)
+                .unwrap()
+                .status,
+            "installed"
+        );
+        assert_eq!(
+            remove_skill_in_root(&root, "mine", &right_owner, "delete")
+                .unwrap()
+                .status,
+            "removed"
+        );
+        assert!(!root.join("mine").exists());
+        assert_eq!(
+            remove_skill_in_root(&root, "mine", &right_owner, "delete")
+                .unwrap()
+                .status,
+            "missing"
+        );
+        assert!(remove_skill_in_root(&root, "mine", &right_owner, "nuke").is_err());
+    }
+
+    #[test]
+    fn export_zip_validates_paths_and_round_trips() {
+        let tmp = TempDir::new().unwrap();
+        let files = vec![
+            ExportSkillFile {
+                path: "SKILL.md".to_string(),
+                content: Some("---\nname: exported\ndescription: demo\n---\nBody\n".to_string()),
+                content_base64: None,
+                executable: false,
+            },
+            ExportSkillFile {
+                path: "refs/note.md".to_string(),
+                content: None,
+                content_base64: Some(encode_base64(b"Note body")),
+                executable: false,
+            },
+        ];
+
+        assert_eq!(
+            skills_export_zip(Path::new("relative.zip"), "exported", &files).unwrap_err(),
+            "export path must be absolute"
+        );
+        assert_eq!(
+            skills_export_zip(&tmp.path().join("out.tar"), "exported", &files).unwrap_err(),
+            "export path must end in .zip"
+        );
+
+        let dest = tmp.path().join("exported.zip");
+        skills_export_zip(&dest, "exported", &files).unwrap();
+        let parsed = skills_read_zip(&dest).unwrap();
+        assert_eq!(parsed.name, "exported");
+        assert_eq!(parsed.files.len(), 2);
+        assert_eq!(parsed.files[0].rel_path, "SKILL.md");
+        assert_eq!(parsed.files[1].content, "Note body");
+
+        let dup_files = vec![files[0].clone(), files[0].clone()];
+        assert!(skills_export_zip(&tmp.path().join("dup.zip"), "exported", &dup_files).is_err());
     }
 }

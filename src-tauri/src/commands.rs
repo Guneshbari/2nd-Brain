@@ -7,7 +7,10 @@ use crate::extract::{self, FileRow};
 use crate::folder_safety;
 use crate::index::{self, GraphEdge, NoteMeta, NoteQuery, NoteSearchHit, TreeEntry};
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
-use crate::skills_sync::{self, ParsedSkillPackage, ScannedSkill, SkillTarget};
+use crate::skills_sync::{
+    self, ExportSkillFile, InstallSkillFile, InstallSkillResult, ParsedSkillPackage,
+    RemoveSkillResult, ScannedSkill, SkillMarker, SkillOwner, SkillTarget,
+};
 use crate::state::{AppState, InnerState, VaultSummary};
 use crate::trash::{self, TrashCopy};
 use crate::watcher::{FilesIndexedPayload, IndexReadyPayload, VaultWatcher};
@@ -1118,6 +1121,45 @@ pub fn skills_list_device_skill_files(path: String) -> Result<Vec<String>, Strin
 #[tauri::command]
 pub fn skills_read_device_skill_file(path: String, rel_path: String) -> Result<String, String> {
     skills_sync::skills_read_device_skill_file(std::path::Path::new(&path), &rel_path)
+}
+
+#[tauri::command]
+pub fn skills_install(
+    target: String,
+    name: String,
+    marker: SkillMarker,
+    files: Vec<InstallSkillFile>,
+    force: bool,
+    replace_unmanaged: Option<bool>,
+) -> Result<InstallSkillResult, String> {
+    skills_sync::skills_install(
+        &target,
+        &name,
+        &marker,
+        &files,
+        force,
+        replace_unmanaged.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn skills_remove(
+    target: String,
+    name: String,
+    owner: SkillOwner,
+    mode: Option<String>,
+) -> Result<RemoveSkillResult, String> {
+    let mode = mode.as_deref().unwrap_or("delete");
+    skills_sync::skills_remove(&target, &name, &owner, mode)
+}
+
+#[tauri::command]
+pub fn skills_export_zip(
+    dest: String,
+    name: String,
+    files: Vec<ExportSkillFile>,
+) -> Result<(), String> {
+    skills_sync::skills_export_zip(std::path::Path::new(&dest), &name, &files)
 }
 
 #[tauri::command]
