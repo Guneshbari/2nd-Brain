@@ -133,12 +133,9 @@ fn await_callback_on_listener(pending: PendingOAuth, timeout: Duration) -> Resul
                 let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
                 let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
 
-                let mut buf = [0u8; 8192];
-                let n = match stream.read(&mut buf) {
-                    Ok(n) if n > 0 => n,
-                    _ => continue,
+                let Some(req) = read_http_request_head(&mut stream) else {
+                    continue;
                 };
-                let req = String::from_utf8_lossy(&buf[..n]);
                 let Some(first_line) = req.lines().next() else {
                     continue;
                 };
@@ -208,6 +205,29 @@ fn await_callback_on_listener(pending: PendingOAuth, timeout: Duration) -> Resul
             }
         }
     }
+}
+
+fn read_http_request_head(stream: &mut impl Read) -> Option<String> {
+    let mut out = Vec::with_capacity(1024);
+    let mut chunk = [0u8; 1024];
+    while out.len() < 8192 {
+        match stream.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                out.extend_from_slice(&chunk[..n]);
+                if out.windows(4).any(|w| w == b"\r\n\r\n") || out.windows(2).any(|w| w == b"\n\n")
+                {
+                    break;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    if out.is_empty() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&out).to_string())
 }
 
 fn write_http_response(
@@ -302,11 +322,10 @@ mod tests {
     fn send_get(port: u16, path_and_query: &str) -> String {
         let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
         s.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
-        write!(
-            s,
+        let req = format!(
             "GET {path_and_query} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
-        )
-        .unwrap();
+        );
+        s.write_all(req.as_bytes()).unwrap();
         s.flush().unwrap();
         let mut resp = String::new();
         let _ = s.read_to_string(&mut resp);
@@ -359,6 +378,7 @@ mod tests {
         let handle2 = std::thread::spawn(move || oauth_bg2.await_code(Duration::from_secs(5)));
         let resp2 = send_get(info2.port, &format!("/cb?state={}", info2.state));
         assert!(resp2.starts_with("HTTP/1.1 400"));
+        assert!(resp2.contains(MSG_SIGN_IN_FAILED_TITLE));
         assert_eq!(handle2.join().unwrap().unwrap_err(), MSG_MISSING_CODE);
     }
 
