@@ -16,6 +16,11 @@ use crate::skills_sync::{
     RemoveSkillResult, ScannedSkill, SkillMarker, SkillOwner, SkillTarget,
 };
 use crate::state::{AppState, InnerState, VaultSummary};
+use crate::sync_batches::{
+    self, BatchItemResult, BootstrapBatchResult, DeleteFileItem, DownloadAttachmentRequest,
+    DownloadAttachmentResult, MaterializeItemResult, MaterializeNoteItem, UploadAttachmentRequest,
+    UploadAttachmentResult,
+};
 use crate::sync_rules;
 use crate::trash::{self, TrashCopy};
 use crate::vault_lifecycle::{self, VaultStamp};
@@ -1566,6 +1571,109 @@ pub fn excluded_hashes(
             .ok_or_else(|| "no vault is open".to_string())?
     };
     note_id_sync::excluded_hashes(&vault_root, &paths)
+}
+
+#[tauri::command]
+pub fn delete_files_batch(
+    state: State<'_, AppState>,
+    items: Vec<DeleteFileItem>,
+    expected_epoch: Option<u64>,
+    #[allow(unused_variables)] allow_excluded: Option<bool>,
+) -> Result<Vec<BatchItemResult>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let vault_root = guard
+        .vault_root
+        .clone()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    let db = guard
+        .db
+        .as_mut()
+        .ok_or_else(|| "index not initialized".to_string())?;
+    sync_batches::delete_files_batch(&vault_root, db, &items)
+}
+
+#[tauri::command]
+pub fn materialize_notes_batch(
+    state: State<'_, AppState>,
+    items: Vec<MaterializeNoteItem>,
+    expected_epoch: Option<u64>,
+    index_only: Option<bool>,
+) -> Result<Vec<MaterializeItemResult>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let vault_root = guard
+        .vault_root
+        .clone()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    let db = guard
+        .db
+        .as_mut()
+        .ok_or_else(|| "index not initialized".to_string())?;
+    sync_batches::materialize_notes_batch(&vault_root, db, &items, index_only.unwrap_or(false))
+}
+
+#[tauri::command]
+pub fn apply_bootstrap_batch(
+    state: State<'_, AppState>,
+    request: Request<'_>,
+) -> Result<BootstrapBatchResult, String> {
+    let bytes = match request.body() {
+        InvokeBody::Raw(raw) => raw.clone(),
+        InvokeBody::Json(_) => return Err("binary ipc: expected raw G1 frame".to_string()),
+    };
+    let (header, decoded) = sync_batches::decode_bootstrap_frame(&bytes)?;
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, header.expected_epoch)?;
+    let vault_root = guard
+        .vault_root
+        .clone()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    let db = guard
+        .db
+        .as_mut()
+        .ok_or_else(|| "index not initialized".to_string())?;
+    sync_batches::apply_bootstrap_batch(&vault_root, db, &decoded)
+}
+
+#[tauri::command]
+pub async fn upload_attachment(
+    state: State<'_, AppState>,
+    request: UploadAttachmentRequest,
+) -> Result<UploadAttachmentResult, String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, request.expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_batches::upload_attachment(&vault_root, &request)
+    })
+    .await
+    .map_err(|e| format!("upload failed: {e}"))?
+}
+
+#[tauri::command]
+pub async fn download_attachment(
+    state: State<'_, AppState>,
+    request: DownloadAttachmentRequest,
+) -> Result<DownloadAttachmentResult, String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, request.expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    tauri::async_runtime::spawn_blocking(move || {
+        sync_batches::download_attachment(&vault_root, &request)
+    })
+    .await
+    .map_err(|e| format!("download failed: {e}"))?
 }
 
 #[cfg(test)]

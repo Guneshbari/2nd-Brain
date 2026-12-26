@@ -15,6 +15,7 @@ pub mod notefile;
 pub mod oauth;
 pub mod skills_sync;
 pub mod state;
+pub mod sync_batches;
 pub mod sync_rules;
 pub mod trash;
 pub mod vault_lifecycle;
@@ -174,6 +175,11 @@ pub fn run() {
             commands::swap_note_ids,
             commands::content_evidence,
             commands::excluded_hashes,
+            commands::delete_files_batch,
+            commands::materialize_notes_batch,
+            commands::apply_bootstrap_batch,
+            commands::upload_attachment,
+            commands::download_attachment,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Agent Brain tauri application");

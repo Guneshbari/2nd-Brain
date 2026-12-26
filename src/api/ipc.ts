@@ -296,8 +296,38 @@ export const ipc = {
     call<unknown>("get_note_ui_state", { docId, expectedEpoch }),
   setNoteUiState: (docId: string, uiState: unknown, expectedEpoch: number | null = null) =>
     call<void>("set_note_ui_state", { docId, uiState, expectedEpoch }),
-  applyBootstrapBatch: (items: unknown[], expectedEpoch: number | null = null) =>
-    call<unknown>("apply_bootstrap_batch", { items, expectedEpoch }),
+  applyBootstrapBatch: (
+    entries: Array<{
+      docId: string;
+      relPath: string;
+      content: string;
+      snapshot: Uint8Array;
+      stateVector: Uint8Array;
+    }>,
+    expectedEpoch: number | null = null,
+  ) => {
+    const enc = new TextEncoder();
+    const contentBytes = entries.map((e) => enc.encode(e.content));
+    const header = {
+      expectedEpoch,
+      entries: entries.map((e, i) => ({
+        docId: e.docId,
+        relPath: e.relPath,
+        contentLen: contentBytes[i].byteLength,
+        snapshotLen: e.snapshot.byteLength,
+        stateVectorLen: e.stateVector.byteLength,
+      })),
+    };
+    const chunks = entries.flatMap((e, i) => [contentBytes[i], e.snapshot, e.stateVector]);
+    const totalLen = chunks.reduce((acc, c) => acc + c.byteLength, 0);
+    const merged = new Uint8Array(totalLen);
+    let off = 0;
+    for (const c of chunks) {
+      merged.set(c, off);
+      off += c.byteLength;
+    }
+    return invoke<unknown>("apply_bootstrap_batch", encodeG1Frame(header, merged));
+  },
   materializeNotesBatch: (items: unknown[], expectedEpoch: number | null = null, indexOnly = false) =>
     call<unknown>("materialize_notes_batch", { items, expectedEpoch, indexOnly }),
   getSyncRules: (expectedEpoch: number | null = null) =>

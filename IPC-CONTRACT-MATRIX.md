@@ -2,13 +2,13 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 120 (120 implemented, 0 stubs)
+- **Registered in `src-tauri/src/lib.rs`:** 125 (125 implemented, 0 stubs)
 - **Frontend wrappers invoking unregistered commands:** 35
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
 |---|---|---|---|---|---|---|
 | `append_yjs_update` | `G1({docId, expectedEpoch}, update)` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `G1`) | Verified |
-| `apply_bootstrap_batch` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `apply_bootstrap_batch` | `G1` binary frame (`expectedEpoch`, `entries`, `[content, snapshot, stateVector]`) | Yes | Implemented | Yes | Reconstructed (Stage 7.3) | Verified (`HL` wire format) |
 | `binary_exists` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `cancel_agent` | `{runId:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.1) | Verified |
 | `clear_last_vault` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -24,13 +24,13 @@
 | `dashboard_unmount_view` | `{lease:F,epoch:e}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `delete_departed_vault` | `{path:t,organizationId:e}` | Yes | Implemented | Yes | Reconstructed (Stage 6.4) | Verified (args, numeric return) / Strong inference (stamp guard) / Unknown (trash vs delete) |
 | `delete_file` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `delete_files_batch` | `{items:t,expectedEpoch:e!=null?e:null,allowExcluded:(s=` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `delete_files_batch` | `{items:t,expectedEpoch:e!=null?e:null,allowExcluded:bool}` | Yes | Implemented | Yes | Reconstructed (Stage 7.3) | Verified (args, 64-file cap, `ifAtBaseOf`) / Partial (`allowExcluded` flag) |
 | `delete_folder_if_empty` | `{path:t,expectedEpoch:e!=null?e:null,allowExcluded:(s=n` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `delete_path` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `delete_trash_copy` | `{stamp:t,relPath:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `delete_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.4) | Verified (args, root safety) / Unknown (trash vs permanent delete) |
 | `detect_agents` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.1, version probe) | Verified |
-| `download_attachment` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `download_attachment` | `{url,relPath,headers,expectedSha256,tree,expectedEpoch}` | Yes | Implemented | Yes | Reconstructed (Stage 7.3) | Verified (args, HTTP error) / Partial (HTTPS TLS not bundled) |
 | `ensure_folder` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `excluded_hashes` | `{paths:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.2) | Verified (`[{ path, sha256 }]`) |
 | `export_path` | `{rel:t,dest:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.1) | Verified (args) / Partial (return/conflict semantics) |
@@ -75,7 +75,7 @@
 | `list_vaults_root_dirs` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `list_yjs_state_vectors` | `{expectedEpoch:t!=null?t:null}` → binary `Kpe` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `Kpe`) | Verified |
 | `load_yjs_state` | `{docId:t,expectedEpoch:e!=null?e:null}` → binary `Gpe`+`Tme` | Yes | Implemented | Yes | Reconstructed (Stage 2 binary `Gpe`+`Tme`) | Verified |
-| `materialize_notes_batch` | `{items:t,expectedEpoch:e!=null?e:null,indexOnly:(s=n==n` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `materialize_notes_batch` | `{items:t,expectedEpoch:e!=null?e:null,indexOnly:bool}` | Yes | Implemented | Yes | Reconstructed (Stage 7.3) | Verified (args) / Partial (return schema) |
 | `mount_dashboard_link` | `{url:t,bounds:e,onLoad:Channel}` | Yes | Implemented | Yes | Reconstructed (Stage 4.1, `nav_guard` + main-webview guard + `Channel`) | Partial |
 | `note_exists` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `open_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -124,7 +124,7 @@
 | `swap_note_ids` | `{entries:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.2) | Verified (`entries: [{ docId, path }]`) / Strong inference (2-pass tx swap) |
 | `unmount_dashboard_link` | `{label:t}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `update_dashboard_link` | `{label:t,bounds:e,visible:n}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
-| `upload_attachment` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `upload_attachment` | `{relPath,url,method,headers,range,expectedSha256,expectedSize,expectedEpoch}` | Yes | Implemented | Yes | Reconstructed (Stage 7.3) | Verified (args, sha/size guard) / Partial (HTTPS TLS not bundled) |
 | `vault_root_state` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `vault_secret_delete` | `{key:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Partial (service tuple) |
 | `vault_secret_get` | `{key:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Partial (service tuple) |
