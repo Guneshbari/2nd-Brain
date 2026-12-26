@@ -14,6 +14,7 @@ use crate::skills_sync::{
     RemoveSkillResult, ScannedSkill, SkillMarker, SkillOwner, SkillTarget,
 };
 use crate::state::{AppState, InnerState, VaultSummary};
+use crate::sync_rules;
 use crate::trash::{self, TrashCopy};
 use crate::watcher::{FilesIndexedPayload, IndexReadyPayload, VaultWatcher};
 use crate::yjs::{self, AppendYjsUpdateMeta, DiskDriftEntry};
@@ -1265,6 +1266,138 @@ pub fn vault_secret_set(
 #[tauri::command]
 pub fn vault_secret_delete(keychain: State<'_, KeychainState>, key: String) -> Result<(), String> {
     keychain.vault_secret_delete(&key)
+}
+
+#[tauri::command]
+pub fn get_vault_config(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Option<String>, String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    sync_rules::get_vault_config(&vault_root)
+}
+
+#[tauri::command]
+pub fn set_vault_config(
+    state: State<'_, AppState>,
+    content: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    sync_rules::set_vault_config(&vault_root, &content)
+}
+
+#[tauri::command]
+pub fn get_vault_types(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Option<String>, String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    sync_rules::get_vault_types(&vault_root)
+}
+
+#[tauri::command]
+pub fn set_vault_types(
+    state: State<'_, AppState>,
+    content: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    sync_rules::set_vault_types(&vault_root, &content)
+}
+
+#[tauri::command]
+pub fn get_sync_rules(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Option<Value>, String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    sync_rules::get_sync_rules(&vault_root)
+}
+
+#[tauri::command]
+pub fn set_sync_rules(
+    state: State<'_, AppState>,
+    doc: Value,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    sync_rules::set_sync_rules(&vault_root, &doc)
+}
+
+#[tauri::command]
+pub fn read_rules_file(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Option<String>, String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    sync_rules::read_rules_file(&vault_root)
+}
+
+#[tauri::command]
+pub fn write_rules_file(
+    state: State<'_, AppState>,
+    text: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    sync_rules::write_rules_file(&vault_root, &text)
 }
 
 #[cfg(test)]

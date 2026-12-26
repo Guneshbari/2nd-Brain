@@ -13,6 +13,7 @@ pub mod notefile;
 pub mod oauth;
 pub mod skills_sync;
 pub mod state;
+pub mod sync_rules;
 pub mod trash;
 pub mod watcher;
 pub mod yjs;
@@ -149,6 +150,14 @@ pub fn run() {
             commands::vault_secret_get,
             commands::vault_secret_set,
             commands::vault_secret_delete,
+            commands::get_vault_config,
+            commands::set_vault_config,
+            commands::get_vault_types,
+            commands::set_vault_types,
+            commands::get_sync_rules,
+            commands::set_sync_rules,
+            commands::read_rules_file,
+            commands::write_rules_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Agent Brain tauri application");

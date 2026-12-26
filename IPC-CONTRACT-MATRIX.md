@@ -2,7 +2,7 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 99 (99 implemented, 0 stubs)
+- **Registered in `src-tauri/src/lib.rs`:** 107 (107 implemented, 0 stubs)
 - **Frontend wrappers invoking unregistered commands:** 35
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
@@ -45,9 +45,9 @@
 | `get_note_ui_state` | `{docId:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `get_recent_vaults` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `get_server_url` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `get_sync_rules` | `{expectedEpoch:t!=null?t:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `get_vault_config` | `{expectedEpoch:t!=null?t:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `get_vault_types` | `{expectedEpoch:t!=null?t:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `get_sync_rules` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/path/JSON `Value`) |
+| `get_vault_config` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/raw `Option<String>`) / Strong inference (`.context/config.json`) |
+| `get_vault_types` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/raw `Option<String>`) / Strong inference (`.context/types.json`) |
 | `get_vaults_root` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `google_oauth_await` | `` | Yes | Implemented | Yes | Reconstructed (Stage 6.1) | Verified (code/`state`/error) / Partial (timeout & dup-await edge cases) |
 | `google_oauth_listen` | `` | Yes | Implemented | Yes | Reconstructed (Stage 6.1) | Verified (`{ port, state }`, `127.0.0.1:0`) |
@@ -90,7 +90,7 @@
 | `read_binary_file` | `{relPath:t,expectedEpoch:e!=null?e:null}` → binary `Response` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `read_external_file` | `{path:t,maxBytes:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `read_note` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `read_rules_file` | `{expectedEpoch:t!=null?t:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `read_rules_file` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/path/errors) / Strong inference (64 KB cap from JS `tve`) |
 | `read_trash_copy` | `{stamp:t,relPath:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `rebind_note_id` | `{path:t,docId:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `remove_recent_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -108,9 +108,9 @@
 | `set_disk_base` | `{docId:t,sha256:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `set_note_ui_state` | `{docId:t,uiState:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `set_server_url` | `{url:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `set_sync_rules` | `{doc:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `set_vault_config` | `{content:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `set_vault_types` | `{content:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `set_sync_rules` | `{doc:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/path/JSON `Value`) |
+| `set_vault_config` | `{content:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/raw string) / Strong inference (`.context/config.json`) |
+| `set_vault_types` | `{content:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/raw string) / Strong inference (`.context/types.json`) |
 | `skills_export_zip` | `{dest:t,name:e,files:n}` | Yes | Implemented | Yes | Reconstructed (Stage 5.3) | Verified (path/ext errors) / Partial (`files` entry shape) |
 | `skills_install` | `{target:t,name:e,marker:n,files:s,force:i,replaceUnmanaged:r}` | Yes | Implemented | Yes | Reconstructed (Stage 5.3) | Verified (marker/files/status/detail) |
 | `skills_list_device_skill_files` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
@@ -133,5 +133,5 @@
 | `write_binary_file` | `G1({relPath, expectedEpoch}, bytes)` | Yes | Implemented | Yes | Reconstructed (Stage 3 binary `G1`) | Verified |
 | `write_note` | `{path:t,content:e,expectedEpoch:n!=null?n:null,docId:s!` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `write_note_if_missing` | `{path:t,content:e,expectedEpoch:n!=null?n:null,docId:s!` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `write_rules_file` | `{text:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `write_rules_file` | `{text:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/path/errors) / Strong inference (64 KB cap from JS `tve`) |
 | `write_tree_binary` | `G1({relPath, expectedEpoch}, bytes)` | Yes | Implemented | Yes | Reconstructed (Stage 3 binary `G1`) | Verified |
