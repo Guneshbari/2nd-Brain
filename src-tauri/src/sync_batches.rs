@@ -640,8 +640,35 @@ mod tests {
         let server = std::thread::spawn(move || {
             for idx in 0..2 {
                 let (mut s, _) = listener.accept().unwrap();
-                let mut buf = [0u8; 4096];
-                let _ = s.read(&mut buf);
+                // Drain full HTTP request head + Content-Length body before responding
+                // so Linux does not send TCP RST on close (os error 104).
+                let mut req = Vec::new();
+                let mut chunk = [0u8; 4096];
+                let mut content_len = 0usize;
+                let mut header_end = None;
+                loop {
+                    let n = s.read(&mut chunk).unwrap_or(0);
+                    if n == 0 {
+                        break;
+                    }
+                    req.extend_from_slice(&chunk[..n]);
+                    if header_end.is_none() {
+                        if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                            header_end = Some(pos + 4);
+                            let head = String::from_utf8_lossy(&req[..pos]);
+                            for line in head.lines() {
+                                if let Some(v) = line.strip_prefix("Content-Length: ") {
+                                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                    if let Some(end) = header_end {
+                        if req.len() >= end + content_len {
+                            break;
+                        }
+                    }
+                }
                 if idx == 0 {
                     s.write_all(
                         b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -655,6 +682,8 @@ mod tests {
                     s.write_all(resp.as_bytes()).unwrap();
                     s.write_all(body).unwrap();
                 }
+                let _ = s.flush();
+                let _ = s.shutdown(std::net::Shutdown::Write);
             }
         });
 
