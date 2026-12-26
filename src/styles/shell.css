@@ -564,6 +564,37 @@ body,
   font-style: italic;
 }
 
+.sb-cm-host .cm-md-strike {
+  text-decoration: line-through;
+  color: var(--sb-muted);
+}
+
+.sb-cm-host .cm-md-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 0.9em;
+  background: var(--sb-surface);
+  border: 1px solid var(--sb-border);
+  border-radius: 4px;
+  padding: 1px 4px;
+}
+
+.sb-cm-host .cm-md-quote {
+  color: var(--sb-text-dim);
+  border-left: 2px solid var(--sb-border-strong);
+  padding-left: 10px;
+}
+
+.sb-cm-host .cm-md-link {
+  color: #a78bfa;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.sb-cm-host .cm-md-task {
+  color: var(--sb-green);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
 .sb-statusbar {
   padding: 4px 12px;
   font-size: 11px;

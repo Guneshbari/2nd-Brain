@@ -28,6 +28,11 @@ const wikilinkDeco = Decoration.mark({ class: "cm-wikilink" });
 const headingDeco = Decoration.mark({ class: "cm-md-heading" });
 const boldDeco = Decoration.mark({ class: "cm-md-bold" });
 const italicDeco = Decoration.mark({ class: "cm-md-italic" });
+const strikeDeco = Decoration.mark({ class: "cm-md-strike" });
+const codeDeco = Decoration.mark({ class: "cm-md-code" });
+const quoteDeco = Decoration.mark({ class: "cm-md-quote" });
+const mdLinkDeco = Decoration.mark({ class: "cm-md-link" });
+const taskDeco = Decoration.mark({ class: "cm-md-task" });
 
 function buildPreviewDecorations(view: EditorView): DecorationSet {
   const ranges: Array<{ from: number; to: number; deco: Decoration }> = [];
@@ -42,8 +47,13 @@ function buildPreviewDecorations(view: EditorView): DecorationSet {
       }
     };
     addMatches(/^\s{0,3}#{1,6}\s+.+$/gm, headingDeco);
+    addMatches(/^\s{0,3}>\s+.+$/gm, quoteDeco);
+    addMatches(/^\s*[-*+]\s+\[[ xX]\]/gm, taskDeco);
     addMatches(/\[\[[^\]]+\]\]/g, wikilinkDeco);
+    addMatches(/\[[^\]\n]+\]\([^)\n]+\)/g, mdLinkDeco);
     addMatches(/\*\*[^*\n]+\*\*/g, boldDeco);
+    addMatches(/~~[^~\n]+~~/g, strikeDeco);
+    addMatches(/`[^`\n]+`/g, codeDeco);
     addMatches(/(^|[^*])\*[^*\n]+\*(?!\*)/g, italicDeco);
   }
   ranges.sort((a, b) => a.from - b.from || a.to - b.to);

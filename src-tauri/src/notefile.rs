@@ -138,6 +138,82 @@ fn h1_regex() -> &'static Regex {
     RE.get_or_init(|| Regex::new(r"(?m)^#\s+(.+?)\s*$").unwrap())
 }
 
+/// Returns a copy of `body` with fenced code blocks (`` ``` `` / `~~~`) and inline code spans
+/// replaced by spaces of equal length so tags, headings, and links inside code are not indexed.
+fn strip_code_spans(body: &str) -> String {
+    let mut out = String::with_capacity(body.len());
+    let mut in_fence: Option<(char, usize)> = None;
+    for line in body.split_inclusive('\n') {
+        let trimmed = line.trim_start();
+        if let Some((fc, flen)) = in_fence {
+            let count = trimmed.chars().take_while(|&c| c == fc).count();
+            if count >= flen && trimmed[count..].trim().is_empty() {
+                in_fence = None;
+            }
+            for ch in line.chars() {
+                out.push(if ch == '\n' || ch == '\r' { ch } else { ' ' });
+            }
+            continue;
+        }
+        let first = trimmed.chars().next();
+        if let Some(fc @ ('`' | '~')) = first {
+            let count = trimmed.chars().take_while(|&c| c == fc).count();
+            if count >= 3 {
+                in_fence = Some((fc, count));
+                for ch in line.chars() {
+                    out.push(if ch == '\n' || ch == '\r' { ch } else { ' ' });
+                }
+                continue;
+            }
+        }
+        // Blank out inline backtick code spans on this line.
+        let mut chars = line.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '`' {
+                let mut tick_len = 1usize;
+                while chars.peek() == Some(&'`') {
+                    chars.next();
+                    tick_len += 1;
+                }
+                let mut span_buf = String::new();
+                let mut closed = false;
+                while let Some(inner) = chars.next() {
+                    if inner == '`' {
+                        let mut close_len = 1usize;
+                        while chars.peek() == Some(&'`') {
+                            chars.next();
+                            close_len += 1;
+                        }
+                        if close_len == tick_len {
+                            closed = true;
+                            break;
+                        }
+                        for _ in 0..close_len {
+                            span_buf.push('`');
+                        }
+                    } else {
+                        span_buf.push(inner);
+                    }
+                }
+                if closed {
+                    let blank_len = tick_len * 2 + span_buf.chars().count();
+                    for _ in 0..blank_len {
+                        out.push(' ');
+                    }
+                } else {
+                    for _ in 0..tick_len {
+                        out.push('`');
+                    }
+                    out.push_str(&span_buf);
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+    }
+    out
+}
+
 fn tag_regex() -> &'static Regex {
     static RE: OnceLock<Regex> = OnceLock::new();
     RE.get_or_init(|| Regex::new(r"(?:^|[^\p{L}\p{N}_/])#(\d*[\p{L}_/-][\p{L}\p{N}_/-]*)").unwrap())
@@ -173,8 +249,10 @@ pub fn parse_note(rel_path: &str, content: &str) -> ParsedNote {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
 
+    let prose = strip_code_spans(body);
+
     let h1_title = h1_regex()
-        .captures(body)
+        .captures(&prose)
         .and_then(|c| c.get(1))
         .map(|m| m.as_str().trim().to_string())
         .filter(|s| !s.is_empty());
@@ -213,7 +291,9 @@ pub fn parse_note(rel_path: &str, content: &str) -> ParsedNote {
             }
         }
     }
-    for cap in tag_regex().captures_iter(body) {
+    let prose_without_links = mdlink_regex().replace_all(&prose, " ");
+    let prose_without_links = wikilink_regex().replace_all(&prose_without_links, " ");
+    for cap in tag_regex().captures_iter(&prose_without_links) {
         if let Some(m) = cap.get(1) {
             let tag = m.as_str();
             let is_hex_color =
@@ -225,7 +305,7 @@ pub fn parse_note(rel_path: &str, content: &str) -> ParsedNote {
     }
 
     let mut links = Vec::new();
-    for cap in wikilink_regex().captures_iter(body) {
+    for cap in wikilink_regex().captures_iter(&prose) {
         if let Some(m) = cap.get(1) {
             let inner = m.as_str();
             let (target_part, alias_part) = inner.split_once('|').unwrap_or((inner, inner));
@@ -239,7 +319,7 @@ pub fn parse_note(rel_path: &str, content: &str) -> ParsedNote {
             }
         }
     }
-    for cap in mdlink_regex().captures_iter(body) {
+    for cap in mdlink_regex().captures_iter(&prose) {
         if let (Some(label), Some(url)) = (cap.get(1), cap.get(2)) {
             let target = url.as_str().trim_matches(|c| c == '<' || c == '>').trim();
             if !target.is_empty()
@@ -308,5 +388,28 @@ mod tests {
         assert!(validate_rel_path(dir.path(), ".context/index.sqlite").is_err());
         assert!(validate_rel_path(dir.path(), "a\\b.md").is_err());
         assert!(validate_rel_path(dir.path(), "notes/ok.md").is_ok());
+    }
+
+    #[test]
+    fn skips_hex_colors_and_code_spans_during_markdown_parsing() {
+        let content = concat!(
+            "```md\n",
+            "# Fake Heading\n",
+            "#code_tag [[fake_wiki]] [fake](fake.md)\n",
+            "```\n",
+            "~~~\n",
+            "#tilde_tag [[tilde_wiki]]\n",
+            "~~~\n",
+            "# Real Heading\n",
+            "Inline `#inline_code_tag` and color #3b1c7c #F5F1FF #11223344.\n",
+            "Real #area/subtag plus [[Real Target#Section|Label]] and [Ext](https://example.com) [Anchor](#top) [Rel](dir/note.md).\n",
+        );
+        let parsed = parse_note("notes/md.md", content);
+        assert_eq!(parsed.title, "Real Heading");
+        assert_eq!(parsed.tags, vec!["area/subtag"]);
+        assert_eq!(parsed.links.len(), 2);
+        assert_eq!(parsed.links[0].raw_target, "Real Target");
+        assert_eq!(parsed.links[0].link_text, "Label");
+        assert_eq!(parsed.links[1].raw_target, "dir/note.md");
     }
 }
