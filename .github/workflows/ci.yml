@@ -1,0 +1,112 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  frontend:
+    name: Frontend (Typecheck, Test, Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Run frontend tests (Vitest)
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+  rust:
+    name: Rust Backend (Fmt, Clippy, Test, Build)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Linux Tauri system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libappindicator3-dev \
+            librsvg2-dev \
+            libgtk-3-dev \
+            libssl-dev \
+            libdbus-1-dev \
+            patchelf \
+            pkg-config
+
+      - name: Setup Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Cache Cargo dependencies and target
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+
+      - name: Check formatting (rustfmt)
+        run: cargo fmt --manifest-path src-tauri/Cargo.toml --check
+
+      - name: Lint (clippy -D warnings)
+        run: cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings
+
+      - name: Run Rust unit & integration tests
+        run: cargo test --manifest-path src-tauri/Cargo.toml -- --test-threads=1
+
+      - name: Build Tauri backend
+        run: cargo build --manifest-path src-tauri/Cargo.toml
+
+  ipc-integrity:
+    name: IPC Registration Integrity
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Verify unique Tauri command registrations match handlers
+        run: |
+          python3 - <<'PY'
+          import pathlib, re, sys
+          lib_rs = pathlib.Path("src-tauri/src/lib.rs").read_text()
+          cmds_rs = pathlib.Path("src-tauri/src/commands.rs").read_text()
+          reg = re.findall(r"commands::([a-z0-9_]+)", lib_rs)
+          dups = sorted({c for c in reg if reg.count(c) > 1})
+          if dups:
+              print(f"ERROR: duplicate Tauri command registrations: {dups}", file=sys.stderr)
+              sys.exit(1)
+          defined = set(re.findall(r"pub\s+(?:async\s+)?fn\s+([a-z0-9_]+)\s*\(", cmds_rs))
+          missing = sorted(set(reg) - defined)
+          if missing:
+              print(f"ERROR: registered commands missing in commands.rs: {missing}", file=sys.stderr)
+              sys.exit(1)
+          print(f"OK: {len(reg)} unique Tauri commands registered and matched to commands.rs handlers.")
+          PY
