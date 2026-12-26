@@ -2,7 +2,7 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 93 (93 implemented, 0 stubs)
+- **Registered in `src-tauri/src/lib.rs`:** 99 (99 implemented, 0 stubs)
 - **Frontend wrappers invoking unregistered commands:** 35
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
@@ -58,9 +58,9 @@
 | `graph_edges_for` | `{noteIds:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `heal_note_id` | `{path:t,docId:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `import_paths` | `{dest:t,sources:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `keychain_delete` | `{serviceKey:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `keychain_get` | `{serviceKey:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `keychain_set` | `{serviceKey:t,value:e}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `keychain_delete` | `{serviceKey:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/error prefix) / Partial (service tuple) |
+| `keychain_get` | `{serviceKey:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/error prefix) / Partial (service tuple) |
+| `keychain_set` | `{serviceKey:t,value:e}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/error prefix) / Partial (service tuple) |
 | `launched_in_background` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `list_binaries` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `list_children` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
@@ -126,9 +126,9 @@
 | `update_dashboard_link` | `{label:t,bounds:e,visible:n}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `upload_attachment` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `vault_root_state` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `vault_secret_delete` | `{key:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `vault_secret_get` | `{key:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `vault_secret_set` | `{key:t,value:e}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `vault_secret_delete` | `{key:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Partial (service tuple) |
+| `vault_secret_get` | `{key:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Partial (service tuple) |
+| `vault_secret_set` | `{key:t,value:e}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Unknown (max value length) |
 | `vault_stats` | `{liveDocs:t,todayStartMs:null,expectedEpoch:e!=null?e:n` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `write_binary_file` | `G1({relPath, expectedEpoch}, bytes)` | Yes | Implemented | Yes | Reconstructed (Stage 3 binary `G1`) | Verified |
 | `write_note` | `{path:t,content:e,expectedEpoch:n!=null?n:null,docId:s!` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |

@@ -7,6 +7,7 @@ pub mod db;
 pub mod extract;
 pub mod folder_safety;
 pub mod index;
+pub mod keychain;
 pub mod nav_guard;
 pub mod notefile;
 pub mod oauth;
@@ -19,6 +20,7 @@ pub mod yjs;
 use agent_runner::AgentRunnerState;
 use clipboard::ClipboardState;
 use dashboard::DashboardState;
+use keychain::KeychainState;
 use oauth::OAuthState;
 use state::AppState;
 use tauri::Manager;
@@ -30,6 +32,7 @@ pub fn run() {
         .manage(ClipboardState::default())
         .manage(DashboardState::default())
         .manage(AgentRunnerState::default())
+        .manage(KeychainState::default())
         .manage(OAuthState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
@@ -140,6 +143,12 @@ pub fn run() {
             commands::google_oauth_listen,
             commands::google_oauth_await,
             commands::google_oauth_return_to_app,
+            commands::keychain_get,
+            commands::keychain_set,
+            commands::keychain_delete,
+            commands::vault_secret_get,
+            commands::vault_secret_set,
+            commands::vault_secret_delete,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Agent Brain tauri application");

@@ -6,6 +6,7 @@ use crate::db::Database;
 use crate::extract::{self, FileRow};
 use crate::folder_safety;
 use crate::index::{self, GraphEdge, NoteMeta, NoteQuery, NoteSearchHit, TreeEntry};
+use crate::keychain::KeychainState;
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use crate::oauth::{self, OAuthListenResult, OAuthState, DEFAULT_OAUTH_TIMEOUT};
 use crate::skills_sync::{
@@ -1217,6 +1218,53 @@ pub async fn google_oauth_await(oauth: State<'_, OAuthState>) -> Result<String, 
 pub fn google_oauth_return_to_app(app: AppHandle) -> Result<(), String> {
     oauth::return_to_app(&app);
     Ok(())
+}
+
+#[tauri::command]
+pub fn keychain_get(
+    keychain: State<'_, KeychainState>,
+    service_key: String,
+) -> Result<Option<String>, String> {
+    keychain.keychain_get(&service_key)
+}
+
+#[tauri::command]
+pub fn keychain_set(
+    keychain: State<'_, KeychainState>,
+    service_key: String,
+    value: String,
+) -> Result<(), String> {
+    keychain.keychain_set(&service_key, &value)
+}
+
+#[tauri::command]
+pub fn keychain_delete(
+    keychain: State<'_, KeychainState>,
+    service_key: String,
+) -> Result<(), String> {
+    keychain.keychain_delete(&service_key)
+}
+
+#[tauri::command]
+pub fn vault_secret_get(
+    keychain: State<'_, KeychainState>,
+    key: String,
+) -> Result<Option<String>, String> {
+    keychain.vault_secret_get(&key)
+}
+
+#[tauri::command]
+pub fn vault_secret_set(
+    keychain: State<'_, KeychainState>,
+    key: String,
+    value: String,
+) -> Result<(), String> {
+    keychain.vault_secret_set(&key, &value)
+}
+
+#[tauri::command]
+pub fn vault_secret_delete(keychain: State<'_, KeychainState>, key: String) -> Result<(), String> {
+    keychain.vault_secret_delete(&key)
 }
 
 #[cfg(test)]
