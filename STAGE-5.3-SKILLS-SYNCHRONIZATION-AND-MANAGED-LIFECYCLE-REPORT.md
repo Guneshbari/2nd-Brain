@@ -30,11 +30,14 @@
 
 *(Total registered IPC handlers: **93** — **90** implemented, **3** explicit stubs: `google_oauth_*`.)*
 
-## 3. Atomic Lifecycle & Failure-Injection Coverage
-- **Staging/backup/swap/rollback:** Writes files, Unix executable bits (`0o755`), and `.benaios-managed.json` into `<root>/.benaios-staging-<uuid>`. For replacements, renames existing directory to `<root>/.benaios-old-<uuid>`, swaps staging into place, and removes `.benaios-old-<uuid>`. On failure before swap, cleans up staging; on failure after backup, restores `.benaios-old-<uuid>` back to destination and cleans up staging.
+## 3. Atomic Lifecycle & Stage 5.3.1 Transaction Closures
+- **Explicit commit point:** `std::fs::rename(&staging, &dest)` is the commit point.
+  - **Before commit:** failures clean up `&staging` and restore `&old -> &dest` via `rollback_backup()`. If rollback restoration itself fails, both the original error and rollback error are returned and `.benaios-old-<uuid>` is preserved on disk.
+  - **After commit:** the new version is live. Post-commit hook failures preserve `.benaios-old-<uuid>` and report `"installed, post-commit cleanup pending (backup preserved at ...)"` rather than deleting the backup or implying rollback. Backup removal failures are returned explicitly (`"installed, failed to remove backup directory ..."`) rather than swallowed.
+- **Target-root ancestry validation:** `ensure_safe_target_ancestry()` validates every component between `HOME` and the target root (`~/.claude/skills`, `~/.agents/skills`) using `symlink_metadata`, rejecting symlinked ancestors before install or removal.
 - **Unmanaged & owner protection:** Never overwrites unmanaged directories unless `replaceUnmanaged = true` (else returns `{ status: "conflict", detail: "unmanaged" }`), never overwrites another owner's skill (`{ status: "conflict", detail: "other_owner" }`), detects local file drift (`{ status: "edited" }` unless `force = true`), and skips unmanaged or wrong-owner removals.
 - **`mode = "release"` vs `"delete"`:** `"release"` removes only `.benaios-managed.json` and preserves user files; `"delete"` moves the directory to `.benaios-old-<uuid>` and deletes it.
-- **ZIP export:** Enforces absolute destination path, `.zip` suffix, valid single-component skill name, valid/non-duplicate relative paths, cumulative `25 MiB` cap, and writes via temp file + atomic rename. Accepts either UTF-8 `content` or `contentBase64` (`ExportSkillFile`).
+- **ZIP export replacement & cleanup:** Enforces absolute destination path, `.zip` suffix, valid single-component skill name, valid/non-duplicate relative paths, and cumulative `25 MiB` cap. Writes to a sibling temporary file and atomically replaces an existing destination `.zip` via `std::fs::rename` (on Unix); cleans up the temp file on every failure path (including injected rename errors or when `dest` is an existing directory) without altering the existing destination. Accepts either UTF-8 `content` or `contentBase64` (`ExportSkillFile`).
 
 ## 4. Remaining Limitations & Preserved Unknowns
 - **TOCTOU:** Filesystem symlink checks followed by separate open/rename operations are not fully atomic against concurrent external modifications.

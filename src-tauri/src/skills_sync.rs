@@ -737,6 +737,52 @@ fn decode_base64(input: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
+/// Validates that `root` and every ancestor component between `home` and `root`
+/// is a real (non-symlink) directory. Rejects symlinked ancestors (e.g., `~/.claude`
+/// or `~/.agents`) before installing or removing skills.
+pub fn ensure_safe_target_ancestry(
+    home: &Path,
+    root: &Path,
+    create_if_missing: bool,
+) -> Result<(), String> {
+    let rel = root
+        .strip_prefix(home)
+        .map_err(|_| "skills root is outside HOME".to_string())?;
+    if rel.as_os_str().is_empty() {
+        return Err("skills root cannot be HOME".to_string());
+    }
+
+    let mut cur = home.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err("skills root is a symlink".to_string());
+                }
+                if !meta.is_dir() {
+                    return Err("skills root is not a directory".to_string());
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                if create_if_missing {
+                    std::fs::create_dir(&cur)
+                        .map_err(|err| format!("failed to create skills root: {err}"))?;
+                    let meta = std::fs::symlink_metadata(&cur)
+                        .map_err(|err| format!("failed to inspect skills root: {err}"))?;
+                    if meta.file_type().is_symlink() || !meta.is_dir() {
+                        return Err("skills root is a symlink".to_string());
+                    }
+                } else {
+                    return Ok(());
+                }
+            }
+            Err(e) => return Err(format!("failed to inspect skills root: {e}")),
+        }
+    }
+    Ok(())
+}
+
 fn ensure_non_symlink_root_dir(root: &Path, create_if_missing: bool) -> Result<(), String> {
     match std::fs::symlink_metadata(root) {
         Ok(meta) => {
@@ -763,13 +809,29 @@ fn ensure_non_symlink_root_dir(root: &Path, create_if_missing: bool) -> Result<(
     Ok(())
 }
 
-fn resolve_managed_target_root_for_home(home: &Path, target: &str) -> Result<PathBuf, String> {
+fn resolve_managed_target_root_for_home(
+    home: &Path,
+    target: &str,
+    create_if_missing: bool,
+) -> Result<PathBuf, String> {
     let targets = skills_targets_for_home(home);
     let found = targets
         .into_iter()
         .find(|t| t.target == target)
         .ok_or_else(|| format!("unknown skills target: {target}"))?;
-    Ok(PathBuf::from(found.path))
+    let root = PathBuf::from(found.path);
+    ensure_safe_target_ancestry(home, &root, create_if_missing)?;
+    Ok(root)
+}
+
+fn rollback_backup(old: &Path, dest: &Path, orig_err: String) -> String {
+    match std::fs::rename(old, dest) {
+        Ok(()) => orig_err,
+        Err(rb_err) => format!(
+            "{orig_err}; rollback failed (previous skill preserved at {}): {rb_err}",
+            old.display()
+        ),
+    }
 }
 
 fn read_marker_if_valid(skill_dir: &Path) -> Option<SkillMarker> {
@@ -1034,29 +1096,38 @@ where
             &dest,
             &old,
         ) {
-            let _ = std::fs::rename(&old, &dest);
+            let msg = rollback_backup(&old, &dest, e);
             let _ = std::fs::remove_dir_all(&staging);
-            return Err(e);
+            return Err(msg);
         }
 
+        // COMMIT POINT: renaming `staging` into `dest` activates the new skill version.
         if let Err(e) = std::fs::rename(&staging, &dest) {
-            let _ = std::fs::rename(&old, &dest);
+            let msg = rollback_backup(&old, &dest, format!("failed to activate staged skill: {e}"));
             let _ = std::fs::remove_dir_all(&staging);
-            return Err(format!("failed to activate staged skill: {e}"));
+            return Err(msg);
         }
 
+        // Post-commit: the new version is live. Never delete `&old` on hook failure,
+        // and never imply rollback occurred.
         if let Err(e) = hook(
             InstallStageHook::AfterSwapInBeforeRemoveOld,
             &staging,
             &dest,
             &old,
         ) {
-            // Destination is already live with new version; preserve old cleanup error cleanly.
-            let _ = std::fs::remove_dir_all(&old);
-            return Err(e);
+            return Err(format!(
+                "installed, post-commit cleanup pending (backup preserved at {}): {e}",
+                old.display()
+            ));
         }
 
-        let _ = std::fs::remove_dir_all(&old);
+        std::fs::remove_dir_all(&old).map_err(|e| {
+            format!(
+                "installed, failed to remove backup directory {}: {e}",
+                old.display()
+            )
+        })?;
     } else if let Err(e) = std::fs::rename(&staging, &dest) {
         let _ = std::fs::remove_dir_all(&staging);
         return Err(format!("failed to activate staged skill: {e}"));
@@ -1096,7 +1167,7 @@ pub fn skills_install(
     replace_unmanaged: bool,
 ) -> Result<InstallSkillResult, String> {
     let home = home_dir().ok_or_else(|| "HOME directory is not set".to_string())?;
-    let root = resolve_managed_target_root_for_home(&home, target)?;
+    let root = resolve_managed_target_root_for_home(&home, target, true)?;
     install_skill_in_root(&root, name, marker, files, force, replace_unmanaged)
 }
 
@@ -1167,13 +1238,32 @@ pub fn skills_remove(
     mode: &str,
 ) -> Result<RemoveSkillResult, String> {
     let home = home_dir().ok_or_else(|| "HOME directory is not set".to_string())?;
-    let root = resolve_managed_target_root_for_home(&home, target)?;
+    let root = resolve_managed_target_root_for_home(&home, target, false)?;
     remove_skill_in_root(&root, name, owner, mode)
 }
 
 /// Exports skill files to a `.zip` archive at an absolute destination path.
 /// Enforces verified `.rodata` errors: `"export path must be absolute"` and `"export path must end in .zip"`.
+///
+/// Replacement semantics: writes to a sibling temporary file and moves it into `dest`.
+/// On Unix, `std::fs::rename` atomically replaces an existing regular file at `dest`.
+/// On any failure (including rename over a directory or cross-platform replace error),
+/// the temporary file is removed and the existing destination is left untouched.
 pub fn skills_export_zip(dest: &Path, name: &str, files: &[ExportSkillFile]) -> Result<(), String> {
+    export_zip_with_rename(dest, name, files, |tmp, dst| {
+        std::fs::rename(tmp, dst).map_err(|e| format!("failed to move export zip into place: {e}"))
+    })
+}
+
+fn export_zip_with_rename<F>(
+    dest: &Path,
+    name: &str,
+    files: &[ExportSkillFile],
+    rename_fn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(&Path, &Path) -> Result<(), String>,
+{
     if !dest.is_absolute() {
         return Err("export path must be absolute".to_string());
     }
@@ -1240,9 +1330,9 @@ pub fn skills_export_zip(dest: &Path, name: &str, files: &[ExportSkillFile]) -> 
         return Err(e);
     }
 
-    if let Err(e) = std::fs::rename(&tmp_path, dest) {
+    if let Err(e) = rename_fn(&tmp_path, dest) {
         let _ = std::fs::remove_file(&tmp_path);
-        return Err(format!("failed to move export zip into place: {e}"));
+        return Err(e);
     }
 
     Ok(())
@@ -1851,5 +1941,198 @@ mod tests {
 
         let dup_files = vec![files[0].clone(), files[0].clone()];
         assert!(skills_export_zip(&tmp.path().join("dup.zip"), "exported", &dup_files).is_err());
+    }
+
+    #[test]
+    fn install_post_commit_cleanup_and_rollback_failure_preserve_backups() {
+        let tmp = TempDir::new().unwrap();
+        let root = tmp.path().join("skills");
+        let dest = root.join("mine");
+        std::fs::create_dir_all(&dest).unwrap();
+        std::fs::write(dest.join("SKILL.md"), b"original v0").unwrap();
+
+        let md_v1 = b"---\nname: mine\ndescription: v1\n---\nNew v1\n";
+        let (m1, f1) = make_payload(
+            "sk-m",
+            "org-1",
+            "https://api.example.com",
+            Some("u-1"),
+            "mine",
+            "1.0.0",
+            &[("SKILL.md", md_v1, false)],
+        );
+
+        // 1. Post-commit hook failure preserves `.benaios-old-*` and reports live commit.
+        let mut preserved_old = None;
+        let err = install_skill_in_root_with_hook(
+            &root,
+            "mine",
+            &m1,
+            &f1,
+            false,
+            true,
+            |h, _, _, old| {
+                if h == InstallStageHook::AfterSwapInBeforeRemoveOld {
+                    preserved_old = Some(old.to_path_buf());
+                    return Err("injected post-commit".to_string());
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("installed, post-commit cleanup pending"));
+        assert!(err.contains("injected post-commit"));
+        assert_eq!(std::fs::read(dest.join("SKILL.md")).unwrap(), md_v1);
+        let old_dir = preserved_old.unwrap();
+        assert!(old_dir.is_dir());
+        assert_eq!(
+            std::fs::read_to_string(old_dir.join("SKILL.md")).unwrap(),
+            "original v0"
+        );
+        std::fs::remove_dir_all(&old_dir).unwrap();
+
+        // 2. Backup removal failure is surfaced explicitly instead of swallowed.
+        let md_v2 = b"---\nname: mine\ndescription: v2\n---\nNew v2\n";
+        let (m2, f2) = make_payload(
+            "sk-m",
+            "org-1",
+            "https://api.example.com",
+            Some("u-1"),
+            "mine",
+            "2.0.0",
+            &[("SKILL.md", md_v2, false)],
+        );
+        let cleanup_err = install_skill_in_root_with_hook(
+            &root,
+            "mine",
+            &m2,
+            &f2,
+            false,
+            true,
+            |h, _, _, old| {
+                if h == InstallStageHook::AfterSwapInBeforeRemoveOld {
+                    // Remove backup early so `remove_dir_all(&old)` returns an error.
+                    std::fs::remove_dir_all(old).unwrap();
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(cleanup_err.contains("installed, failed to remove backup directory"));
+        assert_eq!(std::fs::read(dest.join("SKILL.md")).unwrap(), md_v2);
+
+        // 3. Rollback failure reports BOTH errors and leaves `.benaios-old-*` recoverable.
+        let md_v3 = b"---\nname: mine\ndescription: v3\n---\nNew v3\n";
+        let (m3, f3) = make_payload(
+            "sk-m",
+            "org-1",
+            "https://api.example.com",
+            Some("u-1"),
+            "mine",
+            "3.0.0",
+            &[("SKILL.md", md_v3, false)],
+        );
+        let mut failed_rb_old = None;
+        let rb_err = install_skill_in_root_with_hook(
+            &root,
+            "mine",
+            &m3,
+            &f3,
+            false,
+            true,
+            |h, _, dst, old| {
+                if h == InstallStageHook::AfterBackupBeforeSwapIn {
+                    // Place a non-empty directory at `dst` so `rename(old, dst)` fails.
+                    std::fs::create_dir(dst).unwrap();
+                    std::fs::write(dst.join("blocker"), b"x").unwrap();
+                    failed_rb_old = Some(old.to_path_buf());
+                    return Err("injected pre-commit".to_string());
+                }
+                Ok(())
+            },
+        )
+        .unwrap_err();
+        assert!(rb_err.contains("injected pre-commit"));
+        assert!(rb_err.contains("rollback failed"));
+        let rb_old_dir = failed_rb_old.unwrap();
+        assert!(rb_old_dir.is_dir());
+        assert_eq!(std::fs::read(rb_old_dir.join("SKILL.md")).unwrap(), md_v2);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn rejects_symlinked_target_ancestors_for_claude_and_agents() {
+        let home = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+
+        for (target, parent) in [("claude", ".claude"), ("agents", ".agents")] {
+            std::os::unix::fs::symlink(outside.path(), home.path().join(parent)).unwrap();
+            assert_eq!(
+                resolve_managed_target_root_for_home(home.path(), target, true).unwrap_err(),
+                "skills root is a symlink"
+            );
+            assert_eq!(
+                resolve_managed_target_root_for_home(home.path(), target, false).unwrap_err(),
+                "skills root is a symlink"
+            );
+        }
+    }
+
+    #[test]
+    fn export_zip_replaces_existing_and_cleans_temp_on_rename_failure() {
+        let tmp = TempDir::new().unwrap();
+        let dest = tmp.path().join("archive.zip");
+        let v1 = vec![ExportSkillFile {
+            path: "SKILL.md".to_string(),
+            content: Some("---\nname: exp\ndescription: v1\n---\nv1\n".to_string()),
+            content_base64: None,
+            executable: false,
+        }];
+        let v2 = vec![ExportSkillFile {
+            path: "SKILL.md".to_string(),
+            content: Some("---\nname: exp\ndescription: v2\n---\nv2\n".to_string()),
+            content_base64: None,
+            executable: false,
+        }];
+
+        skills_export_zip(&dest, "exp", &v1).unwrap();
+        // Existing destination is replaced atomically with v2.
+        skills_export_zip(&dest, "exp", &v2).unwrap();
+        let parsed = skills_read_zip(&dest).unwrap();
+        assert_eq!(
+            parsed.files[0].content,
+            "---\nname: exp\ndescription: v2\n---\nv2\n"
+        );
+
+        // Injected rename failure leaves existing destination intact and removes temp file.
+        let err = export_zip_with_rename(&dest, "exp", &v1, |_, _| {
+            Err("injected rename failure".to_string())
+        })
+        .unwrap_err();
+        assert_eq!(err, "injected rename failure");
+        let parsed_after = skills_read_zip(&dest).unwrap();
+        assert_eq!(
+            parsed_after.files[0].content,
+            "---\nname: exp\ndescription: v2\n---\nv2\n"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with(STAGING_PREFIX))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        // Attempting to export onto an existing directory fails cleanly with no temp file.
+        let dir_dest = tmp.path().join("folder.zip");
+        std::fs::create_dir(&dir_dest).unwrap();
+        assert!(skills_export_zip(&dir_dest, "exp", &v1).is_err());
+        let leftovers2: Vec<_> = std::fs::read_dir(tmp.path())
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.starts_with(STAGING_PREFIX))
+            .collect();
+        assert!(leftovers2.is_empty());
     }
 }

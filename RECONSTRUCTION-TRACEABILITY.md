@@ -1,7 +1,7 @@
 # Reconstruction Traceability Matrix
 
 **Target:** Agent Brain `0.1.127` (`desktop` `SHA-256: f02cc08fb009b98d16d580ca9f27777c82696d5675d463ca135678e94d80315d`)  
-**Status:** Stage 5.3 (Skills Synchronization & Managed-File Lifecycle) Complete — **93** registered IPC handlers (**90** implemented, **3** explicit stubs: `google_oauth_*`). All Stage 1.1.1–5.2.1 limitations remain preserved.
+**Status:** Stage 5.3.1 (Skills Transaction, Ancestry & Export Closure) Complete — **93** registered IPC handlers (**90** implemented, **3** explicit stubs: `google_oauth_*`). All Stage 1.1.1–5.2.1 limitations remain preserved.
 
 | Reconstructed Module | Original Subsystem | Ghidra Address(es) | REA Evidence ID(s) | Confidence | Notes / Differences |
 |---|---|---|---|---|---|
