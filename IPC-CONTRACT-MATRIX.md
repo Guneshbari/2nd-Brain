@@ -2,7 +2,7 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 90 (87 implemented, 3 explicit stubs: `google_oauth_*`)
+- **Registered in `src-tauri/src/lib.rs`:** 93 (93 implemented, 0 stubs)
 - **Frontend wrappers invoking unregistered commands:** 35
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
@@ -49,9 +49,9 @@
 | `get_vault_config` | `{expectedEpoch:t!=null?t:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `get_vault_types` | `{expectedEpoch:t!=null?t:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `get_vaults_root` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `google_oauth_await` | `` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
-| `google_oauth_listen` | `` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
-| `google_oauth_return_to_app` | `` | Yes | Stub (`Err`) | Yes | Frontend contract recovered, backend deferred | Unknown |
+| `google_oauth_await` | `` | Yes | Implemented | Yes | Reconstructed (Stage 6.1) | Verified (code/`state`/error) / Partial (timeout & dup-await edge cases) |
+| `google_oauth_listen` | `` | Yes | Implemented | Yes | Reconstructed (Stage 6.1) | Verified (`{ port, state }`, `127.0.0.1:0`) |
+| `google_oauth_return_to_app` | `` | Yes | Implemented | Yes | Reconstructed (Stage 6.1) | Verified (focus + log strings) |
 | `grab` | Cytoscape UI event (not IPC) | No | N/A | No | Non-IPC | N/A |
 | `grabon` | Cytoscape UI event (not IPC) | No | N/A | No | Non-IPC | N/A |
 | `graph_edges` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |

@@ -9,6 +9,7 @@ pub mod folder_safety;
 pub mod index;
 pub mod nav_guard;
 pub mod notefile;
+pub mod oauth;
 pub mod skills_sync;
 pub mod state;
 pub mod trash;
@@ -18,6 +19,7 @@ pub mod yjs;
 use agent_runner::AgentRunnerState;
 use clipboard::ClipboardState;
 use dashboard::DashboardState;
+use oauth::OAuthState;
 use state::AppState;
 use tauri::Manager;
 
@@ -28,6 +30,7 @@ pub fn run() {
         .manage(ClipboardState::default())
         .manage(DashboardState::default())
         .manage(AgentRunnerState::default())
+        .manage(OAuthState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
         .plugin(tauri_plugin_log::Builder::new().build())

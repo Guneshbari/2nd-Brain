@@ -7,6 +7,7 @@ use crate::extract::{self, FileRow};
 use crate::folder_safety;
 use crate::index::{self, GraphEdge, NoteMeta, NoteQuery, NoteSearchHit, TreeEntry};
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
+use crate::oauth::{self, OAuthListenResult, OAuthState, DEFAULT_OAUTH_TIMEOUT};
 use crate::skills_sync::{
     self, ExportSkillFile, InstallSkillFile, InstallSkillResult, ParsedSkillPackage,
     RemoveSkillResult, ScannedSkill, SkillMarker, SkillOwner, SkillTarget,
@@ -1200,18 +1201,22 @@ pub fn cancel_agent(
 }
 
 #[tauri::command]
-pub fn google_oauth_listen() -> Result<Value, String> {
-    Err("unresolved in Phase 3C.1: oauth belongs to Phase 3C.2+".to_string())
+pub fn google_oauth_listen(oauth: State<'_, OAuthState>) -> Result<OAuthListenResult, String> {
+    oauth.listen()
 }
 
 #[tauri::command]
-pub fn google_oauth_await() -> Result<Value, String> {
-    Err("unresolved in Phase 3C.1: oauth belongs to Phase 3C.2+".to_string())
+pub async fn google_oauth_await(oauth: State<'_, OAuthState>) -> Result<String, String> {
+    let oauth_clone = oauth.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || oauth_clone.await_code(DEFAULT_OAUTH_TIMEOUT))
+        .await
+        .map_err(|e| format!("oauth: await task failed: {e}"))?
 }
 
 #[tauri::command]
-pub fn google_oauth_return_to_app() -> Result<(), String> {
-    Err("unresolved in Phase 3C.1: oauth belongs to Phase 3C.2+".to_string())
+pub fn google_oauth_return_to_app(app: AppHandle) -> Result<(), String> {
+    oauth::return_to_app(&app);
+    Ok(())
 }
 
 #[cfg(test)]
