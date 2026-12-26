@@ -15,15 +15,18 @@
   - `".benaiosignore is too long"`
   - `".benaiosignore is not a plain file"`
 - **JS validator constant (`index-DmslMJJJ.js`):** `const tve = 64 * 1024, GB = 500`. `RULES_FILE_MAX_BYTES = 64 * 1024` is enforced on read and write.
-- **Safety & fidelity:**
-  - All 8 commands enforce `check_epoch(&guard, expected_epoch)?` and require an open vault.
+- **Safety & fidelity (updated Stage 6.3.1):**
+  - All 8 commands enforce `check_epoch(&guard, expected_epoch)?` and require an open vault. The mutex is released before blocking filesystem I/O (matching Stage 1–5 `commands.rs` conventions), so an in-flight call may finish against the previously open vault if a switch races with it.
   - Verbatim persistence (no rewriting/normalizing) for `config.json`, `types.json`, and `.benaiosignore`.
-  - Rejects symlinked `.context/` directories, symlinked target files, and non-plain files (e.g., directories).
-  - Atomic sibling temp-file + `sync_all()` + `rename()` writes with temp cleanup on failure.
+  - Rejects symlinked `.context/` directories, symlinked target files, and non-plain files (e.g., directories). `open_plain_file_read` uses Linux `O_NOFOLLOW` (`x86_64`/`aarch64`) and checks `file.metadata().is_file()` on the opened descriptor.
+  - `read_rules_file` bounds the actual read via `File::take(RULES_FILE_MAX_BYTES + 1)` and validates UTF-8.
+  - Writes use `create_new(true)` sibling temp files + `sync_all()` + `rename()` with temp cleanup on failure. Atomic replacement via `std::fs::rename` is established for **Unix** only (cross-platform Windows replace semantics are not verified).
 
 *(Total registered IPC handlers: **107** — **107** implemented, **0** stubs.)*
 
 ## 2. Preserved Limitations & Qualifications
+- **Residual TOCTOU:** Without a descriptor-relative `openat`/`renameat` crate, a residual TOCTOU window remains between `.context/` validation, temp-file creation, and final `rename()` under concurrent external filesystem modification.
+- **Epoch lock scope:** `check_epoch` runs before releasing the `AppState` mutex; an already-authorized call can finish against the previous vault path during a concurrent vault switch.
 - **Backend `.benaiosignore` cap:** `64 * 1024` bytes is verified in the frontend validator (`tve`); its exact match to the Rust backend limit remains **Strong inference / Partial**.
 - **Line-count limit (`GB = 500`):** Enforced in the frontend validator `KB()`, not duplicated in Rust storage read/write.
 - **Stage 6.2 qualification recorded:** `OsKeyringStore` enforces logical namespace separation via reserved prefixes (`benaios.keys:`, `vk:`) rather than two physically separate OS keyring namespaces.

@@ -10,11 +10,23 @@
 //!   - Size limit: `64 * 1024` bytes (verified in JS `tve = 64 * 1024`; strong inference for Rust backend cap).
 //!
 //! No content normalization or reformatting is performed on config, types, or `.benaiosignore`.
-//! All writes are atomic (sibling temp file + rename, cleaned up on failure) and reject
-//! symlinked `.context/` directories or non-plain/symlinked target files.
+//! Writes use `create_new(true)` sibling temp files, `sync_all()`, and `rename()` with cleanup on
+//! failure. Atomic replacement via `std::fs::rename` is guaranteed on **Unix** only (cross-platform
+//! Windows replace semantics are not established).
+//!
+//! Security & concurrency qualifications (Stage 6.3.1):
+//! - `open_plain_file_read` uses `O_NOFOLLOW` on Linux (`x86_64` / `aarch64`) and verifies
+//!   `file.metadata().is_file()` on the opened descriptor.
+//! - `read_rules_file` bounds reads with `File::take(RULES_FILE_MAX_BYTES + 1)` and validates UTF-8.
+//! - Without a descriptor-relative `openat`/`renameat` crate, a residual TOCTOU window remains
+//!   between `.context/` validation, temp-file creation, and final `rename()` under concurrent
+//!   external filesystem modification.
+//! - Command handlers validate `expectedEpoch` under `AppState`'s mutex and release the lock before
+//!   filesystem I/O (matching Stage 1–5 `commands.rs` conventions), so an in-flight call may finish
+//!   against the previously open vault if a vault switch races with it.
 
 use serde_json::Value;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::Path;
 use uuid::Uuid;
 
@@ -75,6 +87,36 @@ fn check_plain_file_if_exists(path: &Path, not_plain_msg: &str) -> Result<bool, 
     }
 }
 
+fn open_plain_file_read(path: &Path, not_plain_msg: &str) -> Result<std::fs::File, String> {
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o400_000); // O_NOFOLLOW
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0o100_000); // O_NOFOLLOW
+    }
+    let file = opts.open(path).map_err(|e| {
+        #[cfg(unix)]
+        if e.raw_os_error() == Some(40) {
+            // ELOOP on Linux
+            return not_plain_msg.to_string();
+        }
+        format!("failed to open {}: {e}", path.display())
+    })?;
+    let meta = file
+        .metadata()
+        .map_err(|e| format!("failed to inspect {}: {e}", path.display()))?;
+    if !meta.is_file() {
+        return Err(not_plain_msg.to_string());
+    }
+    Ok(file)
+}
+
 fn atomic_write_plain_file(path: &Path, bytes: &[u8], not_plain_msg: &str) -> Result<(), String> {
     let _ = check_plain_file_if_exists(path, not_plain_msg)?;
     let parent = path
@@ -84,8 +126,11 @@ fn atomic_write_plain_file(path: &Path, bytes: &[u8], not_plain_msg: &str) -> Re
     let tmp = parent.join(format!(".{file_name}.tmp-{}", Uuid::new_v4().simple()));
 
     let write_res = (|| -> Result<(), String> {
-        let mut f =
-            std::fs::File::create(&tmp).map_err(|e| format!("failed to create temp file: {e}"))?;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| format!("failed to create temp file: {e}"))?;
         f.write_all(bytes)
             .map_err(|e| format!("failed to write temp file: {e}"))?;
         f.sync_all()
@@ -114,7 +159,9 @@ fn read_context_text(vault_root: &Path, file_name: &str) -> Result<Option<String
     if !check_plain_file_if_exists(&path, &msg)? {
         return Ok(None);
     }
-    let text = std::fs::read_to_string(&path)
+    let mut file = open_plain_file_read(&path, &msg)?;
+    let mut text = String::new();
+    file.read_to_string(&mut text)
         .map_err(|e| format!("failed to read {CONTEXT_DIR}/{file_name}: {e}"))?;
     Ok(Some(text))
 }
@@ -163,13 +210,15 @@ pub fn read_rules_file(vault_root: &Path) -> Result<Option<String>, String> {
     if !check_plain_file_if_exists(&path, MSG_RULES_NOT_PLAIN_FILE)? {
         return Ok(None);
     }
-    let meta = std::fs::symlink_metadata(&path)
-        .map_err(|e| format!("failed to inspect {RULES_FILE}: {e}"))?;
-    if meta.len() as usize > RULES_FILE_MAX_BYTES {
+    let file = open_plain_file_read(&path, MSG_RULES_NOT_PLAIN_FILE)?;
+    let mut bytes = Vec::new();
+    file.take((RULES_FILE_MAX_BYTES as u64).saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("failed to read {RULES_FILE}: {e}"))?;
+    if bytes.len() > RULES_FILE_MAX_BYTES {
         return Err(MSG_RULES_TOO_LONG.to_string());
     }
-    let text =
-        std::fs::read_to_string(&path).map_err(|e| format!("failed to read {RULES_FILE}: {e}"))?;
+    let text = String::from_utf8(bytes).map_err(|e| format!("failed to read {RULES_FILE}: {e}"))?;
     Ok(Some(text))
 }
 
@@ -241,6 +290,21 @@ mod tests {
 
         std::fs::write(root.join(RULES_FILE), &over).unwrap();
         assert_eq!(read_rules_file(root).unwrap_err(), MSG_RULES_TOO_LONG);
+
+        // Overwrite existing file cleanly with no leftover temp files.
+        write_rules_file(root, "dist/\n").unwrap();
+        assert_eq!(read_rules_file(root).unwrap().as_deref(), Some("dist/\n"));
+        let leftovers: Vec<_> = std::fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().to_string())
+            .filter(|n| n.contains(".tmp-"))
+            .collect();
+        assert!(leftovers.is_empty());
+
+        // Invalid UTF-8 surfaces a read error.
+        std::fs::write(root.join(RULES_FILE), [0xff, 0xfe]).unwrap();
+        assert!(read_rules_file(root).is_err());
     }
 
     #[cfg(unix)]

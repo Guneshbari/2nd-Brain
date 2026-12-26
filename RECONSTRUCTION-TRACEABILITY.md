@@ -1,7 +1,7 @@
 # Reconstruction Traceability Matrix
 
 **Target:** Agent Brain `0.1.127` (`desktop` `SHA-256: f02cc08fb009b98d16d580ca9f27777c82696d5675d463ca135678e94d80315d`)  
-**Status:** Stage 6.3 (Vault Config, Types & Sync Rules) Complete — Stage 5 frozen at `b601626`; Stage 6.1/6.1.1 accepted at `aa2f83e`; Stage 6.2 accepted at `0c96d85`. **107** registered IPC handlers (**107** implemented, **0** stubs); **18** `ipc.ts` wrappers deferred (Stage 6.4 / Stage 7). All Stage 1.1.1–6.2 limitations remain preserved.
+**Status:** Stage 6.3.1 (Bounded Reads, `O_NOFOLLOW`, TOCTOU & Epoch Semantics Closure) Complete — Stage 5 frozen at `b601626`; Stage 6.1/6.1.1 accepted at `aa2f83e`; Stage 6.2 accepted at `0c96d85`. **107** registered IPC handlers (**107** implemented, **0** stubs); **18** `ipc.ts` wrappers deferred (Stage 6.4 / Stage 7). All Stage 1.1.1–6.3 limitations remain preserved.
 
 | Reconstructed Module | Original Subsystem | Ghidra Address(es) | REA Evidence ID(s) | Confidence | Notes / Differences |
 |---|---|---|---|---|---|
