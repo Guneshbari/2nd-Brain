@@ -1,7 +1,7 @@
 # Reconstruction Traceability Matrix
 
 **Target:** Agent Brain `0.1.127` (`desktop` `SHA-256: f02cc08fb009b98d16d580ca9f27777c82696d5675d463ca135678e94d80315d`)  
-**Status:** Stage 6.4 (Vault Lifecycle & Stats) Complete — Stage 5 frozen at `b601626`; Stage 6.1–6.3 accepted (`aa2f83e`, `0c96d85`, `bf85fb9`). **112** registered IPC handlers (**112** implemented, **0** stubs); **13** `ipc.ts` wrappers deferred (Stage 7). All Stage 1.1.1–6.3.2 limitations remain preserved.
+**Status:** Stage 6.4.1 (Destructive Lifecycle Compatibility Isolation) Complete — Stage 5 frozen at `b601626`; Stage 6.1–6.3 accepted (`aa2f83e`, `0c96d85`, `bf85fb9`). **112** registered IPC handlers (**112** implemented, **0** stubs); **13** `ipc.ts` wrappers deferred (Stage 7). Unverified Stage 6.4 destructive modes (`trash-5.2.6` vs `remove_dir_all`, `.context/` reset scope, `vault_stats` schema) explicitly isolated & marked Unknown/Partial.
 
 | Reconstructed Module | Original Subsystem | Ghidra Address(es) | REA Evidence ID(s) | Confidence | Notes / Differences |
 |---|---|---|---|---|---|

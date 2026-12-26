@@ -75,15 +75,38 @@ pub fn peek_vault_stamp(path: &Path) -> Result<Option<VaultStamp>, String> {
     }))
 }
 
+/// Isolated destructive folder removal helper.
+///
+/// UNVERIFIED PARITY: the original binary links `trash-5.2.6` (`freedesktop.rs`)
+/// and contains both `"could not move .. to trash: ..."` and `"delete the vault folder"`.
+/// Native disassembly has not yet established whether `delete_vault` or
+/// `delete_departed_vault` moves folders to OS trash or removes them permanently.
+fn remove_vault_dir_unverified(path: &Path) -> Result<(), String> {
+    std::fs::remove_dir_all(path).map_err(|e| format!("failed to delete the vault folder: {e}"))
+}
+
+/// Isolated local sync-state reset helper.
+///
+/// UNVERIFIED PARITY: `.rodata` contains `"delete the vault's sync data"` (`0x1bb272b`),
+/// and the JS caller immediately runs `applyVaultFolder(..., { create: true })`.
+/// The exact preserved-vs-removed file list inside `.context/` is not yet recovered;
+/// user files and `.benaiosignore` outside `.context/` are preserved.
+fn remove_context_dir_unverified(ctx: &Path) -> Result<(), String> {
+    std::fs::remove_dir_all(ctx).map_err(|e| format!("failed to delete the vault's sync data: {e}"))
+}
+
 /// Removes a vault folder after verifying it is not `/`, `$HOME`, an ancestor of `$HOME`,
-/// or a symlink.
+/// or a symlink. See [`remove_vault_dir_unverified`] for the trash-vs-permanent caveat.
 pub fn delete_vault(path: &Path) -> Result<(), String> {
     ensure_safe_non_symlink_dir(path)?;
-    std::fs::remove_dir_all(path).map_err(|e| format!("failed to delete the vault folder: {e}"))
+    remove_vault_dir_unverified(path)
 }
 
 /// Deletes a departed vault only when its `.context/config.json` stamp matches `organization_id`.
 /// Returns `1` when deleted, `0` when missing or unstamped; refuses if stamped with a different org.
+///
+/// Note: JS callers check `typeof res == "number"`, but whether the original returns a file count
+/// or folder count (and trash vs permanent delete) remains unverified.
 pub fn delete_departed_vault(path: &Path, organization_id: &str) -> Result<u64, String> {
     if organization_id.trim().is_empty() {
         return Err("organizationId must not be empty".to_string());
@@ -100,11 +123,12 @@ pub fn delete_departed_vault(path: &Path, organization_id: &str) -> Result<u64, 
     if stamp.organization_id.as_deref() != Some(organization_id) {
         return Err("vault-mismatch".to_string());
     }
-    std::fs::remove_dir_all(path).map_err(|e| format!("failed to delete the vault folder: {e}"))?;
+    remove_vault_dir_unverified(path)?;
     Ok(1)
 }
 
-/// Removes local `.context/` sync state while leaving user files intact.
+/// Removes local `.context/` sync state while leaving user files and `.benaiosignore` intact.
+/// See [`remove_context_dir_unverified`] for the unverified deletion-scope caveat.
 pub fn reset_vault_local_copy(path: &Path) -> Result<(), String> {
     ensure_safe_non_symlink_dir(path)?;
     let ctx = path.join(sync_rules::CONTEXT_DIR);
@@ -116,8 +140,7 @@ pub fn reset_vault_local_copy(path: &Path) -> Result<(), String> {
             if !meta.is_dir() {
                 return Err(".context is not a directory".to_string());
             }
-            std::fs::remove_dir_all(&ctx)
-                .map_err(|e| format!("failed to delete the vault's sync data: {e}"))?;
+            remove_context_dir_unverified(&ctx)?;
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(format!("failed to inspect .context directory: {e}")),
@@ -198,6 +221,7 @@ mod tests {
         let vault = tmp.path().join("v2");
         std::fs::create_dir_all(&vault).unwrap();
         std::fs::write(vault.join("hello.md"), "# Hi\n").unwrap();
+        std::fs::write(vault.join(".benaiosignore"), "*.log\n").unwrap();
         sync_rules::set_vault_config(&vault, r#"{"organizationId":"org-x"}"#).unwrap();
 
         reset_vault_local_copy(&vault).unwrap();
@@ -206,10 +230,22 @@ mod tests {
             std::fs::read_to_string(vault.join("hello.md")).unwrap(),
             "# Hi\n"
         );
+        assert_eq!(
+            std::fs::read_to_string(vault.join(".benaiosignore")).unwrap(),
+            "*.log\n"
+        );
 
         assert_eq!(
             delete_vault(Path::new("/")).unwrap_err(),
             folder_safety::ROOT_DELETE_ERROR
+        );
+        if let Some(home) = std::env::var_os("HOME") {
+            assert!(delete_vault(Path::new(&home)).is_err());
+        }
+        assert!(delete_departed_vault(&vault, "").is_err());
+        assert_eq!(
+            delete_departed_vault(&tmp.path().join("missing"), "org-x").unwrap(),
+            0
         );
         delete_vault(&vault).unwrap();
         assert!(!vault.exists());
