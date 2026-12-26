@@ -19,7 +19,9 @@
 ## 2. Stage 6.1 Security & Edge-Case Handling
 - **CSPRNG `state`:** 64 hex chars from two `uuid::Uuid::new_v4()` values (security requirement; exact original RNG call is not independently verified).
 - **Loopback only:** Binds exclusively to `127.0.0.1:0`; non-`/cb` paths return `404`, non-`GET` methods return `405`.
-- **Single-use & replacement:** `await_code` takes ownership of the pending listener so a duplicate await fails cleanly; calling `listen` again cancels the previous listener flag before replacing it.
+- **Single-use & replacement (updated Stage 6.1.1):** `await_code` takes ownership of the pending listener (so a duplicate await fails cleanly) while keeping the listener's `Arc<AtomicBool>` cancellation handle registered in `OAuthInner::in_flight` until the wait exits (cleared only via `Arc::ptr_eq` so an earlier exiting task cannot clear a newer listener's handle). Calling `listen()` cancels both queued and in-flight listeners.
+  - Sequential replacement (`listen()` followed by `listen()`) is covered by `timeout_and_replacement_listener_cancel_cleanly`.
+  - In-flight replacement cancellation (background `await_code()` cancelled by a new `listen()`, followed by valid callback on the replacement listener) is covered by `replacing_listener_cancels_in_flight_await_and_accepts_new_callback`.
 - **No external network calls:** Tests use isolated local TCP requests to `127.0.0.1` only.
 
 ## 3. Preserved Partial / Unknown Details

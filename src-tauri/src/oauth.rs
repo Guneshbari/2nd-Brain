@@ -45,12 +45,18 @@ struct PendingOAuth {
     active: Arc<std::sync::atomic::AtomicBool>,
 }
 
+#[derive(Default)]
+struct OAuthInner {
+    pending: Option<PendingOAuth>,
+    in_flight: Option<Arc<std::sync::atomic::AtomicBool>>,
+}
+
 #[derive(Clone, Default)]
-pub struct OAuthState(Arc<Mutex<Option<PendingOAuth>>>);
+pub struct OAuthState(Arc<Mutex<OAuthInner>>);
 
 impl OAuthState {
-    /// Binds `127.0.0.1:0`, generates a fresh CSPRNG `state`, and replaces any
-    /// previously active pending OAuth listener.
+    /// Binds `127.0.0.1:0`, generates a fresh CSPRNG `state`, and cancels any
+    /// previously queued OR in-flight OAuth listener.
     pub fn listen(&self) -> Result<OAuthListenResult, String> {
         let listener = TcpListener::bind(OAUTH_BIND_ADDR)
             .map_err(|e| format!("failed to bind OAuth loopback listener: {e}"))?;
@@ -73,28 +79,45 @@ impl OAuthState {
             .0
             .lock()
             .map_err(|_| "OAuth state lock poisoned".to_string())?;
-        if let Some(prev) = guard.take() {
+        if let Some(prev) = guard.pending.take() {
             prev.active
                 .store(false, std::sync::atomic::Ordering::SeqCst);
         }
-        *guard = Some(pending);
+        if let Some(prev_in_flight) = guard.in_flight.take() {
+            prev_in_flight.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+        guard.pending = Some(pending);
 
         Ok(OAuthListenResult { port, state })
     }
 
     /// Takes ownership of the pending listener and waits for a single valid
     /// `/cb?state=...&code=...` request until `timeout`.
+    /// Keeps the cancellation handle registered in `OAuthState` for the full
+    /// duration of the wait so a subsequent `listen()` call cancels it in flight.
     pub fn await_code(&self, timeout: Duration) -> Result<String, String> {
-        let pending = {
+        let (pending, active_ref) = {
             let mut guard = self
                 .0
                 .lock()
                 .map_err(|_| "OAuth state lock poisoned".to_string())?;
-            guard
+            let pending = guard
+                .pending
                 .take()
-                .ok_or_else(|| "no pending OAuth sign-in listener".to_string())?
+                .ok_or_else(|| "no pending OAuth sign-in listener".to_string())?;
+            let active_ref = pending.active.clone();
+            guard.in_flight = Some(active_ref.clone());
+            (pending, active_ref)
         };
-        await_callback_on_listener(pending, timeout)
+        let result = await_callback_on_listener(pending, timeout);
+        if let Ok(mut guard) = self.0.lock() {
+            if let Some(cur) = guard.in_flight.as_ref() {
+                if Arc::ptr_eq(cur, &active_ref) {
+                    guard.in_flight = None;
+                }
+            }
+        }
+        result
     }
 }
 
@@ -352,5 +375,38 @@ mod tests {
         let s2 = oauth.listen().unwrap();
         assert_ne!(s1.state, s2.state);
         assert_ne!(s1.port, s2.port);
+    }
+
+    #[test]
+    fn replacing_listener_cancels_in_flight_await_and_accepts_new_callback() {
+        let oauth = OAuthState::default();
+        let first = oauth.listen().unwrap();
+
+        let oauth_bg = oauth.clone();
+        let first_handle = std::thread::spawn(move || oauth_bg.await_code(Duration::from_secs(5)));
+
+        // Wait briefly so the background thread has moved `PendingOAuth` into `in_flight`.
+        std::thread::sleep(Duration::from_millis(40));
+
+        // Replace listener while the first `await_code()` is actively waiting.
+        let second = oauth.listen().unwrap();
+        assert_ne!(first.port, second.port);
+        assert_ne!(first.state, second.state);
+
+        assert_eq!(
+            first_handle.join().unwrap().unwrap_err(),
+            "OAuth sign-in listener was cancelled"
+        );
+
+        // Replacement listener remains usable and accepts its own valid callback.
+        let oauth_bg2 = oauth.clone();
+        let second_handle =
+            std::thread::spawn(move || oauth_bg2.await_code(Duration::from_secs(5)));
+        let resp = send_get(
+            second.port,
+            &format!("/cb?state={}&code=second-code", second.state),
+        );
+        assert!(resp.starts_with("HTTP/1.1 200"));
+        assert_eq!(second_handle.join().unwrap().unwrap(), "second-code");
     }
 }
