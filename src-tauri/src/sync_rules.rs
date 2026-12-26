@@ -90,20 +90,23 @@ fn check_plain_file_if_exists(path: &Path, not_plain_msg: &str) -> Result<bool, 
 fn open_plain_file_read(path: &Path, not_plain_msg: &str) -> Result<std::fs::File, String> {
     let mut opts = std::fs::OpenOptions::new();
     opts.read(true);
+    // Verified against libc-0.2.192:
+    // - linux/gnu/b64/x86_64/mod.rs:448  -> O_NOFOLLOW = 0x20000 (0o400_000)
+    // - linux/gnu/b64/aarch64/mod.rs:359 -> O_NOFOLLOW = 0x8000  (0o100_000)
     #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0o400_000); // O_NOFOLLOW
+        opts.custom_flags(0x20000); // O_NOFOLLOW on Linux x86_64
     }
     #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        opts.custom_flags(0o100_000); // O_NOFOLLOW
+        opts.custom_flags(0x8000); // O_NOFOLLOW on Linux aarch64
     }
     let file = opts.open(path).map_err(|e| {
-        #[cfg(unix)]
+        #[cfg(target_os = "linux")]
         if e.raw_os_error() == Some(40) {
-            // ELOOP on Linux
+            // ELOOP on Linux (asm-generic/errno.h)
             return not_plain_msg.to_string();
         }
         format!("failed to open {}: {e}", path.display())
@@ -315,8 +318,13 @@ mod tests {
         let outside = TempDir::new().unwrap();
         std::fs::write(outside.path().join("secret"), "nope").unwrap();
 
-        // Symlinked .benaiosignore is rejected on read and write.
+        // Symlinked .benaiosignore is rejected directly by open_plain_file_read (O_NOFOLLOW/ELOOP)
+        // as well as by read_rules_file / write_rules_file.
         std::os::unix::fs::symlink(outside.path().join("secret"), root.join(RULES_FILE)).unwrap();
+        assert_eq!(
+            open_plain_file_read(&root.join(RULES_FILE), MSG_RULES_NOT_PLAIN_FILE).unwrap_err(),
+            MSG_RULES_NOT_PLAIN_FILE
+        );
         assert_eq!(read_rules_file(root).unwrap_err(), MSG_RULES_NOT_PLAIN_FILE);
         assert_eq!(
             write_rules_file(root, "ok\n").unwrap_err(),
