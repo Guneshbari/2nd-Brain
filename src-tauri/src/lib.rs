@@ -15,6 +15,7 @@ pub mod skills_sync;
 pub mod state;
 pub mod sync_rules;
 pub mod trash;
+pub mod vault_lifecycle;
 pub mod watcher;
 pub mod yjs;
 
@@ -158,6 +159,11 @@ pub fn run() {
             commands::set_sync_rules,
             commands::read_rules_file,
             commands::write_rules_file,
+            commands::peek_vault_stamp,
+            commands::delete_vault,
+            commands::delete_departed_vault,
+            commands::reset_vault_local_copy,
+            commands::vault_stats,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Agent Brain tauri application");

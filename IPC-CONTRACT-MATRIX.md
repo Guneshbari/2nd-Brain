@@ -2,7 +2,7 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 107 (107 implemented, 0 stubs)
+- **Registered in `src-tauri/src/lib.rs`:** 112 (112 implemented, 0 stubs)
 - **Frontend wrappers invoking unregistered commands:** 35
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
@@ -22,13 +22,13 @@
 | `cxttapstart` | Cytoscape UI event (not IPC) | No | N/A | No | Non-IPC | N/A |
 | `dashboard_mount_view` | `{path:t,epoch:e}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `dashboard_unmount_view` | `{lease:F,epoch:e}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
-| `delete_departed_vault` | `{path:t,organizationId:e}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `delete_departed_vault` | `{path:t,organizationId:e}` | Yes | Implemented | Yes | Reconstructed (Stage 6.4) | Verified (args, numeric return) / Strong inference (stamp guard) / Unknown (trash vs delete) |
 | `delete_file` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `delete_files_batch` | `{items:t,expectedEpoch:e!=null?e:null,allowExcluded:(s=` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `delete_folder_if_empty` | `{path:t,expectedEpoch:e!=null?e:null,allowExcluded:(s=n` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `delete_path` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `delete_trash_copy` | `{stamp:t,relPath:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
-| `delete_vault` | `{path:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `delete_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.4) | Verified (args, root safety) / Unknown (trash vs permanent delete) |
 | `detect_agents` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.1, version probe) | Verified |
 | `download_attachment` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `ensure_folder` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -80,7 +80,7 @@
 | `note_exists` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `open_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `open_vault_in_root` | `{path:t,create:(n=e==null?void 0:e.create)!=null?n:!1}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
-| `peek_vault_stamp` | `{path:t}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `peek_vault_stamp` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.4) | Verified (`organizationId`, `serverVaultId`) |
 | `pick_files` | `` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `pick_folder` | `` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `pick_vault` | `` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
@@ -95,7 +95,7 @@
 | `rebind_note_id` | `{path:t,docId:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `remove_recent_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `rename_path` | `{from:t,to:e,expectedEpoch:n!=null?n:null,allowExcluded` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `reset_vault_local_copy` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `reset_vault_local_copy` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.4) | Verified (args, epoch guard) / Partial (exact preserved file list) |
 | `reset_vaults_root` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `resolve_wikilink` | `{name:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `run_agent` | `{request:t,onEvent:Channel<AgentEvent>}` | Yes | Implemented | Yes | Reconstructed (Stage 5.1) | Verified (contract) / Partial (stream-json unwrap) |
@@ -129,7 +129,7 @@
 | `vault_secret_delete` | `{key:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Partial (service tuple) |
 | `vault_secret_get` | `{key:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Partial (service tuple) |
 | `vault_secret_set` | `{key:t,value:e}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Unknown (max value length) |
-| `vault_stats` | `{liveDocs:t,todayStartMs:null,expectedEpoch:e!=null?e:n` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `vault_stats` | `{liveDocs:t,todayStartMs:null,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.4) | Verified (args) / Unknown (exact response schema) |
 | `write_binary_file` | `G1({relPath, expectedEpoch}, bytes)` | Yes | Implemented | Yes | Reconstructed (Stage 3 binary `G1`) | Verified |
 | `write_note` | `{path:t,content:e,expectedEpoch:n!=null?n:null,docId:s!` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `write_note_if_missing` | `{path:t,content:e,expectedEpoch:n!=null?n:null,docId:s!` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |

@@ -16,6 +16,7 @@ use crate::skills_sync::{
 use crate::state::{AppState, InnerState, VaultSummary};
 use crate::sync_rules;
 use crate::trash::{self, TrashCopy};
+use crate::vault_lifecycle::{self, VaultStamp};
 use crate::watcher::{FilesIndexedPayload, IndexReadyPayload, VaultWatcher};
 use crate::yjs::{self, AppendYjsUpdateMeta, DiskDriftEntry};
 use serde_json::{json, Value};
@@ -1398,6 +1399,50 @@ pub fn write_rules_file(
             .ok_or_else(|| "no vault is open".to_string())?
     };
     sync_rules::write_rules_file(&vault_root, &text)
+}
+
+#[tauri::command]
+pub fn peek_vault_stamp(path: String) -> Result<Option<VaultStamp>, String> {
+    vault_lifecycle::peek_vault_stamp(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub fn delete_vault(path: String) -> Result<(), String> {
+    vault_lifecycle::delete_vault(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub fn delete_departed_vault(path: String, organization_id: String) -> Result<u64, String> {
+    vault_lifecycle::delete_departed_vault(std::path::Path::new(&path), &organization_id)
+}
+
+#[tauri::command]
+pub fn reset_vault_local_copy(
+    state: State<'_, AppState>,
+    path: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+    }
+    vault_lifecycle::reset_vault_local_copy(std::path::Path::new(&path))
+}
+
+#[tauri::command]
+pub fn vault_stats(
+    state: State<'_, AppState>,
+    live_docs: Option<u64>,
+    today_start_ms: Option<i64>,
+    expected_epoch: Option<u64>,
+) -> Result<Value, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let db = guard
+        .db
+        .as_ref()
+        .ok_or_else(|| "index not initialized".to_string())?;
+    vault_lifecycle::vault_stats(db, live_docs, today_start_ms)
 }
 
 #[cfg(test)]
