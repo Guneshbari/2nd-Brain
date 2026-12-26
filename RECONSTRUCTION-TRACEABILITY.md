@@ -1,7 +1,7 @@
 # Reconstruction Traceability Matrix
 
 **Target:** Agent Brain `0.1.127` (`desktop` `SHA-256: f02cc08fb009b98d16d580ca9f27777c82696d5675d463ca135678e94d80315d`)  
-**Status:** Stage 7.3.1 (Sync Batches & Cloud Attachments Compatibility Closure) Complete — **125** registered IPC handlers (**125** implemented, **0** stubs). All previously accepted Stage 1–7.2 limitations and qualifications (including Stage 6.4.1 destructive lifecycle, Stage 7.1 export overwrite/TOCTOU, Stage 7.2 alias equivalence/`content_evidence` filtering/OAuth incomplete-header edge case) remain preserved alongside Stage 7.3.1 explicit gaps (`globset` parity for `allowExcluded`, `indexOnly: false` native behavior, `apply_bootstrap_batch` per-entry `{docId,status}` return shape, and `reqwest`/`rustls` HTTPS/redirects/Range downloads).
+**Status:** Stage 7.3.2 (Fail-Closed `.benaiosignore` Safety Closure) Complete — **125** registered IPC handlers (**125** implemented, **0** stubs). All previously accepted Stage 1–7.2 limitations and qualifications (including Stage 6.4.1 destructive lifecycle, Stage 7.1 export overwrite/TOCTOU, Stage 7.2 alias equivalence/`content_evidence` filtering/OAuth incomplete-header edge case) remain preserved alongside Stage 7.3.1/7.3.2 explicit gaps (`globset` parity for `allowExcluded`, `indexOnly: false` native behavior, `apply_bootstrap_batch` per-entry `{docId,status}` return shape, and `reqwest`/`rustls` HTTPS/redirects/Range downloads).
 
 | Reconstructed Module | Original Subsystem | Ghidra Address(es) | REA Evidence ID(s) | Confidence | Notes / Differences |
 |---|---|---|---|---|---|

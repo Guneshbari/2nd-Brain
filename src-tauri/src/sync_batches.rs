@@ -179,15 +179,50 @@ fn current_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
-/// Basic `.benaiosignore` pattern check (Stage 7.3.1 — **Partial**; full original `globset`
-/// parity is not yet recovered). Supports blank lines, `#` comments, trailing `/` directory
-/// prefixes, exact paths, `*` wildcard, and `**/` prefix matching.
-fn is_path_excluded_by_ignore(vault_root: &Path, rel_path: &str) -> bool {
+/// Basic `.benaiosignore` pattern check (Stage 7.3.2 — fail-closed; **Partial** because full
+/// original `globset` parity is not yet recovered). Supports blank lines, `#` comments, trailing
+/// `/` directory prefixes, exact paths, `*` wildcard, and `**/` prefix matching.
+///
+/// Fails closed on any non-`NotFound` inspection error, symlink/non-plain file, I/O failure, or
+/// invalid UTF-8 so a corrupted or inaccessible rules file cannot permit deleting a hidden file.
+fn is_path_excluded_by_ignore(vault_root: &Path, rel_path: &str) -> Result<bool, String> {
     let ignore_path = vault_root.join(".benaiosignore");
-    let raw = match std::fs::read_to_string(&ignore_path) {
-        Ok(s) => s,
-        Err(_) => return false,
+    let meta = match std::fs::symlink_metadata(&ignore_path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(e) => return Err(format!("failed to inspect .benaiosignore: {e}")),
     };
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(".benaiosignore is not a plain file".to_string());
+    }
+    let mut opts = std::fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x20000); // O_NOFOLLOW on Linux x86_64
+    }
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.custom_flags(0x8000); // O_NOFOLLOW on Linux aarch64
+    }
+    let mut file = opts.open(&ignore_path).map_err(|e| {
+        #[cfg(target_os = "linux")]
+        if e.raw_os_error() == Some(40) {
+            return ".benaiosignore is not a plain file".to_string();
+        }
+        format!("failed to read .benaiosignore: {e}")
+    })?;
+    let opened_meta = file
+        .metadata()
+        .map_err(|e| format!("failed to inspect .benaiosignore: {e}"))?;
+    if !opened_meta.is_file() {
+        return Err(".benaiosignore is not a plain file".to_string());
+    }
+    let mut raw = String::new();
+    file.read_to_string(&mut raw)
+        .map_err(|e| format!("failed to read .benaiosignore: {e}"))?;
     let norm = rel_path.replace('\\', "/");
     for line in raw.lines() {
         let pat = line.trim();
@@ -197,7 +232,7 @@ fn is_path_excluded_by_ignore(vault_root: &Path, rel_path: &str) -> bool {
         let pat = pat.trim_start_matches('/');
         if let Some(dir) = pat.strip_suffix('/') {
             if norm == dir || norm.starts_with(&format!("{dir}/")) {
-                return true;
+                return Ok(true);
             }
             continue;
         }
@@ -208,10 +243,10 @@ fn is_path_excluded_by_ignore(vault_root: &Path, rel_path: &str) -> bool {
                     .next()
                     .is_some_and(|name| simple_glob_match(pat, name)))
         {
-            return true;
+            return Ok(true);
         }
     }
-    false
+    Ok(false)
 }
 
 fn simple_glob_match(pattern: &str, text: &str) -> bool {
@@ -261,7 +296,7 @@ pub fn delete_files_batch(
     for item in items {
         let res = (|| -> Result<(), String> {
             let full = validate_rel_path(vault_root, &item.path)?;
-            if !allow_excluded && is_path_excluded_by_ignore(vault_root, &item.path) {
+            if !allow_excluded && is_path_excluded_by_ignore(vault_root, &item.path)? {
                 return Err(format!("{MSG_PATH_EXCLUDED_BY_RULES} ({})", item.path));
             }
             let meta = match std::fs::symlink_metadata(&full) {
@@ -1136,5 +1171,75 @@ mod tests {
         assert_eq!(st2, 200);
         assert_eq!(b2, b"pong");
         server.join().unwrap();
+    }
+
+    #[test]
+    fn delete_files_batch_fails_closed_on_invalid_utf8_ignore_file() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_path(&tmp.path().join("idx.db")).unwrap();
+        std::fs::write(tmp.path().join(".benaiosignore"), [0xff, 0xfe, 0x80]).unwrap();
+        std::fs::write(tmp.path().join("keep.md"), b"do not delete").unwrap();
+
+        let res = delete_files_batch(
+            tmp.path(),
+            &mut db,
+            &[DeleteFileItem {
+                path: "keep.md".to_string(),
+                doc_id: None,
+                if_at_base_of: None,
+            }],
+            false,
+        )
+        .unwrap();
+        assert!(res[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .contains("failed to read .benaiosignore"));
+        assert!(tmp.path().join("keep.md").exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn delete_files_batch_fails_closed_on_symlinked_ignore_file() {
+        let tmp = TempDir::new().unwrap();
+        let outside = TempDir::new().unwrap();
+        let mut db = Database::open_path(&tmp.path().join("idx.db")).unwrap();
+        let ext_ignore = outside.path().join("rules");
+        std::fs::write(&ext_ignore, b"").unwrap();
+        std::os::unix::fs::symlink(&ext_ignore, tmp.path().join(".benaiosignore")).unwrap();
+        std::fs::write(tmp.path().join("keep.md"), b"do not delete").unwrap();
+
+        let res = delete_files_batch(
+            tmp.path(),
+            &mut db,
+            &[DeleteFileItem {
+                path: "keep.md".to_string(),
+                doc_id: None,
+                if_at_base_of: None,
+            }],
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            res[0].error.as_deref(),
+            Some(".benaiosignore is not a plain file")
+        );
+        assert!(tmp.path().join("keep.md").exists());
+
+        // allowExcluded = true bypasses the rules file check.
+        let allowed = delete_files_batch(
+            tmp.path(),
+            &mut db,
+            &[DeleteFileItem {
+                path: "keep.md".to_string(),
+                doc_id: None,
+                if_at_base_of: None,
+            }],
+            true,
+        )
+        .unwrap();
+        assert_eq!(allowed[0].error, None);
+        assert!(!tmp.path().join("keep.md").exists());
     }
 }
