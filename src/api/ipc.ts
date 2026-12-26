@@ -18,6 +18,15 @@ import {
  * `unknown` or `Record<string, unknown>` rather than invented.
  */
 
+export class ExternalFileTooLarge extends Error {
+  bytes: number;
+  constructor(bytes: number) {
+    super(`file too large: ${bytes}`);
+    this.bytes = bytes;
+    this.name = "ExternalFileTooLarge";
+  }
+}
+
 export interface VaultSummary {
   path: string;
   name?: string;
@@ -182,7 +191,16 @@ export const ipc = {
   ): Promise<unknown> =>
     invoke<unknown>("write_tree_binary", encodeG1Frame({ relPath, expectedEpoch }, bytes)),
   readExternalFile: (path: string, maxBytes: number | null = null) =>
-    call<unknown>("read_external_file", { path, maxBytes }),
+    invoke<ArrayBuffer>("read_external_file", { path, maxBytes }).then(
+      (buf) => new Uint8Array(buf),
+      (err) => {
+        const m = /^file too large: (\d+)$/.exec(String(err));
+        if (m) {
+          throw new ExternalFileTooLarge(Number(m[1]));
+        }
+        throw err;
+      },
+    ),
   saveTextFile: (path: string, contents: string) => call<void>("save_text_file", { path, contents }),
   saveFile: (defaultName: string) => call<string | null>("save_file", { defaultName }),
   pickFiles: () => call<string[] | null>("pick_files"),

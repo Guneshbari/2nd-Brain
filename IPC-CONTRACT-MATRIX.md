@@ -2,7 +2,7 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 112 (112 implemented, 0 stubs)
+- **Registered in `src-tauri/src/lib.rs`:** 115 (115 implemented, 0 stubs)
 - **Frontend wrappers invoking unregistered commands:** 35
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
@@ -33,7 +33,7 @@
 | `download_attachment` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `ensure_folder` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `excluded_hashes` | `{paths:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `export_path` | `{rel:t,dest:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `export_path` | `{rel:t,dest:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.1) | Verified (args) / Partial (return/conflict semantics) |
 | `file_stat` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `flush_deferred_links` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `folder_exists` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -57,7 +57,7 @@
 | `graph_edges` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `graph_edges_for` | `{noteIds:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `heal_note_id` | `{path:t,docId:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
-| `import_paths` | `{dest:t,sources:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `import_paths` | `{dest:t,sources:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.1) | Verified (args, `imported[]`) / Partial (`skipped[]` & no-overwrite policy) |
 | `keychain_delete` | `{serviceKey:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/error prefix) / Partial (service tuple) |
 | `keychain_get` | `{serviceKey:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/error prefix) / Partial (service tuple) |
 | `keychain_set` | `{serviceKey:t,value:e}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/error prefix) / Partial (service tuple) |
@@ -88,7 +88,7 @@
 | `prune_yjs_docs` | `{live:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `query_notes` | `(no args / .rodata)` | No | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `read_binary_file` | `{relPath:t,expectedEpoch:e!=null?e:null}` → binary `Response` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
-| `read_external_file` | `{path:t,maxBytes:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `read_external_file` | `{path:t,maxBytes:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.1) | Verified (`ArrayBuffer` → `Uint8Array`, `ExternalFileTooLarge`) |
 | `read_note` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `read_rules_file` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/path/errors) / Strong inference (64 KB cap from JS `tve`) |
 | `read_trash_copy` | `{stamp:t,relPath:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |

@@ -4,6 +4,7 @@ pub mod clipboard;
 pub mod commands;
 pub mod dashboard;
 pub mod db;
+pub mod external_io;
 pub mod extract;
 pub mod folder_safety;
 pub mod index;
@@ -164,6 +165,9 @@ pub fn run() {
             commands::delete_departed_vault,
             commands::reset_vault_local_copy,
             commands::vault_stats,
+            commands::read_external_file,
+            commands::import_paths,
+            commands::export_path,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Agent Brain tauri application");

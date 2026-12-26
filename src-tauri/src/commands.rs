@@ -3,6 +3,7 @@ use crate::attachments::{self, BinaryEntry, FileStat, WriteBinaryMeta};
 use crate::clipboard::{self, ClipboardState};
 use crate::dashboard::{self, DashboardBounds, DashboardState};
 use crate::db::Database;
+use crate::external_io::{self, ImportPathsResult};
 use crate::extract::{self, FileRow};
 use crate::folder_safety;
 use crate::index::{self, GraphEdge, NoteMeta, NoteQuery, NoteSearchHit, TreeEntry};
@@ -1443,6 +1444,48 @@ pub fn vault_stats(
         .as_ref()
         .ok_or_else(|| "index not initialized".to_string())?;
     vault_lifecycle::vault_stats(db, live_docs, today_start_ms)
+}
+
+#[tauri::command]
+pub fn read_external_file(path: String, max_bytes: Option<u64>) -> Result<Response, String> {
+    let bytes = external_io::read_external_file(std::path::Path::new(&path), max_bytes)?;
+    Ok(Response::new(bytes))
+}
+
+#[tauri::command]
+pub fn import_paths(
+    state: State<'_, AppState>,
+    dest: String,
+    sources: Vec<String>,
+    expected_epoch: Option<u64>,
+) -> Result<ImportPathsResult, String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    external_io::import_paths(&vault_root, &dest, &sources)
+}
+
+#[tauri::command]
+pub fn export_path(
+    state: State<'_, AppState>,
+    rel: String,
+    dest: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    external_io::export_path(&vault_root, &rel, std::path::Path::new(&dest))
 }
 
 #[cfg(test)]
