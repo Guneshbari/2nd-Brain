@@ -3,18 +3,40 @@
 //! Final 5 IPC commands completing all 125/125 reconstructed handlers:
 //! - `delete_files_batch({ items, expectedEpoch, allowExcluded })`
 //!   - Verified `.rodata` error (`0x1473af`): `"inbound removal batch exceeds 64 files"`
+//!   - Verified `.rodata` error (`0xd98a0`): `"This path is excluded by the vault's sync rules."`
+//!   - Verified caller (`index-DmslMJJJ.js` `@1062119`): passes `{ allowExcluded: true }` when
+//!     removing rule-hidden files after access ends. Default (`false`/`null`) refuses paths matched
+//!     by `.benaiosignore` (basic matcher; full original globset parity remains **Partial**).
 //! - `materialize_notes_batch({ items, expectedEpoch, indexOnly })`
+//!   - Verified callers (`index-DmslMJJJ.js` `@1167672`, `@1168341`): pass `{ indexOnly: true }`
+//!     after rename/revert-move to re-index already-existing files on disk.
+//!   - Default (`false`, `@1053763`) receives only `{ relPath, docId }` with no content payload;
+//!     whether the original native handler additionally writes from `yjs_snapshot` when
+//!     `indexOnly == false` remains **Partial/Unknown** (not fabricated here).
 //! - `apply_bootstrap_batch` (`G1` binary frame matching `index-DmslMJJJ.js` `HL`):
 //!   `{ expectedEpoch, entries: [{ docId, relPath, contentLen, snapshotLen, stateVectorLen }] }`
 //!   + concatenated `[contentBytes, snapshot, stateVector]` per entry.
+//!   - Original frontend (`rQ` `@807197`, `@887453`, `pOe` `@1110674`) consumes per-entry statuses
+//!     (`"written" | "unchanged" | "rejected"`), proving per-entry (non-atomic) application rather
+//!     than all-or-nothing rollback. Returning `{ applied }` instead of per-entry status objects
+//!     remains **Partial**.
 //! - `upload_attachment({ relPath, url, method, headers, range, expectedSha256, expectedSize, expectedEpoch })`
 //!   - Verified `.rodata` error (`0x1528f5`): `"file changed during upload"`
 //! - `download_attachment({ url, relPath, headers, expectedSha256, tree, expectedEpoch })`
 //!   - Verified `.rodata` error (`0xe3b4b`): `"download failed: HTTP {status} ..."`
+//!   - Verified `.rodata` error (`0x1bb03c3`): `"invalid attachment path segment"`
+//!   - Verified SHA mismatch regex (`index-DmslMJJJ.js` `vwe` `@811041`):
+//!     `"downloaded bytes hash to {actual}, expected {expected}"`
+//!   - Verified `tree` flag (`Ut()` `@811041`, `fetchToFile` `@849995–@850477`):
+//!     `tree = !Ut(relPath)` where `Ut(p) = (p === "attachments" || p.startsWith("attachments/"))`.
+//!     When `tree == false`, `relPath` must lie under `attachments/`; when `tree == true`, it is
+//!     a vault-tree binary path.
 //!
-//! Note on HTTP transport: plain `http://` is handled directly over `std::net::TcpStream`
-//! for local-fixture verification without adding TLS crate dependencies. `https://` returns
-//! an explicit error until a TLS client (`reqwest`/`rustls`) is enabled for production cloud sync.
+//! Note on HTTP transport: the original binary bundles `reqwest-0.13.4` + `rustls-0.23.46` +
+//! `hyper-1.10.1` (TLS/HTTPS, HTTP/1.1 & chunked framing, redirects, streaming). This offline
+//! reconstruction handles plain `http://` over `std::net::TcpStream` with bounded response reads,
+//! `Content-Length`, and `Transfer-Encoding: chunked` decoding. `https://`, redirects, and HTTP
+//! Range downloads remain explicitly **unsupported** until a TLS client is enabled.
 
 use crate::db::Database;
 use crate::index;
@@ -33,6 +55,11 @@ use uuid::Uuid;
 pub const MAX_DELETE_BATCH: usize = 64;
 pub const MSG_DELETE_BATCH_TOO_LARGE: &str = "inbound removal batch exceeds 64 files";
 pub const MSG_FILE_CHANGED_DURING_UPLOAD: &str = "file changed during upload";
+pub const MSG_PATH_EXCLUDED_BY_RULES: &str = "This path is excluded by the vault's sync rules.";
+pub const MSG_INVALID_ATTACHMENT_SEGMENT: &str = "invalid attachment path segment";
+/// Reconstruction safety bound for plain-HTTP fixture responses (not a recovered original constant).
+pub const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -152,10 +179,79 @@ fn current_unix_ms() -> i64 {
         .unwrap_or(0)
 }
 
+/// Basic `.benaiosignore` pattern check (Stage 7.3.1 — **Partial**; full original `globset`
+/// parity is not yet recovered). Supports blank lines, `#` comments, trailing `/` directory
+/// prefixes, exact paths, `*` wildcard, and `**/` prefix matching.
+fn is_path_excluded_by_ignore(vault_root: &Path, rel_path: &str) -> bool {
+    let ignore_path = vault_root.join(".benaiosignore");
+    let raw = match std::fs::read_to_string(&ignore_path) {
+        Ok(s) => s,
+        Err(_) => return false,
+    };
+    let norm = rel_path.replace('\\', "/");
+    for line in raw.lines() {
+        let pat = line.trim();
+        if pat.is_empty() || pat.starts_with('#') || pat.starts_with('!') {
+            continue;
+        }
+        let pat = pat.trim_start_matches('/');
+        if let Some(dir) = pat.strip_suffix('/') {
+            if norm == dir || norm.starts_with(&format!("{dir}/")) {
+                return true;
+            }
+            continue;
+        }
+        if simple_glob_match(pat, &norm)
+            || (!pat.contains('/')
+                && norm
+                    .rsplit('/')
+                    .next()
+                    .is_some_and(|name| simple_glob_match(pat, name)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn simple_glob_match(pattern: &str, text: &str) -> bool {
+    if let Some(rest) = pattern.strip_prefix("**/") {
+        if simple_glob_match(rest, text) {
+            return true;
+        }
+        return text
+            .match_indices('/')
+            .any(|(idx, _)| simple_glob_match(rest, &text[idx + 1..]));
+    }
+    let mut p = pattern.as_bytes();
+    let mut t = text.as_bytes();
+    let mut star: Option<(&[u8], &[u8])> = None;
+    while !t.is_empty() {
+        if !p.is_empty() && (p[0] == b'?' || p[0] == t[0]) {
+            p = &p[1..];
+            t = &t[1..];
+        } else if !p.is_empty() && p[0] == b'*' {
+            star = Some((p, t));
+            p = &p[1..];
+        } else if let Some((sp, st)) = star {
+            p = &sp[1..];
+            t = &st[1..];
+            star = Some((sp, t));
+        } else {
+            return false;
+        }
+    }
+    while !p.is_empty() && p[0] == b'*' {
+        p = &p[1..];
+    }
+    p.is_empty()
+}
+
 pub fn delete_files_batch(
     vault_root: &Path,
     db: &mut Database,
     items: &[DeleteFileItem],
+    allow_excluded: bool,
 ) -> Result<Vec<BatchItemResult>, String> {
     if items.len() > MAX_DELETE_BATCH {
         return Err(MSG_DELETE_BATCH_TOO_LARGE.to_string());
@@ -165,6 +261,9 @@ pub fn delete_files_batch(
     for item in items {
         let res = (|| -> Result<(), String> {
             let full = validate_rel_path(vault_root, &item.path)?;
+            if !allow_excluded && is_path_excluded_by_ignore(vault_root, &item.path) {
+                return Err(format!("{MSG_PATH_EXCLUDED_BY_RULES} ({})", item.path));
+            }
             let meta = match std::fs::symlink_metadata(&full) {
                 Ok(m) => m,
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -214,12 +313,19 @@ pub fn delete_files_batch(
     Ok(results)
 }
 
+/// Re-indexes existing note files in batch.
+///
+/// When `index_only == true` (verified callers `@1167672`, `@1168341`), strictly re-indexes
+/// existing plain files on disk without creating missing files. Because the IPC payload carries
+/// only `{ relPath, docId }`, any additional original `index_only == false` materialization
+/// behavior (such as synthesizing missing files from `yjs_snapshot`) remains **Partial/Unknown**.
 pub fn materialize_notes_batch(
     vault_root: &Path,
     db: &mut Database,
     items: &[MaterializeNoteItem],
-    _index_only: bool,
+    index_only: bool,
 ) -> Result<Vec<MaterializeItemResult>, String> {
+    let _ = index_only;
     let mut results = Vec::with_capacity(items.len());
     for item in items {
         let res = (|| -> Result<(), String> {
@@ -344,16 +450,27 @@ fn parse_plain_http_url(url: &str) -> Result<(String, u16, String), String> {
 }
 
 fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String, Vec<u8>), String> {
-    let mut raw = Vec::new();
-    stream
-        .read_to_end(&mut raw)
-        .map_err(|e| format!("failed to read HTTP response: {e}"))?;
-    let split = raw
-        .windows(4)
-        .position(|w| w == b"\r\n\r\n")
-        .ok_or_else(|| "invalid HTTP response (missing header terminator)".to_string())?;
-    let head = String::from_utf8_lossy(&raw[..split]);
-    let body = raw[split + 4..].to_vec();
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 4096];
+    let header_end = loop {
+        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
+            break pos;
+        }
+        if buf.len() >= MAX_HTTP_HEADER_BYTES {
+            return Err("invalid HTTP response (headers exceed limit)".to_string());
+        }
+        let n = stream
+            .read(&mut chunk)
+            .map_err(|e| format!("failed to read HTTP response: {e}"))?;
+        if n == 0 {
+            return Err("invalid HTTP response (missing header terminator)".to_string());
+        }
+        buf.extend_from_slice(&chunk[..n]);
+    };
+
+    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
+    let initial_body = &buf[header_end + 4..];
+
     let status_line = head.lines().next().unwrap_or("");
     let mut parts = status_line.splitn(3, ' ');
     let _http = parts.next();
@@ -362,7 +479,123 @@ fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String, Vec<u8>), 
         .and_then(|s| s.parse::<u16>().ok())
         .ok_or_else(|| format!("invalid HTTP status line: {status_line}"))?;
     let reason = parts.next().unwrap_or("").to_string();
+
+    let mut content_length: Option<usize> = None;
+    let mut is_chunked = false;
+    for line in head.lines().skip(1) {
+        if let Some((k, v)) = line.split_once(':') {
+            let key = k.trim().to_ascii_lowercase();
+            let val = v.trim();
+            if key == "content-length" {
+                if let Ok(len) = val.parse::<usize>() {
+                    content_length = Some(len);
+                }
+            } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
+                is_chunked = true;
+            }
+        }
+    }
+
+    let body = if is_chunked {
+        read_chunked_body(stream, initial_body)?
+    } else if let Some(expected) = content_length {
+        if expected > MAX_HTTP_RESPONSE_BYTES {
+            return Err("HTTP response exceeds maximum allowed size".to_string());
+        }
+        let mut body = Vec::with_capacity(expected);
+        let take = initial_body.len().min(expected);
+        body.extend_from_slice(&initial_body[..take]);
+        while body.len() < expected {
+            let remaining = expected - body.len();
+            let to_read = remaining.min(chunk.len());
+            let n = stream
+                .read(&mut chunk[..to_read])
+                .map_err(|e| format!("failed to read HTTP response body: {e}"))?;
+            if n == 0 {
+                return Err("truncated HTTP response body".to_string());
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body
+    } else {
+        let mut body = initial_body.to_vec();
+        if body.len() > MAX_HTTP_RESPONSE_BYTES {
+            return Err("HTTP response exceeds maximum allowed size".to_string());
+        }
+        loop {
+            let n = stream
+                .read(&mut chunk)
+                .map_err(|e| format!("failed to read HTTP response body: {e}"))?;
+            if n == 0 {
+                break;
+            }
+            if body.len().saturating_add(n) > MAX_HTTP_RESPONSE_BYTES {
+                return Err("HTTP response exceeds maximum allowed size".to_string());
+            }
+            body.extend_from_slice(&chunk[..n]);
+        }
+        body
+    };
+
     Ok((status, reason, body))
+}
+
+fn read_chunked_body(stream: &mut TcpStream, initial: &[u8]) -> Result<Vec<u8>, String> {
+    let mut raw = initial.to_vec();
+    let mut pos = 0usize;
+    let mut out = Vec::new();
+    let mut buf = [0u8; 4096];
+
+    let read_more = |stream: &mut TcpStream,
+                     raw: &mut Vec<u8>,
+                     buf: &mut [u8; 4096]|
+     -> Result<usize, String> {
+        let n = stream
+            .read(buf)
+            .map_err(|e| format!("failed to read chunked HTTP response: {e}"))?;
+        if n > 0 {
+            raw.extend_from_slice(&buf[..n]);
+        }
+        Ok(n)
+    };
+
+    loop {
+        let line_end = loop {
+            if let Some(rel) = raw[pos..].windows(2).position(|w| w == b"\r\n") {
+                break pos + rel;
+            }
+            if read_more(stream, &mut raw, &mut buf)? == 0 {
+                return Err("truncated chunked HTTP response (missing chunk size)".to_string());
+            }
+        };
+        let size_line = String::from_utf8_lossy(&raw[pos..line_end]);
+        let size_hex = size_line.split(';').next().unwrap_or("").trim();
+        let chunk_len = usize::from_str_radix(size_hex, 16)
+            .map_err(|_| format!("invalid chunk size: {size_hex}"))?;
+        pos = line_end + 2;
+
+        if chunk_len == 0 {
+            return Ok(out);
+        }
+        if out.len().saturating_add(chunk_len) > MAX_HTTP_RESPONSE_BYTES {
+            return Err("HTTP response exceeds maximum allowed size".to_string());
+        }
+        let needed = pos
+            .checked_add(chunk_len)
+            .and_then(|v| v.checked_add(2))
+            .ok_or_else(|| "chunked HTTP response length overflow".to_string())?;
+        while raw.len() < needed {
+            if read_more(stream, &mut raw, &mut buf)? == 0 {
+                return Err("truncated chunked HTTP response (missing chunk data)".to_string());
+            }
+        }
+        out.extend_from_slice(&raw[pos..pos + chunk_len]);
+        pos += chunk_len;
+        if &raw[pos..pos + 2] != b"\r\n" {
+            return Err("invalid chunked HTTP response (missing CRLF terminator)".to_string());
+        }
+        pos += 2;
+    }
 }
 
 pub fn upload_attachment(
@@ -439,10 +672,22 @@ pub fn upload_attachment(
     })
 }
 
+/// Matches original `Ut(p)` (`index-DmslMJJJ.js` `@811041`).
+fn is_attachments_path(rel_path: &str) -> bool {
+    rel_path == "attachments" || rel_path.starts_with("attachments/")
+}
+
 pub fn download_attachment(
     vault_root: &Path,
     req: &DownloadAttachmentRequest,
 ) -> Result<DownloadAttachmentResult, String> {
+    let norm = req.rel_path.replace('\\', "/");
+    if !req.tree {
+        // When `tree == false`, original caller enforces `attachments/...` scope.
+        if !is_attachments_path(&norm) || norm == "attachments" {
+            return Err(MSG_INVALID_ATTACHMENT_SEGMENT.to_string());
+        }
+    }
     let full = validate_rel_path(vault_root, &req.rel_path)?;
     if let Ok(meta) = std::fs::symlink_metadata(&full) {
         if meta.file_type().is_symlink() {
@@ -474,7 +719,9 @@ pub fn download_attachment(
     let actual_sha = sha256_hex(&body);
     if let Some(exp_sha) = req.expected_sha256.as_deref() {
         if !actual_sha.eq_ignore_ascii_case(exp_sha) {
-            return Err("download failed: sha256 mismatch".to_string());
+            return Err(format!(
+                "download failed: downloaded bytes hash to {actual_sha}, expected {exp_sha}"
+            ));
         }
     }
 
@@ -537,7 +784,7 @@ mod tests {
             })
             .collect();
         assert_eq!(
-            delete_files_batch(tmp.path(), &mut db, &too_many).unwrap_err(),
+            delete_files_batch(tmp.path(), &mut db, &too_many, false).unwrap_err(),
             MSG_DELETE_BATCH_TOO_LARGE
         );
 
@@ -567,6 +814,7 @@ mod tests {
                     if_at_base_of: Some("d2".to_string()),
                 },
             ],
+            false,
         )
         .unwrap();
         assert_eq!(res[0].error, None);
@@ -721,6 +969,172 @@ mod tests {
             std::fs::read(tmp.path().join("attachments/b.bin")).unwrap(),
             body
         );
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn delete_files_batch_respects_allow_excluded_against_benaiosignore() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_path(&tmp.path().join("idx.db")).unwrap();
+        std::fs::write(tmp.path().join(".benaiosignore"), "private/\n*.secret\n").unwrap();
+        std::fs::create_dir_all(tmp.path().join("private")).unwrap();
+        std::fs::write(tmp.path().join("private/a.md"), b"hidden").unwrap();
+        std::fs::write(tmp.path().join("note.secret"), b"secret").unwrap();
+
+        let items = vec![
+            DeleteFileItem {
+                path: "private/a.md".to_string(),
+                doc_id: None,
+                if_at_base_of: None,
+            },
+            DeleteFileItem {
+                path: "note.secret".to_string(),
+                doc_id: None,
+                if_at_base_of: None,
+            },
+        ];
+
+        // allowExcluded = false must refuse excluded paths.
+        let blocked = delete_files_batch(tmp.path(), &mut db, &items, false).unwrap();
+        assert!(blocked[0]
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with(MSG_PATH_EXCLUDED_BY_RULES));
+        assert!(blocked[1]
+            .error
+            .as_deref()
+            .unwrap()
+            .starts_with(MSG_PATH_EXCLUDED_BY_RULES));
+        assert!(tmp.path().join("private/a.md").exists());
+        assert!(tmp.path().join("note.secret").exists());
+
+        // allowExcluded = true deletes them.
+        let allowed = delete_files_batch(tmp.path(), &mut db, &items, true).unwrap();
+        assert_eq!(allowed[0].error, None);
+        assert_eq!(allowed[1].error, None);
+        assert!(!tmp.path().join("private/a.md").exists());
+        assert!(!tmp.path().join("note.secret").exists());
+    }
+
+    #[test]
+    fn materialize_notes_batch_index_only_reindexes_existing_and_errors_on_missing() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_path(&tmp.path().join("idx.db")).unwrap();
+        std::fs::write(tmp.path().join("existing.md"), b"# Renamed Note\n").unwrap();
+
+        let res = materialize_notes_batch(
+            tmp.path(),
+            &mut db,
+            &[
+                MaterializeNoteItem {
+                    rel_path: "existing.md".to_string(),
+                    doc_id: Some("doc-1".to_string()),
+                },
+                MaterializeNoteItem {
+                    rel_path: "missing.md".to_string(),
+                    doc_id: Some("doc-2".to_string()),
+                },
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(res[0].error, None);
+        assert!(res[1].error.is_some());
+        assert!(!tmp.path().join("missing.md").exists());
+    }
+
+    #[test]
+    fn download_attachment_enforces_tree_scope_and_original_sha_error_format() {
+        let tmp = TempDir::new().unwrap();
+        // tree == false rejects paths outside attachments/.
+        assert_eq!(
+            download_attachment(
+                tmp.path(),
+                &DownloadAttachmentRequest {
+                    url: "http://127.0.0.1:1/x".to_string(),
+                    rel_path: "notes/diagram.png".to_string(),
+                    headers: HashMap::new(),
+                    expected_sha256: None,
+                    tree: false,
+                    expected_epoch: None,
+                },
+            )
+            .unwrap_err(),
+            MSG_INVALID_ATTACHMENT_SEGMENT
+        );
+
+        // tree == true allows vault-tree path, and SHA mismatch uses exact original format.
+        let body = b"tree-bytes";
+        let expected = "aa".repeat(32);
+        let actual = sha256_hex(body);
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut req = [0u8; 1024];
+            let _ = s.read(&mut req);
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len()
+            );
+            s.write_all(resp.as_bytes()).unwrap();
+            s.write_all(body).unwrap();
+            let _ = s.flush();
+            let _ = s.shutdown(std::net::Shutdown::Write);
+        });
+
+        let err = download_attachment(
+            tmp.path(),
+            &DownloadAttachmentRequest {
+                url: format!("http://127.0.0.1:{port}/tree"),
+                rel_path: "assets/diagram.png".to_string(),
+                headers: HashMap::new(),
+                expected_sha256: Some(expected.clone()),
+                tree: true,
+                expected_epoch: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            err,
+            format!("download failed: downloaded bytes hash to {actual}, expected {expected}")
+        );
+        assert!(!tmp.path().join("assets/diagram.png").exists());
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn read_http_response_decodes_chunked_and_content_length_without_eof() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            // 1. Chunked transfer encoding
+            let (mut s1, _) = listener.accept().unwrap();
+            s1.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+            )
+            .unwrap();
+            let _ = s1.flush();
+            let _ = s1.shutdown(std::net::Shutdown::Write);
+
+            // 2. Content-Length read without requiring connection close
+            let (mut s2, _) = listener.accept().unwrap();
+            s2.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong")
+                .unwrap();
+            let _ = s2.flush();
+            std::thread::sleep(Duration::from_millis(50));
+        });
+
+        let mut c1 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (st1, _, b1) = read_http_response(&mut c1).unwrap();
+        assert_eq!(st1, 200);
+        assert_eq!(b1, b"hello world");
+
+        let mut c2 = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        let (st2, _, b2) = read_http_response(&mut c2).unwrap();
+        assert_eq!(st2, 200);
+        assert_eq!(b2, b"pong");
         server.join().unwrap();
     }
 }

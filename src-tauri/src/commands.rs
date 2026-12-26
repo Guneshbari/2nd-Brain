@@ -1578,7 +1578,7 @@ pub fn delete_files_batch(
     state: State<'_, AppState>,
     items: Vec<DeleteFileItem>,
     expected_epoch: Option<u64>,
-    #[allow(unused_variables)] allow_excluded: Option<bool>,
+    allow_excluded: Option<bool>,
 ) -> Result<Vec<BatchItemResult>, String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
@@ -1590,7 +1590,7 @@ pub fn delete_files_batch(
         .db
         .as_mut()
         .ok_or_else(|| "index not initialized".to_string())?;
-    sync_batches::delete_files_batch(&vault_root, db, &items)
+    sync_batches::delete_files_batch(&vault_root, db, &items, allow_excluded.unwrap_or(false))
 }
 
 #[tauri::command]
