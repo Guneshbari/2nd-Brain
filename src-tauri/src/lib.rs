@@ -10,6 +10,7 @@ pub mod folder_safety;
 pub mod index;
 pub mod keychain;
 pub mod nav_guard;
+pub mod note_id_sync;
 pub mod notefile;
 pub mod oauth;
 pub mod skills_sync;
@@ -168,6 +169,11 @@ pub fn run() {
             commands::read_external_file,
             commands::import_paths,
             commands::export_path,
+            commands::heal_note_id,
+            commands::rebind_note_id,
+            commands::swap_note_ids,
+            commands::content_evidence,
+            commands::excluded_hashes,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Agent Brain tauri application");

@@ -8,6 +8,7 @@ use crate::extract::{self, FileRow};
 use crate::folder_safety;
 use crate::index::{self, GraphEdge, NoteMeta, NoteQuery, NoteSearchHit, TreeEntry};
 use crate::keychain::KeychainState;
+use crate::note_id_sync::{self, ContentEvidence, ExcludedHash, SwapNoteIdEntry};
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use crate::oauth::{self, OAuthListenResult, OAuthState, DEFAULT_OAUTH_TIMEOUT};
 use crate::skills_sync::{
@@ -1486,6 +1487,85 @@ pub fn export_path(
             .ok_or_else(|| "no vault is open".to_string())?
     };
     external_io::export_path(&vault_root, &rel, std::path::Path::new(&dest))
+}
+
+#[tauri::command]
+pub fn heal_note_id(
+    state: State<'_, AppState>,
+    path: String,
+    doc_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let db = guard
+        .db
+        .as_mut()
+        .ok_or_else(|| "index not initialized".to_string())?;
+    note_id_sync::heal_note_id(db, &path, &doc_id)
+}
+
+#[tauri::command]
+pub fn rebind_note_id(
+    state: State<'_, AppState>,
+    path: String,
+    doc_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let db = guard
+        .db
+        .as_mut()
+        .ok_or_else(|| "index not initialized".to_string())?;
+    note_id_sync::rebind_note_id(db, &path, &doc_id)
+}
+
+#[tauri::command]
+pub fn swap_note_ids(
+    state: State<'_, AppState>,
+    entries: Vec<SwapNoteIdEntry>,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let db = guard
+        .db
+        .as_mut()
+        .ok_or_else(|| "index not initialized".to_string())?;
+    note_id_sync::swap_note_ids(db, &entries)
+}
+
+#[tauri::command]
+pub fn content_evidence(
+    state: State<'_, AppState>,
+    doc_ids: Vec<String>,
+    expected_epoch: Option<u64>,
+) -> Result<ContentEvidence, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let db = guard
+        .db
+        .as_ref()
+        .ok_or_else(|| "index not initialized".to_string())?;
+    note_id_sync::content_evidence(db, &doc_ids)
+}
+
+#[tauri::command]
+pub fn excluded_hashes(
+    state: State<'_, AppState>,
+    paths: Vec<String>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<ExcludedHash>, String> {
+    let vault_root = {
+        let guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        guard
+            .vault_root
+            .clone()
+            .ok_or_else(|| "no vault is open".to_string())?
+    };
+    note_id_sync::excluded_hashes(&vault_root, &paths)
 }
 
 #[cfg(test)]

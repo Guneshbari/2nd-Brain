@@ -2,7 +2,7 @@
 
 - **Original `js_ipc_and_urls.txt` regex matches:** 127 (3 are Cytoscape UI events: `cxttapstart`, `grab`, `grabon` → **124** real frontend Tauri IPC commands)
 - **Frontend `src/api/ipc.ts` wrappers:** 124
-- **Registered in `src-tauri/src/lib.rs`:** 115 (115 implemented, 0 stubs)
+- **Registered in `src-tauri/src/lib.rs`:** 120 (120 implemented, 0 stubs)
 - **Frontend wrappers invoking unregistered commands:** 35
 
 | Original command | Original args (evidence) | Current wrapper | Current Rust handler | Registered | Status | Return confidence |
@@ -15,7 +15,7 @@
 | `clear_yjs_doc` | `{docId:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `clipboard_clear_if` | `{expectedSha256:t}` | Yes | Implemented | Yes | Reconstructed (Stage 1.1) | Verified |
 | `clipboard_write` | `{text:t,html:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1.1) | Partial (JS ignores return) |
-| `content_evidence` | `{docIds:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `content_evidence` | `{docIds:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.2) | Verified (`{ bases: [[docId, sha256]], files: [[path, sha256]] }`) |
 | `create_folder` | `{parent:t,name:e,expectedEpoch:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `create_note` | `{parent:t,name:e,expectedEpoch:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `create_vault` | `{parent:t,name:e}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -32,7 +32,7 @@
 | `detect_agents` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.1, version probe) | Verified |
 | `download_attachment` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
 | `ensure_folder` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `excluded_hashes` | `{paths:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `excluded_hashes` | `{paths:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.2) | Verified (`[{ path, sha256 }]`) |
 | `export_path` | `{rel:t,dest:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.1) | Verified (args) / Partial (return/conflict semantics) |
 | `file_stat` | `{relPath:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 3) | Verified |
 | `flush_deferred_links` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
@@ -56,7 +56,7 @@
 | `grabon` | Cytoscape UI event (not IPC) | No | N/A | No | Non-IPC | N/A |
 | `graph_edges` | `` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `graph_edges_for` | `{noteIds:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
-| `heal_note_id` | `{path:t,docId:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `heal_note_id` | `{path:t,docId:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.2) | Verified (args) / Strong inference (tx update order) |
 | `import_paths` | `{dest:t,sources:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.1) | Verified (args, `imported[]`) / Partial (`skipped[]` & no-overwrite policy) |
 | `keychain_delete` | `{serviceKey:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/error prefix) / Partial (service tuple) |
 | `keychain_get` | `{serviceKey:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/error prefix) / Partial (service tuple) |
@@ -92,7 +92,7 @@
 | `read_note` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `read_rules_file` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.3) | Verified (args/path/errors) / Strong inference (64 KB cap from JS `tve`) |
 | `read_trash_copy` | `{stamp:t,relPath:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
-| `rebind_note_id` | `{path:t,docId:e,expectedEpoch:n!=null?n:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `rebind_note_id` | `{path:t,docId:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.2) | Verified (args) / Strong inference (tx update order) |
 | `remove_recent_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `rename_path` | `{from:t,to:e,expectedEpoch:n!=null?n:null,allowExcluded` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `reset_vault_local_copy` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 6.4) | Verified (args, epoch guard) / Partial (exact preserved file list) |
@@ -121,7 +121,7 @@
 | `skills_scan` | `{target:t}` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
 | `skills_scan_device` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Partial |
 | `skills_targets` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.2) | Verified (`target`) / Partial |
-| `swap_note_ids` | `{entries:t,expectedEpoch:e!=null?e:null}` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
+| `swap_note_ids` | `{entries:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.2) | Verified (`entries: [{ docId, path }]`) / Strong inference (2-pass tx swap) |
 | `unmount_dashboard_link` | `{label:t}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `update_dashboard_link` | `{label:t,bounds:e,visible:n}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `upload_attachment` | `(no args / .rodata)` | Yes | Missing | No | Not yet reconstructed (3C.2+) | Unknown |
