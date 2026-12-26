@@ -215,7 +215,12 @@ pub fn parse_note(rel_path: &str, content: &str) -> ParsedNote {
     }
     for cap in tag_regex().captures_iter(body) {
         if let Some(m) = cap.get(1) {
-            tag_set.insert(m.as_str().to_string());
+            let tag = m.as_str();
+            let is_hex_color =
+                (tag.len() == 6 || tag.len() == 8) && tag.bytes().all(|b| b.is_ascii_hexdigit());
+            if !is_hex_color {
+                tag_set.insert(tag.to_string());
+            }
         }
     }
 

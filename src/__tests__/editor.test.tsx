@@ -44,20 +44,26 @@ describe("Editor CodeMirror 6 + Yjs lifecycle", () => {
         expectedEpoch: 1,
       });
     });
-    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    const loadCalls = () =>
+      mockInvoke.mock.calls.filter(([cmd]) => cmd === "load_yjs_state");
+    expect(loadCalls()).toHaveLength(1);
 
     mockAppState = { ...mockAppState, noteContent: "updated externally after save" };
     rerender(<Editor />);
     await waitFor(() => {
-      expect(screen.getByText("note.md")).toBeTruthy();
+      expect(screen.getByText("note")).toBeTruthy();
     });
     // load_yjs_state must NOT fire again just because noteContent changed.
-    expect(mockInvoke).toHaveBeenCalledTimes(1);
+    expect(loadCalls()).toHaveLength(1);
   });
 
   it("reloads Yjs state on document switch and sends binary G1 snapshot on Save", async () => {
     const { rerender } = render(<Editor />);
-    await waitFor(() => expect(mockInvoke).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(
+        mockInvoke.mock.calls.filter(([cmd]) => cmd === "load_yjs_state")
+      ).toHaveLength(1)
+    );
 
     // Switch to a different note.
     mockAppState = {

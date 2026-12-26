@@ -14,6 +14,7 @@ export interface AppStateContextValue {
   vault: VaultSummary | null;
   recentVaults: VaultSummary[];
   tree: TreeEntry[];
+  openTabs: TreeEntry[];
   activeFile: TreeEntry | null;
   noteContent: string;
   searchQuery: string;
@@ -30,6 +31,10 @@ export interface AppStateContextValue {
   openVaultByPath: (path: string) => Promise<void>;
   pickAndOpenVault: () => Promise<void>;
   selectFile: (entry: TreeEntry) => Promise<void>;
+  closeTab: (path: string) => void;
+  refreshTree: () => Promise<void>;
+  createNoteInVault: (parent: string, name: string) => Promise<void>;
+  createFolderInVault: (parent: string, name: string) => Promise<void>;
   saveCurrentNote: (content: string) => Promise<void>;
   runSearch: (query: string) => Promise<void>;
   setActiveView: (view: ActiveView) => void;
@@ -48,6 +53,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [vault, setVault] = useState<VaultSummary | null>(null);
   const [recentVaults, setRecentVaults] = useState<VaultSummary[]>([]);
   const [tree, setTree] = useState<TreeEntry[]>([]);
+  const [openTabs, setOpenTabs] = useState<TreeEntry[]>([]);
   const [activeFile, setActiveFile] = useState<TreeEntry | null>(null);
   const [noteContent, setNoteContent] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
@@ -55,7 +61,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [serverUrl, setServerUrlState] = useState<string>("https://benai-os-production.up.railway.app");
   const [theme, setTheme] = useState<"light" | "dark">(() => {
-    return document.documentElement.getAttribute("data-theme") === "dark" ? "dark" : "light";
+    const attr = document.documentElement.getAttribute("data-theme");
+    return attr === "light" ? "light" : "dark";
   });
   const [activeView, setActiveView] = useState<ActiveView>("editor");
   const [showAuthDialog, setShowAuthDialog] = useState(false);
@@ -98,9 +105,34 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setVault(opened);
     const entries = await ipc.listTree(opened.epoch ?? null).catch(() => []);
     setTree(Array.isArray(entries) ? entries : []);
+    setOpenTabs([]);
     setActiveFile(null);
     setNoteContent("");
     setStatusMessage(`Opened vault: ${opened.path}`);
+  };
+
+  const refreshTree = async () => {
+    if (!vault) return;
+    const entries = await ipc.listTree(vault.epoch ?? null).catch(() => []);
+    setTree(Array.isArray(entries) ? entries : []);
+  };
+
+  const createNoteInVault = async (parent: string, name: string) => {
+    if (!vault || !name.trim()) return;
+    const created = await ipc.createNote(parent, name.trim());
+    await refreshTree();
+    if (created && typeof created === "object" && "path" in created) {
+      const entry = created as TreeEntry;
+      await selectFile(entry);
+    }
+    setStatusMessage(`Created note: ${name.trim()}`);
+  };
+
+  const createFolderInVault = async (parent: string, name: string) => {
+    if (!vault || !name.trim()) return;
+    await ipc.createFolder(parent, name.trim());
+    await refreshTree();
+    setStatusMessage(`Created folder: ${name.trim()}`);
   };
 
   const pickAndOpenVault = async () => {
@@ -110,6 +142,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const selectFile = async (entry: TreeEntry) => {
     setActiveFile(entry);
+    setOpenTabs((prev) =>
+      prev.some((t) => t.path === entry.path) ? prev : [...prev, entry]
+    );
     const ext = (entry.ext || entry.path.split(".").pop() || "").toLowerCase();
     if (["docx", "xlsx", "mp3", "wav", "ogg", "csv"].includes(ext)) {
       setActiveView("viewer");
@@ -118,6 +153,22 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const text = await ipc.readNote(entry.path, vault?.epoch ?? null).catch(() => "");
     setNoteContent(typeof text === "string" ? text : "");
     setActiveView("editor");
+  };
+
+  const closeTab = (path: string) => {
+    setOpenTabs((prev) => {
+      const next = prev.filter((t) => t.path !== path);
+      if (activeFile?.path === path) {
+        const fallback = next[next.length - 1] ?? null;
+        if (fallback) {
+          void selectFile(fallback);
+        } else {
+          setActiveFile(null);
+          setNoteContent("");
+        }
+      }
+      return next;
+    });
   };
 
   const saveCurrentNote = async (content: string) => {
@@ -164,6 +215,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         vault,
         recentVaults,
         tree,
+        openTabs,
         activeFile,
         noteContent,
         searchQuery,
@@ -180,6 +232,10 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         openVaultByPath,
         pickAndOpenVault,
         selectFile,
+        closeTab,
+        refreshTree,
+        createNoteInVault,
+        createFolderInVault,
         saveCurrentNote,
         runSearch,
         setActiveView,

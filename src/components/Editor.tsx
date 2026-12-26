@@ -1,20 +1,21 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Save } from "lucide-react";
+import { Calendar, Link2, Plus, Save, Tag } from "lucide-react";
 import * as Y from "yjs";
-import { Annotation, ChangeSpec, EditorState } from "@codemirror/state";
+import { Annotation, ChangeSpec, EditorState, RangeSetBuilder } from "@codemirror/state";
 import {
+  Decoration,
+  DecorationSet,
   drawSelection,
   EditorView,
-  highlightActiveLine,
   keymap,
-  lineNumbers,
+  ViewPlugin,
+  ViewUpdate,
 } from "@codemirror/view";
 import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
 import {
   bracketMatching,
   defaultHighlightStyle,
-  foldGutter,
   syntaxHighlighting,
 } from "@codemirror/language";
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
@@ -22,6 +23,51 @@ import { ipc } from "../api/ipc";
 import { useAppState } from "../state/appStore";
 
 const ySyncOrigin = Annotation.define<symbol>();
+
+const wikilinkDeco = Decoration.mark({ class: "cm-wikilink" });
+const headingDeco = Decoration.mark({ class: "cm-md-heading" });
+const boldDeco = Decoration.mark({ class: "cm-md-bold" });
+const italicDeco = Decoration.mark({ class: "cm-md-italic" });
+
+function buildPreviewDecorations(view: EditorView): DecorationSet {
+  const ranges: Array<{ from: number; to: number; deco: Decoration }> = [];
+  for (const { from, to } of view.visibleRanges) {
+    const text = view.state.doc.sliceString(from, to);
+    const addMatches = (regex: RegExp, deco: Decoration) => {
+      regex.lastIndex = 0;
+      let m: RegExpExecArray | null;
+      while ((m = regex.exec(text)) !== null) {
+        if (m[0].length === 0) break;
+        ranges.push({ from: from + m.index, to: from + m.index + m[0].length, deco });
+      }
+    };
+    addMatches(/^\s{0,3}#{1,6}\s+.+$/gm, headingDeco);
+    addMatches(/\[\[[^\]]+\]\]/g, wikilinkDeco);
+    addMatches(/\*\*[^*\n]+\*\*/g, boldDeco);
+    addMatches(/(^|[^*])\*[^*\n]+\*(?!\*)/g, italicDeco);
+  }
+  ranges.sort((a, b) => a.from - b.from || a.to - b.to);
+  const builder = new RangeSetBuilder<Decoration>();
+  for (const r of ranges) {
+    builder.add(r.from, r.to, r.deco);
+  }
+  return builder.finish();
+}
+
+const markdownPreviewPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildPreviewDecorations(view);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.viewportChanged) {
+        this.decorations = buildPreviewDecorations(update.view);
+      }
+    }
+  },
+  { decorations: (v) => v.decorations }
+);
 
 function applyTextDiff(yText: Y.Text, next: string) {
   const prev = yText.toString();
@@ -45,6 +91,11 @@ function applyTextDiff(yText: Y.Text, next: string) {
   if (nextEnd > start) yText.insert(start, next.slice(start, nextEnd));
 }
 
+function noteTitleFromPath(relPath: string): string {
+  const base = relPath.split(/[\\/]/).pop() || relPath;
+  return base.replace(/\.(md|markdown)$/i, "");
+}
+
 /**
  * CodeMirror 6 + Yjs editor aligned with verified `Editor-Cw8vL9CJ.js` lifecycle:
  * - No CodeMirror `history()` extension; undo/redo is driven exclusively by `Y.UndoManager`.
@@ -54,7 +105,7 @@ function applyTextDiff(yText: Y.Text, next: string) {
  *   `noteContent` updates such as post-save refreshes).
  */
 export const Editor: React.FC = () => {
-  const { vault, activeFile, noteContent, saveCurrentNote } = useAppState();
+  const { vault, activeFile, noteContent, saveCurrentNote, selectFile, tree } = useAppState();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
   const ydocRef = useRef<Y.Doc | null>(null);
@@ -62,6 +113,8 @@ export const Editor: React.FC = () => {
   const lastUpdateIdRef = useRef<number | null>(null);
   const initialContentRef = useRef<string>(noteContent);
   const [dirty, setDirty] = useState(false);
+  const [backlinks, setBacklinks] = useState<Array<{ id?: string; path?: string; title?: string }>>([]);
+  const [showBacklinks, setShowBacklinks] = useState(false);
 
   // Keep latest noteContent available at mount time without triggering remounts on change.
   initialContentRef.current = noteContent;
@@ -69,6 +122,28 @@ export const Editor: React.FC = () => {
   const docId = activeFile?.id ?? activeFile?.path ?? null;
   const activePath = activeFile?.path ?? null;
   const epoch = vault?.epoch ?? null;
+
+  useEffect(() => {
+    setShowBacklinks(false);
+    if (!activeFile?.id) {
+      setBacklinks([]);
+      return;
+    }
+    let cancelled = false;
+    ipc
+      .getBacklinks(activeFile.id)
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) {
+          setBacklinks(rows as Array<{ id?: string; path?: string; title?: string }>);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setBacklinks([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeFile?.id]);
 
   const persistSnapshot = async () => {
     const view = viewRef.current;
@@ -139,13 +214,11 @@ export const Editor: React.FC = () => {
       const state = EditorState.create({
         doc: initialText,
         extensions: [
-          lineNumbers(),
-          foldGutter(),
           drawSelection(),
-          highlightActiveLine(),
           bracketMatching(),
           highlightSelectionMatches(),
           markdown(),
+          markdownPreviewPlugin,
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           EditorView.lineWrapping,
           keymap.of([
@@ -201,12 +274,8 @@ export const Editor: React.FC = () => {
             ydoc.transact(() => applyTextDiff(yText, next), localToken);
           }),
           EditorView.theme({
-            "&": { height: "100%", fontSize: "14px", backgroundColor: "transparent" },
-            ".cm-scroller": {
-              overflow: "auto",
-              fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-            },
-            ".cm-content": { padding: "16px 20px" },
+            "&": { backgroundColor: "transparent" },
+            ".cm-scroller": { overflow: "visible" },
           }),
         ],
       });
@@ -256,37 +325,84 @@ export const Editor: React.FC = () => {
 
   if (!activeFile) {
     return (
-      <div style={{ padding: 32, opacity: 0.7 }}>
-        Select a note from the sidebar or use Search to open a document.
+      <div className="sb-empty-state">
+        <div style={{ fontSize: 16, fontWeight: 600, color: "var(--sb-text)" }}>
+          No note open
+        </div>
+        <div style={{ fontSize: 13, maxWidth: 320 }}>
+          Select a note from the sidebar or use Search to open a document.
+        </div>
       </div>
     );
   }
 
   return (
-    <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
-      <div
-        style={{
-          display: "flex",
-          alignItems: "center",
-          justifyContent: "space-between",
-          padding: "10px 16px",
-          borderBottom: "1px solid var(--benai-line, #e2e2e2)",
-        }}
-      >
-        <span style={{ fontWeight: 600 }}>
-          {activeFile.path}
-          {dirty ? " •" : ""}
-        </span>
-        <button
-          type="button"
-          className="btn-primary"
-          onClick={() => void persistSnapshot()}
-          style={{ display: "flex", alignItems: "center", gap: 6 }}
-        >
-          <Save size={14} /> Save
-        </button>
+    <div className="sb-editor-wrap">
+      <div className="sb-editor-inner">
+        <h1 className="sb-note-title">
+          {noteTitleFromPath(activeFile.path)}
+          {dirty ? <span style={{ color: "var(--sb-accent)", marginLeft: 8 }}>•</span> : null}
+        </h1>
+
+        <div className="sb-chip-row">
+          <button type="button" className="sb-chip" title="Add tags">
+            <Tag size={12} /> Add tags
+          </button>
+          <button type="button" className="sb-chip" title="Add property">
+            <Plus size={12} /> Add property
+          </button>
+          <button type="button" className="sb-chip" title="Add date">
+            <Calendar size={12} /> Add date
+          </button>
+          <button
+            type="button"
+            className="sb-chip save"
+            onClick={() => void persistSnapshot()}
+            title="Save (Ctrl+S)"
+          >
+            <Save size={12} /> Save
+          </button>
+        </div>
+
+        <div ref={hostRef} className="sb-cm-host" style={{ flex: 1, minHeight: 320 }} />
       </div>
-      <div ref={hostRef} style={{ flex: 1, minHeight: 0, overflow: "hidden" }} />
+
+      <button
+        type="button"
+        className="sb-backlinks-pill"
+        onClick={() => setShowBacklinks((s) => !s)}
+      >
+        <Link2 size={13} />
+        {backlinks.length} backlink{backlinks.length === 1 ? "" : "s"}
+      </button>
+
+      {showBacklinks && (
+        <div className="sb-backlinks-popover">
+          <div style={{ fontSize: 11, fontWeight: 600, color: "var(--sb-muted)", padding: "4px 6px" }}>
+            BACKLINKS
+          </div>
+          {backlinks.length === 0 ? (
+            <div style={{ fontSize: 12, color: "var(--sb-muted)", padding: "6px" }}>
+              No notes link here yet.
+            </div>
+          ) : (
+            backlinks.map((bl, idx) => (
+              <button
+                key={bl.path || bl.id || idx}
+                type="button"
+                className="sb-tree-row"
+                onClick={() => {
+                  const found = tree.find((t) => t.path === bl.path);
+                  if (found) void selectFile(found);
+                  setShowBacklinks(false);
+                }}
+              >
+                {bl.title || (bl.path ? noteTitleFromPath(bl.path) : "Untitled")}
+              </button>
+            ))
+          )}
+        </div>
+      )}
     </div>
   );
 };
