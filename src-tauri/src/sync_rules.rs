@@ -319,8 +319,12 @@ mod tests {
         std::fs::write(outside.path().join("secret"), "nope").unwrap();
 
         // Symlinked .benaiosignore is rejected directly by open_plain_file_read (O_NOFOLLOW/ELOOP)
-        // as well as by read_rules_file / write_rules_file.
+        // on Linux x86_64/aarch64 as well as by read_rules_file / write_rules_file on all Unix.
         std::os::unix::fs::symlink(outside.path().join("secret"), root.join(RULES_FILE)).unwrap();
+        #[cfg(all(
+            target_os = "linux",
+            any(target_arch = "x86_64", target_arch = "aarch64")
+        ))]
         assert_eq!(
             open_plain_file_read(&root.join(RULES_FILE), MSG_RULES_NOT_PLAIN_FILE).unwrap_err(),
             MSG_RULES_NOT_PLAIN_FILE

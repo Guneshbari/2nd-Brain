@@ -18,7 +18,7 @@
 - **Safety & fidelity (updated Stage 6.3.1):**
   - All 8 commands enforce `check_epoch(&guard, expected_epoch)?` and require an open vault. The mutex is released before blocking filesystem I/O (matching Stage 1–5 `commands.rs` conventions), so an in-flight call may finish against the previously open vault if a switch races with it.
   - Verbatim persistence (no rewriting/normalizing) for `config.json`, `types.json`, and `.benaiosignore`.
-  - Rejects symlinked `.context/` directories, symlinked target files, and non-plain files (e.g., directories). `open_plain_file_read` uses Linux `O_NOFOLLOW` verified against `libc-0.2.192` (`x86_64`: `0x20000` / `0o400_000`; `aarch64`: `0x8000` / `0o100_000`), restricts `ELOOP` (`40`) mapping strictly to `#[cfg(target_os = "linux")]`, and checks `file.metadata().is_file()` on the opened descriptor.
+  - Rejects symlinked `.context/` directories, symlinked target files, and non-plain files (e.g., directories). `open_plain_file_read` uses Linux `O_NOFOLLOW` verified against `libc-0.2.192` (`x86_64`: `0x20000` / `0o400_000`; `aarch64`: `0x8000` / `0o100_000`), restricts `ELOOP` (`40`) mapping strictly to `#[cfg(target_os = "linux")]`, and checks `file.metadata().is_file()` on the opened descriptor. Other Linux architectures and non-Linux Unix targets currently rely on `symlink_metadata()` without explicit `O_NOFOLLOW`.
   - `read_rules_file` bounds the actual read via `File::take(RULES_FILE_MAX_BYTES + 1)` and validates UTF-8.
   - Writes use `create_new(true)` sibling temp files + `sync_all()` + `rename()` with temp cleanup on failure. Atomic replacement via `std::fs::rename` is established for **Unix** only (cross-platform Windows replace semantics are not verified).
 
