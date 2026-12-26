@@ -28,7 +28,7 @@ describe("Agent Brain Reconstructed Frontend & Typed IPC", () => {
   it("renders VaultPicker when no vault is open and displays recent vaults", async () => {
     render(<App />);
     await waitFor(() => {
-      expect(screen.getByText("Agent Brain")).toBeTruthy();
+      expect(screen.getByText("2nd Brain")).toBeTruthy();
       expect(screen.getByText("Demo Vault")).toBeTruthy();
     });
   });

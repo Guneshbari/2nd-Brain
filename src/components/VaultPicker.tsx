@@ -26,9 +26,9 @@ export const VaultPicker: React.FC = () => {
     <div className="app-shell" style={{ display: "flex", alignItems: "center", justifyContent: "center", minHeight: "100vh", padding: 32 }}>
       <div className="auth-dialog" style={{ maxWidth: 520, width: "100%" }}>
         <div style={{ display: "flex", alignItems: "center", gap: 12, marginBottom: 16 }}>
-          <img src="/benaios-icon.png" alt="Agent Brain" width={36} height={36} />
+          <img src="/benaios-icon.png" alt="2nd Brain" width={36} height={36} />
           <div>
-            <h1 style={{ margin: 0, fontSize: 20 }}>Agent Brain</h1>
+            <h1 style={{ margin: 0, fontSize: 20 }}>2nd Brain</h1>
             <p style={{ margin: 0, opacity: 0.7, fontSize: 13 }}>Open an existing vault or create a new one</p>
           </div>
         </div>

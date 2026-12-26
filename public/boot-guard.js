@@ -38,12 +38,12 @@
     box.style.cssText = "max-width:440px;margin:18vh auto 0;padding:0 24px;font:14px/1.5 -apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;color:" + fg + ";";
     var title = document.createElement("h1");
     title.style.cssText = "font-size:18px;font-weight:600;margin:0 0 8px;";
-    title.textContent = "Agent Brain couldn't start";
+    title.textContent = "2nd Brain couldn't start";
     var body = document.createElement("p");
     body.style.cssText = "margin:0 0 12px;";
     body.textContent = mac
-      ? "This usually means this Mac needs an update. Open System Preferences, then Software Update, install every update offered (Safari too), and open Agent Brain again."
-      : "Quit Agent Brain and open it again. If this keeps happening, install the latest version from benaios.com.";
+      ? "This usually means this Mac needs an update. Open System Preferences, then Software Update, install every update offered (Safari too), and open 2nd Brain again."
+      : "Quit 2nd Brain and open it again.";
     box.appendChild(title);
     box.appendChild(body);
     if (firstError) {
