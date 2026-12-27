@@ -338,8 +338,10 @@ fn full_vault_end_to_end_workflow() {
     assert_eq!(std::fs::read(&export_dest).unwrap(), b"# Imported\n");
 
     // 14. Vault stats, reset local copy (preserves notes), and delete vault
-    let stats = vault_lifecycle::vault_stats(&db, Some(0), None).unwrap();
-    assert!(stats.is_object());
+    let stats = vault_lifecycle::vault_stats(&db, root, Some(&[]), None).unwrap();
+    assert!(stats["computedAt"].is_number());
+    assert_eq!(stats["activity"]["weeks"].as_array().unwrap().len(), 12);
+    assert_eq!(stats["activity"]["days"].as_array().unwrap().len(), 371);
     drop(db);
     vault_lifecycle::reset_vault_local_copy(root).unwrap();
     assert!(!root.join(".context").exists());

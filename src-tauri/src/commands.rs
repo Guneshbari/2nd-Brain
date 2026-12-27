@@ -1446,7 +1446,7 @@ pub fn reset_vault_local_copy(
 #[tauri::command]
 pub fn vault_stats(
     state: State<'_, AppState>,
-    live_docs: Option<u64>,
+    live_docs: Option<Vec<String>>,
     today_start_ms: Option<i64>,
     expected_epoch: Option<u64>,
 ) -> Result<Value, String> {
@@ -1456,7 +1456,16 @@ pub fn vault_stats(
         .db
         .as_ref()
         .ok_or_else(|| "index not initialized".to_string())?;
-    vault_lifecycle::vault_stats(db, live_docs, today_start_ms)
+    let vault_root = guard
+        .current_vault
+        .as_ref()
+        .ok_or_else(|| "no vault open".to_string())?;
+    vault_lifecycle::vault_stats(
+        db,
+        std::path::Path::new(&vault_root.path),
+        live_docs.as_deref(),
+        today_start_ms,
+    )
 }
 
 #[tauri::command]
