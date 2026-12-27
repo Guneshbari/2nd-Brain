@@ -535,6 +535,52 @@ pub async fn upload_attachment_async(
     upload_attachment_with_client(&client, vault_root, req).await
 }
 
+struct TempSnapshotGuard {
+    path: std::path::PathBuf,
+}
+
+impl Drop for TempSnapshotGuard {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+
+/// Copies `source` into a private temporary snapshot file in `std::env::temp_dir()` using
+/// bounded `64 KiB` chunks while computing `(file_len, sha256_hex)` in a single pass.
+/// Ensures the HTTP upload streams from an immutable snapshot rather than reopening a mutable path.
+fn snapshot_and_hash_file_streaming(
+    source: &Path,
+) -> Result<(TempSnapshotGuard, u64, String), String> {
+    let mut src = std::fs::File::open(source).map_err(|e| format!("upload failed: {e}"))?;
+    let snap_path = std::env::temp_dir().join(format!(".upload-snap-{}", Uuid::new_v4().simple()));
+    let guard = TempSnapshotGuard {
+        path: snap_path.clone(),
+    };
+    let mut dst = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&snap_path)
+        .map_err(|e| format!("upload failed: {e}"))?;
+
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; UPLOAD_STREAM_CHUNK_BYTES];
+    let mut total: u64 = 0;
+    loop {
+        let n = src
+            .read(&mut buf)
+            .map_err(|e| format!("upload failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        dst.write_all(&buf[..n])
+            .map_err(|e| format!("upload failed: {e}"))?;
+        total = total.saturating_add(n as u64);
+    }
+    dst.flush().map_err(|e| format!("upload failed: {e}"))?;
+    Ok((guard, total, hex::encode(hasher.finalize())))
+}
+
 /// Computes `(file_len, sha256_hex)` by streaming the file in bounded `64 KiB` chunks
 /// without loading the entire attachment into memory.
 fn hash_file_streaming(path: &Path) -> Result<(u64, String), String> {
@@ -560,13 +606,25 @@ pub async fn upload_attachment_with_client(
     vault_root: &Path,
     req: &UploadAttachmentRequest,
 ) -> Result<UploadAttachmentResult, String> {
+    upload_attachment_with_client_and_hook(client, vault_root, req, || {}).await
+}
+
+async fn upload_attachment_with_client_and_hook<F>(
+    client: &Client,
+    vault_root: &Path,
+    req: &UploadAttachmentRequest,
+    before_send_hook: F,
+) -> Result<UploadAttachmentResult, String>
+where
+    F: FnOnce(),
+{
     let full = validate_rel_path(vault_root, &req.rel_path)?;
     let meta_before =
         std::fs::symlink_metadata(&full).map_err(|e| format!("upload failed: {e}"))?;
     if meta_before.file_type().is_symlink() || !meta_before.is_file() {
         return Err("upload failed: source is not a plain file".to_string());
     }
-    let (file_len, full_sha) = hash_file_streaming(&full)?;
+    let (snapshot, file_len, full_sha) = snapshot_and_hash_file_streaming(&full)?;
     if let Some(exp_size) = req.expected_size {
         if file_len == 0 && exp_size > 0 {
             return Err(format!("file is empty, intent declared {exp_size}"));
@@ -581,11 +639,6 @@ pub async fn upload_attachment_with_client(
         if !full_sha.eq_ignore_ascii_case(exp_sha) {
             return Err(MSG_FILE_CHANGED_DURING_UPLOAD.to_string());
         }
-    }
-    let meta_after =
-        std::fs::symlink_metadata(&full).map_err(|_| MSG_FILE_CHANGED_DURING_UPLOAD.to_string())?;
-    if meta_after.len() != meta_before.len() {
-        return Err(MSG_FILE_CHANGED_DURING_UPLOAD.to_string());
     }
 
     let (range_start, total_len) = match req.range {
@@ -607,11 +660,13 @@ pub async fn upload_attachment_with_client(
         .map_err(|_| format!("invalid HTTP method: {method_str}"))?;
     let headers = build_header_map(&req.headers, "upload failed")?;
 
-    // Open the file for bounded async streaming (64 KiB chunks) starting at `range_start`.
-    // Note: `yielded` tracks bytes yielded from the file stream to the HTTP transport, not
+    before_send_hook();
+
+    // Stream from the immutable snapshot file in bounded 64 KiB chunks starting at `range_start`.
+    // Note: `yielded` tracks bytes yielded from the snapshot stream to the HTTP transport, not
     // kernel/socket-acknowledged transmission.
     use tokio::io::{AsyncReadExt, AsyncSeekExt};
-    let mut async_file = tokio::fs::File::open(&full)
+    let mut async_file = tokio::fs::File::open(&snapshot.path)
         .await
         .map_err(|e| format!("upload failed: {e}"))?;
     if range_start > 0 {
@@ -667,6 +722,22 @@ pub async fn upload_attachment_with_client(
     if !status.is_success() {
         let reason = status.canonical_reason().unwrap_or("");
         return Err(format!("upload failed: HTTP {} {reason}", status.as_u16()));
+    }
+
+    // Re-verify source file length and full-file SHA-256 (streaming) after upload so even a
+    // same-size edit between validation and transmission is rejected as `file changed during upload`.
+    let meta_after =
+        std::fs::symlink_metadata(&full).map_err(|_| MSG_FILE_CHANGED_DURING_UPLOAD.to_string())?;
+    if meta_after.file_type().is_symlink()
+        || !meta_after.is_file()
+        || meta_after.len() != meta_before.len()
+    {
+        return Err(MSG_FILE_CHANGED_DURING_UPLOAD.to_string());
+    }
+    let (after_len, after_sha) =
+        hash_file_streaming(&full).map_err(|_| MSG_FILE_CHANGED_DURING_UPLOAD.to_string())?;
+    if after_len != file_len || !after_sha.eq_ignore_ascii_case(&full_sha) {
+        return Err(MSG_FILE_CHANGED_DURING_UPLOAD.to_string());
     }
 
     Ok(UploadAttachmentResult {
@@ -1515,6 +1586,92 @@ mod tests {
                 "upload failed: the server answered before all {large_len} bytes of attachments/large.bin were sent"
             )
         );
+    }
+
+    #[tokio::test]
+    async fn upload_attachment_rejects_same_size_mutation_and_sends_snapshot_bytes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = TempDir::new().unwrap();
+        let att_dir = tmp.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let target = att_dir.join("race.bin");
+        let original = b"ORIGINAL_BYTES_12345".to_vec();
+        let mutated = b"MUTATED__BYTES_12345".to_vec();
+        assert_eq!(original.len(), mutated.len());
+        let original_sha = sha256_hex(&original);
+        std::fs::write(&target, &original).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_task = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 4096];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&req[..pos]);
+                        for line in head.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if req.len() >= he + content_len {
+                        break;
+                    }
+                }
+            }
+            let he = header_end.unwrap();
+            let body = req[he..he + content_len].to_vec();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = s.shutdown().await;
+            body
+        });
+
+        let client = build_attachment_client().unwrap();
+        let target_for_hook = target.clone();
+        let mutated_for_hook = mutated.clone();
+        let err = upload_attachment_with_client_and_hook(
+            &client,
+            tmp.path(),
+            &UploadAttachmentRequest {
+                rel_path: "attachments/race.bin".to_string(),
+                url: format!("http://127.0.0.1:{port}/race"),
+                method: Some("PUT".to_string()),
+                headers: HashMap::new(),
+                range: None,
+                expected_sha256: Some(original_sha),
+                expected_size: Some(original.len() as u64),
+                expected_epoch: None,
+            },
+            move || {
+                // Same-size 1-byte/content mutation after snapshot validation, before send.
+                std::fs::write(&target_for_hook, &mutated_for_hook).unwrap();
+            },
+        )
+        .await
+        .unwrap_err();
+
+        let received = server_task.await.unwrap();
+        assert_eq!(err, MSG_FILE_CHANGED_DURING_UPLOAD);
+        // Because streaming reads from the immutable snapshot, the server never saw mutated bytes.
+        assert_eq!(received, original);
     }
 
     #[test]

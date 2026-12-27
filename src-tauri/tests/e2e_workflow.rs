@@ -226,10 +226,37 @@ fn full_vault_end_to_end_workflow() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let server = std::thread::spawn(move || {
-        // Upload response
+        // Upload response (drain full head + Content-Length body before responding)
         let (mut s1, _) = listener.accept().unwrap();
+        let mut req = Vec::new();
         let mut buf = [0u8; 2048];
-        let _ = s1.read(&mut buf);
+        let mut header_end = None;
+        let mut content_len = 0usize;
+        loop {
+            let n = s1.read(&mut buf).unwrap_or(0);
+            if n == 0 {
+                break;
+            }
+            req.extend_from_slice(&buf[..n]);
+            if header_end.is_none() {
+                if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                    header_end = Some(pos + 4);
+                    let head = String::from_utf8_lossy(&req[..pos]);
+                    for line in head.lines() {
+                        if let Some((k, v)) = line.split_once(':') {
+                            if k.trim().eq_ignore_ascii_case("content-length") {
+                                content_len = v.trim().parse().unwrap_or(0);
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(he) = header_end {
+                if req.len() >= he + content_len {
+                    break;
+                }
+            }
+        }
         s1.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             .unwrap();
         let _ = s1.shutdown(std::net::Shutdown::Write);
