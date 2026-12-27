@@ -24,11 +24,14 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-pub const KEYRING_SERVICE: &str = "com.benaios.context";
+pub const KEYRING_SERVICE: &str = "com.secondbrain.desktop";
+pub const LEGACY_KEYRING_SERVICE: &str = "com.benaios.context";
 
+const VAULT_SECRET_PREFIX_NEW_KEYS: &str = "secondbrain.keys:";
 const VAULT_SECRET_PREFIX_KEYS: &str = "benaios.keys:";
 const VAULT_SECRET_PREFIX_VK: &str = "vk:";
-const MSG_INVALID_VAULT_SECRET_KEY: &str = "vault secret key must start with benaios.keys: or vk:";
+const MSG_INVALID_VAULT_SECRET_KEY: &str =
+    "vault secret key must start with secondbrain.keys:, benaios.keys:, or vk:";
 const MSG_INVALID_VAULT_SECRET_VALUE: &str = "vault secret value has an invalid length";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,9 +52,16 @@ pub trait KeychainStore: Send + Sync {
 pub struct OsKeyringStore;
 
 impl OsKeyringStore {
+    fn entry_for(service: &str, key: &str) -> Result<keyring::Entry, String> {
+        keyring::Entry::new(service, key).map_err(|e| format!("keychain entry ({key}): {e}"))
+    }
+
     fn entry(key: &str) -> Result<keyring::Entry, String> {
-        keyring::Entry::new(KEYRING_SERVICE, key)
-            .map_err(|e| format!("keychain entry ({key}): {e}"))
+        Self::entry_for(KEYRING_SERVICE, key)
+    }
+
+    fn legacy_entry(key: &str) -> Result<keyring::Entry, String> {
+        Self::entry_for(LEGACY_KEYRING_SERVICE, key)
     }
 }
 
@@ -59,7 +69,19 @@ impl KeychainStore for OsKeyringStore {
     fn get(&self, _ns: SecretNamespace, key: &str) -> Result<Option<String>, String> {
         let entry = Self::entry(key)?;
         match entry.get_password() {
-            Ok(v) => Ok(Some(v)),
+            Ok(v) => return Ok(Some(v)),
+            Err(keyring::Error::NoEntry) => {}
+            Err(e) => return Err(format!("keychain get ({key}): {e}")),
+        }
+        // Safe dual-read migration from legacy service without deleting old credentials.
+        let legacy = Self::legacy_entry(key)?;
+        match legacy.get_password() {
+            Ok(v) => {
+                if let Ok(()) = entry.set_password(&v) {
+                    let _ = entry.get_password();
+                }
+                Ok(Some(v))
+            }
             Err(keyring::Error::NoEntry) => Ok(None),
             Err(e) => Err(format!("keychain get ({key}): {e}")),
         }
@@ -172,7 +194,9 @@ impl KeychainState {
 }
 
 fn is_vault_secret_key(key: &str) -> bool {
-    key.starts_with(VAULT_SECRET_PREFIX_KEYS) || key.starts_with(VAULT_SECRET_PREFIX_VK)
+    key.starts_with(VAULT_SECRET_PREFIX_NEW_KEYS)
+        || key.starts_with(VAULT_SECRET_PREFIX_KEYS)
+        || key.starts_with(VAULT_SECRET_PREFIX_VK)
 }
 
 fn validate_keychain_key(service_key: &str) -> Result<(), String> {
@@ -235,11 +259,12 @@ mod tests {
         );
 
         // Vault secret prefixes are rejected from the general keychain namespace.
+        assert!(state.keychain_get("secondbrain.keys:v1|u1").is_err());
         assert!(state.keychain_get("benaios.keys:v1|u1").is_err());
         assert!(state.keychain_set("vk:v1:1", "secret").is_err());
         assert!(state.keychain_delete("vk:v1:1").is_err());
 
-        // Non-vault prefixes are rejected from vault_secret_* with exact recovered error.
+        // Non-vault prefixes are rejected from vault_secret_*.
         assert_eq!(
             state.vault_secret_get("session-v2:https://ex").unwrap_err(),
             MSG_INVALID_VAULT_SECRET_KEY
@@ -249,8 +274,15 @@ mod tests {
             MSG_INVALID_VAULT_SECRET_VALUE
         );
 
+        state
+            .vault_secret_set("secondbrain.keys:v1|u1", "k0")
+            .unwrap();
         state.vault_secret_set("benaios.keys:v1|u1", "k1").unwrap();
         state.vault_secret_set("vk:v1:1", "k2").unwrap();
+        assert_eq!(
+            state.vault_secret_get("secondbrain.keys:v1|u1").unwrap(),
+            Some("k0".to_string())
+        );
         assert_eq!(
             state.vault_secret_get("benaios.keys:v1|u1").unwrap(),
             Some("k1".to_string())
