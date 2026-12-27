@@ -117,7 +117,7 @@ cargo test
 - **Application Identifier:** `com.secondbrain.desktop`
 - **Deep-Link Scheme:** `secondbrain://`
 - **Vault Index:** `<vault_root>/.context/index.sqlite`
-- **Keyring Service:** `com.secondbrain.desktop` (with safe, non-destructive dual-read fallback from legacy service `com.benaios.context`; see [BRANDING-MIGRATION.md](BRANDING-MIGRATION.md)).
+- **Keyring Service:** `com.secondbrain.desktop` (with safe, non-destructive dual-read fallback for legacy credentials; see [docs/maintenance/credential-compatibility.md](docs/maintenance/credential-compatibility.md)).
 
 ## Security Considerations
 
