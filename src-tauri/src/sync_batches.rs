@@ -32,23 +32,31 @@
 //!     When `tree == false`, `relPath` must lie under `attachments/`; when `tree == true`, it is
 //!     a vault-tree binary path.
 //!
-//! Note on HTTP transport: the original binary bundles `reqwest-0.13.4` + `rustls-0.23.46` +
-//! `hyper-1.10.1` (TLS/HTTPS, HTTP/1.1 & chunked framing, redirects, streaming). This offline
-//! reconstruction handles plain `http://` over `std::net::TcpStream` with bounded response reads,
-//! `Content-Length`, and `Transfer-Encoding: chunked` decoding. `https://`, redirects, and HTTP
-//! Range downloads remain explicitly **unsupported** until a TLS client is enabled.
+//! Stage 8.1.1 — Attachment HTTPS/TLS Transport (`reqwest 0.13.4` + `rustls` + `ring` + `rustls-platform-verifier`).
+//!
+//! Reconstruction decisions where original `reqwest::ClientBuilder` configuration remains **Unknown**:
+//! - Redirect policy: `reqwest` default (`Policy::limited(10)`)
+//! - Timeouts: `connect_timeout(15s)`, request `timeout(60s)`
+//! - Retry policy: none inside Rust (caller handles retries)
+//! - Response size cap: `MAX_HTTP_RESPONSE_BYTES = 64 MiB` (reconstruction safety guard)
+//! - Separate fallible `build_attachment_client()` call per operation (does not assume upload and
+//!   download share a client instance)
 
 use crate::db::Database;
 use crate::index;
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use crate::yjs::decode_g1_frame;
+use futures_util::{stream, StreamExt};
+use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+use reqwest::{redirect::Policy, Body, Client, Method};
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
 use std::io::{Read, Write};
-use std::net::TcpStream;
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 use uuid::Uuid;
 
@@ -57,9 +65,13 @@ pub const MSG_DELETE_BATCH_TOO_LARGE: &str = "inbound removal batch exceeds 64 f
 pub const MSG_FILE_CHANGED_DURING_UPLOAD: &str = "file changed during upload";
 pub const MSG_PATH_EXCLUDED_BY_RULES: &str = "This path is excluded by the vault's sync rules.";
 pub const MSG_INVALID_ATTACHMENT_SEGMENT: &str = "invalid attachment path segment";
-/// Reconstruction safety bound for plain-HTTP fixture responses (not a recovered original constant).
+/// Reconstruction safety bound for attachment download responses (not a recovered original constant).
 pub const MAX_HTTP_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
-const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
+/// Chunk size used for incremental streaming upload tracking.
+const UPLOAD_STREAM_CHUNK_BYTES: usize = 64 * 1024;
+/// Reconstruction default timeouts (exact original values remain Unknown).
+const HTTP_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+const HTTP_REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -458,182 +470,73 @@ pub fn apply_bootstrap_batch(
     Ok(BootstrapBatchResult { applied })
 }
 
-fn parse_plain_http_url(url: &str) -> Result<(String, u16, String), String> {
-    let rest = if let Some(r) = url.strip_prefix("http://") {
-        r
-    } else if url.starts_with("https://") {
-        return Err("https:// requires a TLS client (not bundled in offline build)".to_string());
-    } else {
-        return Err("unsupported URL scheme".to_string());
-    };
-    let (authority, path) = match rest.find('/') {
-        Some(idx) => (&rest[..idx], rest[idx..].to_string()),
-        None => (rest, "/".to_string()),
-    };
-    let (host, port) = match authority.rsplit_once(':') {
-        Some((h, p)) => (
-            h.to_string(),
-            p.parse::<u16>()
-                .map_err(|_| "invalid port in URL".to_string())?,
-        ),
-        None => (authority.to_string(), 80u16),
-    };
-    if host.is_empty() {
-        return Err("empty host in URL".to_string());
-    }
-    Ok((host, port, path))
+#[allow(deprecated)]
+fn ensure_ring_provider() {
+    // Original Agent Brain 0.1.127 binary bundles `ring-0.17.14` (no `aws-lc-rs`).
+    let _ = rustls::crypto::ring::default_provider().install_default();
 }
 
-fn read_http_response(stream: &mut TcpStream) -> Result<(u16, String, Vec<u8>), String> {
-    let mut buf = Vec::new();
-    let mut chunk = [0u8; 4096];
-    let header_end = loop {
-        if let Some(pos) = buf.windows(4).position(|w| w == b"\r\n\r\n") {
-            break pos;
-        }
-        if buf.len() >= MAX_HTTP_HEADER_BYTES {
-            return Err("invalid HTTP response (headers exceed limit)".to_string());
-        }
-        let n = stream
-            .read(&mut chunk)
-            .map_err(|e| format!("failed to read HTTP response: {e}"))?;
-        if n == 0 {
-            return Err("invalid HTTP response (missing header terminator)".to_string());
-        }
-        buf.extend_from_slice(&chunk[..n]);
-    };
-
-    let head = String::from_utf8_lossy(&buf[..header_end]).into_owned();
-    let initial_body = &buf[header_end + 4..];
-
-    let status_line = head.lines().next().unwrap_or("");
-    let mut parts = status_line.splitn(3, ' ');
-    let _http = parts.next();
-    let status = parts
-        .next()
-        .and_then(|s| s.parse::<u16>().ok())
-        .ok_or_else(|| format!("invalid HTTP status line: {status_line}"))?;
-    let reason = parts.next().unwrap_or("").to_string();
-
-    let mut content_length: Option<usize> = None;
-    let mut is_chunked = false;
-    for line in head.lines().skip(1) {
-        if let Some((k, v)) = line.split_once(':') {
-            let key = k.trim().to_ascii_lowercase();
-            let val = v.trim();
-            if key == "content-length" {
-                if let Ok(len) = val.parse::<usize>() {
-                    content_length = Some(len);
-                }
-            } else if key == "transfer-encoding" && val.to_ascii_lowercase().contains("chunked") {
-                is_chunked = true;
-            }
-        }
-    }
-
-    let body = if is_chunked {
-        read_chunked_body(stream, initial_body)?
-    } else if let Some(expected) = content_length {
-        if expected > MAX_HTTP_RESPONSE_BYTES {
-            return Err("HTTP response exceeds maximum allowed size".to_string());
-        }
-        let mut body = Vec::with_capacity(expected);
-        let take = initial_body.len().min(expected);
-        body.extend_from_slice(&initial_body[..take]);
-        while body.len() < expected {
-            let remaining = expected - body.len();
-            let to_read = remaining.min(chunk.len());
-            let n = stream
-                .read(&mut chunk[..to_read])
-                .map_err(|e| format!("failed to read HTTP response body: {e}"))?;
-            if n == 0 {
-                return Err("truncated HTTP response body".to_string());
-            }
-            body.extend_from_slice(&chunk[..n]);
-        }
-        body
-    } else {
-        let mut body = initial_body.to_vec();
-        if body.len() > MAX_HTTP_RESPONSE_BYTES {
-            return Err("HTTP response exceeds maximum allowed size".to_string());
-        }
-        loop {
-            let n = stream
-                .read(&mut chunk)
-                .map_err(|e| format!("failed to read HTTP response body: {e}"))?;
-            if n == 0 {
-                break;
-            }
-            if body.len().saturating_add(n) > MAX_HTTP_RESPONSE_BYTES {
-                return Err("HTTP response exceeds maximum allowed size".to_string());
-            }
-            body.extend_from_slice(&chunk[..n]);
-        }
-        body
-    };
-
-    Ok((status, reason, body))
+/// Builds a fresh `reqwest::Client` using `rustls` + `ring` + `rustls-platform-verifier`.
+/// Redirect policy (`Policy::limited(10)`), connect/request timeouts, and lack of retries are
+/// explicit reconstruction defaults because the original `ClientBuilder` settings are Unknown.
+pub fn build_attachment_client() -> Result<Client, String> {
+    ensure_ring_provider();
+    Client::builder()
+        .redirect(Policy::limited(10))
+        .connect_timeout(HTTP_CONNECT_TIMEOUT)
+        .timeout(HTTP_REQUEST_TIMEOUT)
+        .build()
+        .map_err(|e| format!("HTTP client unavailable: {e}"))
 }
 
-fn read_chunked_body(stream: &mut TcpStream, initial: &[u8]) -> Result<Vec<u8>, String> {
-    let mut raw = initial.to_vec();
-    let mut pos = 0usize;
-    let mut out = Vec::new();
-    let mut buf = [0u8; 4096];
-
-    let read_more = |stream: &mut TcpStream,
-                     raw: &mut Vec<u8>,
-                     buf: &mut [u8; 4096]|
-     -> Result<usize, String> {
-        let n = stream
-            .read(buf)
-            .map_err(|e| format!("failed to read chunked HTTP response: {e}"))?;
-        if n > 0 {
-            raw.extend_from_slice(&buf[..n]);
-        }
-        Ok(n)
-    };
-
-    loop {
-        let line_end = loop {
-            if let Some(rel) = raw[pos..].windows(2).position(|w| w == b"\r\n") {
-                break pos + rel;
-            }
-            if read_more(stream, &mut raw, &mut buf)? == 0 {
-                return Err("truncated chunked HTTP response (missing chunk size)".to_string());
-            }
-        };
-        let size_line = String::from_utf8_lossy(&raw[pos..line_end]);
-        let size_hex = size_line.split(';').next().unwrap_or("").trim();
-        let chunk_len = usize::from_str_radix(size_hex, 16)
-            .map_err(|_| format!("invalid chunk size: {size_hex}"))?;
-        pos = line_end + 2;
-
-        if chunk_len == 0 {
-            return Ok(out);
-        }
-        if out.len().saturating_add(chunk_len) > MAX_HTTP_RESPONSE_BYTES {
-            return Err("HTTP response exceeds maximum allowed size".to_string());
-        }
-        let needed = pos
-            .checked_add(chunk_len)
-            .and_then(|v| v.checked_add(2))
-            .ok_or_else(|| "chunked HTTP response length overflow".to_string())?;
-        while raw.len() < needed {
-            if read_more(stream, &mut raw, &mut buf)? == 0 {
-                return Err("truncated chunked HTTP response (missing chunk data)".to_string());
-            }
-        }
-        out.extend_from_slice(&raw[pos..pos + chunk_len]);
-        pos += chunk_len;
-        if &raw[pos..pos + 2] != b"\r\n" {
-            return Err("invalid chunked HTTP response (missing CRLF terminator)".to_string());
-        }
-        pos += 2;
+fn validate_http_url(url: &str) -> Result<(), String> {
+    if url.starts_with("http://") || url.starts_with("https://") {
+        Ok(())
+    } else {
+        Err("unsupported URL scheme".to_string())
     }
+}
+
+fn build_header_map(headers: &HashMap<String, String>, prefix: &str) -> Result<HeaderMap, String> {
+    let mut map = HeaderMap::new();
+    for (k, v) in headers {
+        let name = HeaderName::from_bytes(k.as_bytes())
+            .map_err(|e| format!("{prefix}: invalid header name {k}: {e}"))?;
+        let val = HeaderValue::from_str(v)
+            .map_err(|e| format!("{prefix}: invalid header value for {k}: {e}"))?;
+        map.insert(name, val);
+    }
+    Ok(map)
+}
+
+fn run_blocking_async<F, T>(fut: F) -> Result<T, String>
+where
+    F: std::future::Future<Output = Result<T, String>>,
+{
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("HTTP client unavailable: {e}"))?;
+    rt.block_on(fut)
 }
 
 pub fn upload_attachment(
+    vault_root: &Path,
+    req: &UploadAttachmentRequest,
+) -> Result<UploadAttachmentResult, String> {
+    run_blocking_async(upload_attachment_async(vault_root, req))
+}
+
+pub async fn upload_attachment_async(
+    vault_root: &Path,
+    req: &UploadAttachmentRequest,
+) -> Result<UploadAttachmentResult, String> {
+    let client = build_attachment_client()?;
+    upload_attachment_with_client(&client, vault_root, req).await
+}
+
+pub async fn upload_attachment_with_client(
+    client: &Client,
     vault_root: &Path,
     req: &UploadAttachmentRequest,
 ) -> Result<UploadAttachmentResult, String> {
@@ -644,9 +547,15 @@ pub fn upload_attachment(
         return Err("upload failed: source is not a plain file".to_string());
     }
     let bytes = std::fs::read(&full).map_err(|e| format!("upload failed: {e}"))?;
+    let file_len = bytes.len() as u64;
     if let Some(exp_size) = req.expected_size {
-        if bytes.len() as u64 != exp_size {
-            return Err(MSG_FILE_CHANGED_DURING_UPLOAD.to_string());
+        if file_len == 0 && exp_size > 0 {
+            return Err(format!("file is empty, intent declared {exp_size}"));
+        }
+        if file_len != exp_size {
+            return Err(format!(
+                "size is {file_len} bytes, intent declared {exp_size}"
+            ));
         }
     }
     let full_sha = sha256_hex(&bytes);
@@ -661,48 +570,69 @@ pub fn upload_attachment(
         return Err(MSG_FILE_CHANGED_DURING_UPLOAD.to_string());
     }
 
-    let payload = match req.range {
+    let payload: Vec<u8> = match req.range {
         Some((start, end)) => {
-            let s = start as usize;
-            let e = end as usize;
-            if s > bytes.len() || e > bytes.len() || s > e {
-                return Err("upload failed: invalid byte range".to_string());
+            if start > end || end > file_len {
+                return Err(format!(
+                    "range {start}..{end} is outside {} ({file_len} bytes)",
+                    req.rel_path
+                ));
             }
-            &bytes[s..e]
+            bytes[start as usize..end as usize].to_vec()
         }
-        None => &bytes[..],
+        None => bytes,
     };
 
-    let (host, port, path) = parse_plain_http_url(&req.url)?;
-    let method = req.method.as_deref().unwrap_or("PUT");
-    let mut stream =
-        TcpStream::connect((host.as_str(), port)).map_err(|e| format!("upload failed: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
+    validate_http_url(&req.url)?;
+    let method_str = req.method.as_deref().unwrap_or("PUT");
+    let method = Method::from_bytes(method_str.as_bytes())
+        .map_err(|_| format!("invalid HTTP method: {method_str}"))?;
+    let headers = build_header_map(&req.headers, "upload failed")?;
 
-    let mut head = format!(
-        "{method} {path} HTTP/1.1\r\nHost: {host}:{port}\r\nContent-Length: {}\r\nConnection: close\r\n",
-        payload.len()
-    );
-    for (k, v) in &req.headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
-    }
-    head.push_str("\r\n");
+    let total_len = payload.len() as u64;
+    let sent = Arc::new(AtomicU64::new(0));
+    let sent_counter = Arc::clone(&sent);
+    let data = Arc::new(payload);
+    let body_stream = stream::unfold(0usize, move |offset| {
+        let data = Arc::clone(&data);
+        let sent_counter = Arc::clone(&sent_counter);
+        async move {
+            if offset >= data.len() {
+                return None;
+            }
+            let end = (offset + UPLOAD_STREAM_CHUNK_BYTES).min(data.len());
+            let chunk = data[offset..end].to_vec();
+            sent_counter.fetch_add(chunk.len() as u64, Ordering::SeqCst);
+            Some((Ok::<Vec<u8>, std::io::Error>(chunk), end))
+        }
+    });
 
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|()| stream.write_all(payload))
-        .and_then(|()| stream.flush())
+    let resp = client
+        .request(method, &req.url)
+        .headers(headers)
+        .header(reqwest::header::CONTENT_LENGTH, total_len)
+        .body(Body::wrap_stream(body_stream))
+        .send()
+        .await
         .map_err(|e| format!("upload failed: {e}"))?;
 
-    let (status, reason, _body) = read_http_response(&mut stream)?;
-    if !(200..300).contains(&status) {
-        return Err(format!("upload failed: HTTP {status} {reason}"));
+    let bytes_sent = sent.load(Ordering::SeqCst);
+    if bytes_sent < total_len {
+        return Err(format!(
+            "upload failed: the server answered before all {total_len} bytes of {} were sent",
+            req.rel_path
+        ));
+    }
+
+    let status = resp.status();
+    if !status.is_success() {
+        let reason = status.canonical_reason().unwrap_or("");
+        return Err(format!("upload failed: HTTP {} {reason}", status.as_u16()));
     }
 
     Ok(UploadAttachmentResult {
-        status,
-        bytes_sent: payload.len() as u64,
+        status: status.as_u16(),
+        bytes_sent: total_len,
         sha256: full_sha,
     })
 }
@@ -713,6 +643,22 @@ fn is_attachments_path(rel_path: &str) -> bool {
 }
 
 pub fn download_attachment(
+    vault_root: &Path,
+    req: &DownloadAttachmentRequest,
+) -> Result<DownloadAttachmentResult, String> {
+    run_blocking_async(download_attachment_async(vault_root, req))
+}
+
+pub async fn download_attachment_async(
+    vault_root: &Path,
+    req: &DownloadAttachmentRequest,
+) -> Result<DownloadAttachmentResult, String> {
+    let client = build_attachment_client()?;
+    download_attachment_with_client(&client, vault_root, req).await
+}
+
+pub async fn download_attachment_with_client(
+    client: &Client,
     vault_root: &Path,
     req: &DownloadAttachmentRequest,
 ) -> Result<DownloadAttachmentResult, String> {
@@ -730,34 +676,22 @@ pub fn download_attachment(
         }
     }
 
-    let (host, port, path) = parse_plain_http_url(&req.url)?;
-    let mut stream =
-        TcpStream::connect((host.as_str(), port)).map_err(|e| format!("download failed: {e}"))?;
-    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
-    let _ = stream.set_write_timeout(Some(Duration::from_secs(30)));
-
-    let mut head = format!("GET {path} HTTP/1.1\r\nHost: {host}:{port}\r\nConnection: close\r\n");
-    for (k, v) in &req.headers {
-        head.push_str(&format!("{k}: {v}\r\n"));
-    }
-    head.push_str("\r\n");
-    stream
-        .write_all(head.as_bytes())
-        .and_then(|()| stream.flush())
+    validate_http_url(&req.url)?;
+    let headers = build_header_map(&req.headers, "download failed")?;
+    let resp = client
+        .get(&req.url)
+        .headers(headers)
+        .send()
+        .await
         .map_err(|e| format!("download failed: {e}"))?;
 
-    let (status, reason, body) = read_http_response(&mut stream)?;
-    if !(200..300).contains(&status) {
-        return Err(format!("download failed: HTTP {status} {reason}"));
-    }
-
-    let actual_sha = sha256_hex(&body);
-    if let Some(exp_sha) = req.expected_sha256.as_deref() {
-        if !actual_sha.eq_ignore_ascii_case(exp_sha) {
-            return Err(format!(
-                "download failed: downloaded bytes hash to {actual_sha}, expected {exp_sha}"
-            ));
-        }
+    let status = resp.status();
+    if !status.is_success() {
+        let reason = status.canonical_reason().unwrap_or("");
+        return Err(format!(
+            "download failed: HTTP {} {reason}",
+            status.as_u16()
+        ));
     }
 
     let parent = full
@@ -765,27 +699,56 @@ pub fn download_attachment(
         .ok_or_else(|| "download failed: target has no parent directory".to_string())?;
     std::fs::create_dir_all(parent).map_err(|e| format!("download failed: {e}"))?;
     let tmp = parent.join(format!(".dl-tmp-{}", Uuid::new_v4().simple()));
-    let write_res = (|| -> Result<(), String> {
+
+    let stream_res = async {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
             .open(&tmp)
             .map_err(|e| format!("download failed: {e}"))?;
-        f.write_all(&body)
-            .and_then(|()| f.sync_all())
-            .map_err(|e| format!("download failed: {e}"))
-    })();
-    if let Err(e) = write_res {
-        let _ = std::fs::remove_file(&tmp);
-        return Err(e);
+        let mut hasher = Sha256::new();
+        let mut written: u64 = 0;
+        let mut body_stream = resp.bytes_stream();
+        while let Some(chunk_res) = body_stream.next().await {
+            let chunk = chunk_res.map_err(|e| format!("download failed: {e}"))?;
+            written = written.saturating_add(chunk.len() as u64);
+            if written > MAX_HTTP_RESPONSE_BYTES as u64 {
+                return Err(
+                    "download failed: HTTP response exceeds maximum allowed size".to_string(),
+                );
+            }
+            hasher.update(&chunk);
+            f.write_all(&chunk)
+                .map_err(|e| format!("download failed: {e}"))?;
+        }
+        f.sync_all().map_err(|e| format!("download failed: {e}"))?;
+        let actual_sha = hex::encode(hasher.finalize());
+        if let Some(exp_sha) = req.expected_sha256.as_deref() {
+            if !actual_sha.eq_ignore_ascii_case(exp_sha) {
+                return Err(format!(
+                    "download failed: downloaded bytes hash to {actual_sha}, expected {exp_sha}"
+                ));
+            }
+        }
+        Ok((written, actual_sha))
     }
+    .await;
+
+    let (bytes_written, actual_sha) = match stream_res {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
+    };
+
     if let Err(e) = std::fs::rename(&tmp, &full) {
         let _ = std::fs::remove_file(&tmp);
         return Err(format!("download failed: {e}"));
     }
 
     Ok(DownloadAttachmentResult {
-        bytes_written: body.len() as u64,
+        bytes_written,
         sha256: actual_sha,
     })
 }
@@ -1140,37 +1103,233 @@ mod tests {
     }
 
     #[test]
-    fn read_http_response_decodes_chunked_and_content_length_without_eof() {
+    fn download_attachment_handles_chunked_and_redirects() {
+        let tmp = TempDir::new().unwrap();
+        let body = b"hello world";
+        let sha = sha256_hex(body);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let server = std::thread::spawn(move || {
-            // 1. Chunked transfer encoding
+            // 1. 302 redirect to /final
             let (mut s1, _) = listener.accept().unwrap();
-            s1.write_all(
-                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
-            )
-            .unwrap();
+            let mut req = [0u8; 2048];
+            let _ = s1.read(&mut req);
+            let redir = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:{port}/final\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            s1.write_all(redir.as_bytes()).unwrap();
             let _ = s1.flush();
             let _ = s1.shutdown(std::net::Shutdown::Write);
 
-            // 2. Content-Length read without requiring connection close
+            // 2. Chunked final response
             let (mut s2, _) = listener.accept().unwrap();
-            s2.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\npong")
-                .unwrap();
+            let _ = s2.read(&mut req);
+            s2.write_all(
+                b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n5\r\nhello\r\n6\r\n world\r\n0\r\n\r\n",
+            )
+            .unwrap();
             let _ = s2.flush();
-            std::thread::sleep(Duration::from_millis(50));
+            let _ = s2.shutdown(std::net::Shutdown::Write);
         });
 
-        let mut c1 = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let (st1, _, b1) = read_http_response(&mut c1).unwrap();
-        assert_eq!(st1, 200);
-        assert_eq!(b1, b"hello world");
-
-        let mut c2 = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let (st2, _, b2) = read_http_response(&mut c2).unwrap();
-        assert_eq!(st2, 200);
-        assert_eq!(b2, b"pong");
+        let dl = download_attachment(
+            tmp.path(),
+            &DownloadAttachmentRequest {
+                url: format!("http://127.0.0.1:{port}/start"),
+                rel_path: "attachments/redir.txt".to_string(),
+                headers: HashMap::new(),
+                expected_sha256: Some(sha),
+                tree: false,
+                expected_epoch: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(dl.bytes_written, body.len() as u64);
+        assert_eq!(
+            std::fs::read(tmp.path().join("attachments/redir.txt")).unwrap(),
+            body
+        );
         server.join().unwrap();
+    }
+
+    #[test]
+    fn upload_attachment_enforces_recovered_validation_errors() {
+        let tmp = TempDir::new().unwrap();
+        let att_dir = tmp.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("empty.bin"), b"").unwrap();
+        std::fs::write(att_dir.join("data.bin"), b"abcdef").unwrap();
+
+        let empty_err = upload_attachment(
+            tmp.path(),
+            &UploadAttachmentRequest {
+                rel_path: "attachments/empty.bin".to_string(),
+                url: "http://127.0.0.1:1/put".to_string(),
+                method: Some("PUT".to_string()),
+                headers: HashMap::new(),
+                range: None,
+                expected_sha256: None,
+                expected_size: Some(10),
+                expected_epoch: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(empty_err, "file is empty, intent declared 10");
+
+        let size_err = upload_attachment(
+            tmp.path(),
+            &UploadAttachmentRequest {
+                rel_path: "attachments/data.bin".to_string(),
+                url: "http://127.0.0.1:1/put".to_string(),
+                method: Some("PUT".to_string()),
+                headers: HashMap::new(),
+                range: None,
+                expected_sha256: None,
+                expected_size: Some(99),
+                expected_epoch: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(size_err, "size is 6 bytes, intent declared 99");
+
+        let range_err = upload_attachment(
+            tmp.path(),
+            &UploadAttachmentRequest {
+                rel_path: "attachments/data.bin".to_string(),
+                url: "http://127.0.0.1:1/put".to_string(),
+                method: Some("PUT".to_string()),
+                headers: HashMap::new(),
+                range: Some((2, 10)),
+                expected_sha256: None,
+                expected_size: Some(6),
+                expected_epoch: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            range_err,
+            "range 2..10 is outside attachments/data.bin (6 bytes)"
+        );
+
+        let method_err = upload_attachment(
+            tmp.path(),
+            &UploadAttachmentRequest {
+                rel_path: "attachments/data.bin".to_string(),
+                url: "http://127.0.0.1:1/put".to_string(),
+                method: Some("BAD METHOD".to_string()),
+                headers: HashMap::new(),
+                range: None,
+                expected_sha256: None,
+                expected_size: None,
+                expected_epoch: None,
+            },
+        )
+        .unwrap_err();
+        assert_eq!(method_err, "invalid HTTP method: BAD METHOD");
+    }
+
+    #[tokio::test]
+    async fn upload_and_download_attachment_work_over_local_https_tls() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio_rustls::TlsAcceptor;
+
+        ensure_ring_provider();
+        let certified = rcgen::generate_simple_self_signed(vec!["localhost".to_string()]).unwrap();
+        let cert_der = certified.cert.der().clone();
+        let key_der =
+            rustls::pki_types::PrivateKeyDer::Pkcs8(certified.key_pair.serialize_der().into());
+        #[allow(deprecated)]
+        let server_cfg = rustls::ServerConfig::builder_with_provider(Arc::new(
+            rustls::crypto::ring::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der.clone()], key_der)
+        .unwrap();
+        let acceptor = TlsAcceptor::from(Arc::new(server_cfg));
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let payload = b"tls-secret-attachment".to_vec();
+        let sha = sha256_hex(&payload);
+        let dl_payload = payload.clone();
+
+        let server_task = tokio::spawn(async move {
+            for idx in 0..2 {
+                let (tcp, _) = listener.accept().await.unwrap();
+                let mut tls = acceptor.accept(tcp).await.unwrap();
+                let mut buf = vec![0u8; 4096];
+                let _ = tls.read(&mut buf).await;
+                if idx == 0 {
+                    tls.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await
+                    .unwrap();
+                } else {
+                    let hdr = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        dl_payload.len()
+                    );
+                    tls.write_all(hdr.as_bytes()).await.unwrap();
+                    tls.write_all(&dl_payload).await.unwrap();
+                }
+                let _ = tls.shutdown().await;
+            }
+        });
+
+        let root_cert = reqwest::Certificate::from_der(cert_der.as_ref()).unwrap();
+        let client = Client::builder()
+            .add_root_certificate(root_cert)
+            .resolve("localhost", format!("127.0.0.1:{port}").parse().unwrap())
+            .build()
+            .unwrap();
+
+        let tmp = TempDir::new().unwrap();
+        let att_dir = tmp.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        std::fs::write(att_dir.join("tls.bin"), &payload).unwrap();
+
+        let up = upload_attachment_with_client(
+            &client,
+            tmp.path(),
+            &UploadAttachmentRequest {
+                rel_path: "attachments/tls.bin".to_string(),
+                url: format!("https://localhost:{port}/up"),
+                method: Some("PUT".to_string()),
+                headers: HashMap::new(),
+                range: None,
+                expected_sha256: Some(sha.clone()),
+                expected_size: Some(payload.len() as u64),
+                expected_epoch: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(up.status, 200);
+        assert_eq!(up.bytes_sent, payload.len() as u64);
+
+        let dl = download_attachment_with_client(
+            &client,
+            tmp.path(),
+            &DownloadAttachmentRequest {
+                url: format!("https://localhost:{port}/dl"),
+                rel_path: "attachments/tls-out.bin".to_string(),
+                headers: HashMap::new(),
+                expected_sha256: Some(sha),
+                tree: false,
+                expected_epoch: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(dl.bytes_written, payload.len() as u64);
+        assert_eq!(
+            std::fs::read(tmp.path().join("attachments/tls-out.bin")).unwrap(),
+            payload
+        );
+        server_task.await.unwrap();
     }
 
     #[test]

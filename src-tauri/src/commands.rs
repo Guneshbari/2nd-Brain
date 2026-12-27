@@ -1649,11 +1649,7 @@ pub async fn upload_attachment(
             .clone()
             .ok_or_else(|| "no vault is open".to_string())?
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        sync_batches::upload_attachment(&vault_root, &request)
-    })
-    .await
-    .map_err(|e| format!("upload failed: {e}"))?
+    sync_batches::upload_attachment_async(&vault_root, &request).await
 }
 
 #[tauri::command]
@@ -1669,11 +1665,7 @@ pub async fn download_attachment(
             .clone()
             .ok_or_else(|| "no vault is open".to_string())?
     };
-    tauri::async_runtime::spawn_blocking(move || {
-        sync_batches::download_attachment(&vault_root, &request)
-    })
-    .await
-    .map_err(|e| format!("download failed: {e}"))?
+    sync_batches::download_attachment_async(&vault_root, &request).await
 }
 
 #[cfg(test)]

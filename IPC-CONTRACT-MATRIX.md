@@ -30,7 +30,7 @@
 | `delete_trash_copy` | `{stamp:t,relPath:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 1) | Verified |
 | `delete_vault` | `{path:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.4) | Verified (args, root safety) / Unknown (trash vs permanent delete) |
 | `detect_agents` | `` | Yes | Implemented | Yes | Reconstructed (Stage 5.1, version probe) | Verified |
-| `download_attachment` | `{url,relPath,headers,expectedSha256,tree,expectedEpoch}` | Yes | Implemented | Yes | Reconstructed (Stage 7.3.1) | Verified (args, HTTP error, `tree` `Ut()` scope, SHA mismatch format, chunked/bounded HTTP) / Partial (original uses `reqwest`+`rustls`; `https://`, redirects, Range downloads unsupported) |
+| `download_attachment` | `{url,relPath,headers,expectedSha256,tree,expectedEpoch}` | Yes | Implemented | Yes | Reconstructed (Stage 8.1.1) | Verified (HTTPS/HTTP via `reqwest 0.13.4` + `rustls`/`ring`/`rustls-platform-verifier`, `tree` `Ut()` scope, SHA mismatch format, chunked/redirect/streaming) / Unknown (original redirect/timeout/retry/size-cap opts) |
 | `ensure_folder` | `{path:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `excluded_hashes` | `{paths:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.2) | Verified (`[{ path, sha256 }]`) |
 | `export_path` | `{rel:t,dest:e,expectedEpoch:n!=null?n:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.1) | Verified (args) / Partial (return/conflict semantics) |
@@ -124,7 +124,7 @@
 | `swap_note_ids` | `{entries:t,expectedEpoch:e!=null?e:null}` | Yes | Implemented | Yes | Reconstructed (Stage 7.2) | Verified (`entries: [{ docId, path }]`) / Strong inference (2-pass tx swap) |
 | `unmount_dashboard_link` | `{label:t}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
 | `update_dashboard_link` | `{label:t,bounds:e,visible:n}` | Yes | Implemented | Yes | Reconstructed (Stage 4) | Verified |
-| `upload_attachment` | `{relPath,url,method,headers,range,expectedSha256,expectedSize,expectedEpoch}` | Yes | Implemented | Yes | Reconstructed (Stage 7.3.1) | Verified (args, sha/size guard, chunked/bounded HTTP response) / Partial (original uses `reqwest`+`rustls`; `https://`, redirects unsupported) |
+| `upload_attachment` | `{relPath,url,method,headers,range,expectedSha256,expectedSize,expectedEpoch}` | Yes | Implemented | Yes | Reconstructed (Stage 8.1.1) | Verified (HTTPS/HTTP via `reqwest 0.13.4` + `rustls`/`ring`, range/size/empty/method/sha guards, incremental streaming upload check) / Unknown (original redirect/timeout/retry opts) |
 | `vault_root_state` | `{expectedEpoch:t!=null?t:null}` | Yes | Implemented | Yes | Reconstructed (verified/partial) | Partial |
 | `vault_secret_delete` | `{key:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Partial (service tuple) |
 | `vault_secret_get` | `{key:t}` | Yes | Implemented | Yes | Reconstructed (Stage 6.2) | Verified (args/key prefix rule) / Partial (service tuple) |
