@@ -139,7 +139,8 @@ fn h1_regex() -> &'static Regex {
 }
 
 /// Returns a copy of `body` with fenced code blocks (`` ``` `` / `~~~`) and inline code spans
-/// replaced by spaces of equal length so tags, headings, and links inside code are not indexed.
+/// replaced by ASCII spaces matching the original UTF-8 byte length so tags, headings, and links
+/// inside code are ignored while byte offsets of subsequent links remain exact.
 fn strip_code_spans(body: &str) -> String {
     let mut out = String::with_capacity(body.len());
     let mut in_fence: Option<(char, usize)> = None;
@@ -151,7 +152,13 @@ fn strip_code_spans(body: &str) -> String {
                 in_fence = None;
             }
             for ch in line.chars() {
-                out.push(if ch == '\n' || ch == '\r' { ch } else { ' ' });
+                if ch == '\n' || ch == '\r' {
+                    out.push(ch);
+                } else {
+                    for _ in 0..ch.len_utf8() {
+                        out.push(' ');
+                    }
+                }
             }
             continue;
         }
@@ -161,12 +168,18 @@ fn strip_code_spans(body: &str) -> String {
             if count >= 3 {
                 in_fence = Some((fc, count));
                 for ch in line.chars() {
-                    out.push(if ch == '\n' || ch == '\r' { ch } else { ' ' });
+                    if ch == '\n' || ch == '\r' {
+                        out.push(ch);
+                    } else {
+                        for _ in 0..ch.len_utf8() {
+                            out.push(' ');
+                        }
+                    }
                 }
                 continue;
             }
         }
-        // Blank out inline backtick code spans on this line.
+        // Blank out inline backtick code spans on this line, preserving UTF-8 byte length.
         let mut chars = line.chars().peekable();
         while let Some(ch) = chars.next() {
             if ch == '`' {
@@ -196,7 +209,7 @@ fn strip_code_spans(body: &str) -> String {
                     }
                 }
                 if closed {
-                    let blank_len = tick_len * 2 + span_buf.chars().count();
+                    let blank_len = tick_len * 2 + span_buf.len();
                     for _ in 0..blank_len {
                         out.push(' ');
                     }
@@ -411,5 +424,23 @@ mod tests {
         assert_eq!(parsed.links[0].raw_target, "Real Target");
         assert_eq!(parsed.links[0].link_text, "Label");
         assert_eq!(parsed.links[1].raw_target, "dir/note.md");
+    }
+
+    #[test]
+    fn preserves_utf8_byte_offsets_after_multibyte_code_spans() {
+        let content = concat!(
+            "```md\n",
+            "café — 中文 🚀 #hidden\n",
+            "```\n",
+            "Inline `é—中🚀` before [[Target]] and [Doc](sub/doc.md).\n",
+        );
+        let parsed = parse_note("notes/unicode.md", content);
+        assert_eq!(parsed.tags, Vec::<String>::new());
+        assert_eq!(parsed.links.len(), 2);
+
+        let wiki_expected = content.find("Target]]").unwrap() as i64;
+        let md_expected = content.find("sub/doc.md").unwrap() as i64;
+        assert_eq!(parsed.links[0].position, wiki_expected);
+        assert_eq!(parsed.links[1].position, md_expected);
     }
 }
