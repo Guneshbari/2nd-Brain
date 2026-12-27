@@ -553,14 +553,19 @@ fn snapshot_and_hash_file_streaming(
 ) -> Result<(TempSnapshotGuard, u64, String), String> {
     let mut src = std::fs::File::open(source).map_err(|e| format!("upload failed: {e}"))?;
     let snap_path = std::env::temp_dir().join(format!(".upload-snap-{}", Uuid::new_v4().simple()));
-    let guard = TempSnapshotGuard {
-        path: snap_path.clone(),
-    };
-    let mut dst = std::fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut dst = opts
         .open(&snap_path)
         .map_err(|e| format!("upload failed: {e}"))?;
+    // Construct the cleanup guard only after `create_new` succeeds so a failed open
+    // can never delete a pre-existing file on a name collision.
+    let guard = TempSnapshotGuard { path: snap_path };
 
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; UPLOAD_STREAM_CHUNK_BYTES];
@@ -1672,6 +1677,26 @@ mod tests {
         assert_eq!(err, MSG_FILE_CHANGED_DURING_UPLOAD);
         // Because streaming reads from the immutable snapshot, the server never saw mutated bytes.
         assert_eq!(received, original);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn snapshot_and_hash_creates_owner_only_temp_file_and_cleans_up_on_drop() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().unwrap();
+        let src = tmp.path().join("private.bin");
+        let data = b"sensitive attachment bytes";
+        std::fs::write(&src, data).unwrap();
+
+        let (guard, len, sha) = snapshot_and_hash_file_streaming(&src).unwrap();
+        let snap_path = guard.path.clone();
+        assert_eq!(len, data.len() as u64);
+        assert_eq!(sha, sha256_hex(data));
+        let mode = std::fs::metadata(&snap_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+        drop(guard);
+        assert!(!snap_path.exists());
     }
 
     #[test]
