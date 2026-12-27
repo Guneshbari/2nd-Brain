@@ -1691,10 +1691,7 @@ mod tests {
     #[test]
     fn default_server_url_and_detect_agents() {
         let state = AppState::default();
-        assert_eq!(
-            state.0.lock().unwrap().server_url.as_deref(),
-            Some("https://benai-os-production.up.railway.app")
-        );
+        assert_eq!(state.0.lock().unwrap().server_url, None);
         let agents = detect_agents().unwrap();
         assert_eq!(agents.len(), 2);
     }

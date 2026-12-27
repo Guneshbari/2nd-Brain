@@ -147,7 +147,7 @@ const DashboardView: React.FC = () => {
     <div style={{ padding: 28, maxWidth: 960, margin: "0 auto" }}>
       <h2 style={{ margin: "0 0 6px", fontSize: 22 }}>Dashboards</h2>
       <p style={{ fontSize: 13, color: "var(--sb-muted)", marginBottom: 20 }}>
-        Recovered {templates.length} dashboard deployment templates (benaios-view://).
+        {templates.length} built-in dashboard templates available.
       </p>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
         {templates.slice(0, 12).map((t) => (

@@ -182,5 +182,5 @@ pub fn run() {
             commands::download_attachment,
         ])
         .run(tauri::generate_context!())
-        .expect("error while running Agent Brain tauri application");
+        .expect("error while running 2nd Brain tauri application");
 }

@@ -249,13 +249,13 @@ pub fn check_codex_config_conflicts(vault_root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Marks the child process with `AGENT_BRAIN_SCOPED_RUN=1`.
+/// Marks the child process with `SECOND_BRAIN_SCOPED_RUN=1`.
 ///
 /// NOTE: This does **not** filter inherited environment variables. The original
 /// agent-runner environment allowlist/denylist remains **Unknown** (see
 /// `STAGE-5.1-AGENT-RUNTIME-IMPLEMENTATION-REPORT.md`).
 fn prepare_env(cmd: &mut Command) {
-    cmd.env("AGENT_BRAIN_SCOPED_RUN", "1");
+    cmd.env("SECOND_BRAIN_SCOPED_RUN", "1");
 }
 
 #[cfg(unix)]
@@ -495,7 +495,7 @@ mod tests {
         let mock_claude = write_script(
             bin_dir.path(),
             "claude",
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'claude 1.2.3'; exit 0; fi\necho \"args:$*\"\necho \"cwd:$(pwd)\"\necho \"env:$AGENT_BRAIN_SCOPED_RUN\"\necho \"diag-msg\" >&2\n",
+            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'claude 1.2.3'; exit 0; fi\necho \"args:$*\"\necho \"cwd:$(pwd)\"\necho \"env:$SECOND_BRAIN_SCOPED_RUN\"\necho \"diag-msg\" >&2\n",
         );
 
         let runner = AgentRunnerState::default();

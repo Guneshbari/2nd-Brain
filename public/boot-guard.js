@@ -1,5 +1,5 @@
 /*
- * Agent Brain: if the app fails to start, say so instead of showing an empty window.
+ * 2nd Brain: if the app fails to start, say so instead of showing an empty window.
  *
  * The window is revealed by the app on its first render, or by the native side
  * after 1.5 s whatever happens (src-tauri/src/lib.rs). When the app's code fails

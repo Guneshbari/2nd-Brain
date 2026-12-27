@@ -1,5 +1,5 @@
 /*
- * Agent Brain: features newer JavaScript code expects, for older Macs.
+ * 2nd Brain: features newer JavaScript code expects, for older Macs.
  *
  * macOS 10.15 and 11 can run a Safari (and so a WKWebView) older than 15.4.
  * Some libraries the app loads at startup call these at load time; without

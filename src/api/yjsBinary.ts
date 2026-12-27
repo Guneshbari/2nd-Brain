@@ -1,5 +1,5 @@
 /**
- * Binary Yjs IPC Wire Protocol — exact port of original Agent Brain 0.1.127
+ * Binary Yjs IPC Wire Protocol for 2nd Brain.
  * helpers recovered from `index-DmslMJJJ.js`:
  *   - `G1`  -> `encodeG1Frame`
  *   - `Gpe` -> `decodeYjsStateFrame`

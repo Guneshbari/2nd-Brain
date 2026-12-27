@@ -59,7 +59,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchResults, setSearchResults] = useState<NoteSearchResult[]>([]);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
-  const [serverUrl, setServerUrlState] = useState<string>("https://benai-os-production.up.railway.app");
+  const [serverUrl, setServerUrlState] = useState<string>("");
   const [theme, setTheme] = useState<"light" | "dark">(() => {
     const attr = document.documentElement.getAttribute("data-theme");
     return attr === "light" ? "light" : "dark";

@@ -3,7 +3,7 @@ import { ipc } from "../api/ipc";
 import { useAppState } from "../state/appStore";
 import { parseXlsxSheets, type ParsedSheet } from "../utils/xlsxPreview";
 
-// Verified constants from recovered Agent Brain 0.1.127 viewer chunks:
+// Document & media viewer limits for 2nd Brain:
 export const DATA_TABLE_MAX_ROWS = 2000; // DataTable-CaemzfUl.js
 export const DATA_TABLE_MAX_COLS = 200; // DataTable-CaemzfUl.js
 export const MAX_CODE_BYTES = 10 * 1024 * 1024; // CodeView-C6Ek4S9f.js

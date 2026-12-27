@@ -8,7 +8,7 @@ import {
 } from "./yjsBinary";
 
 /**
- * Typed Tauri IPC Client for Agent Brain (0.1.127).
+ * Typed Tauri IPC Client for 2nd Brain.
  *
  * All command names and argument object keys are recovered from the original
  * frontend bundle (`index-DmslMJJJ.js`, `ipc_signatures.txt`).

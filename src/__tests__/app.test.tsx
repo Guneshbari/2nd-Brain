@@ -13,12 +13,12 @@ vi.mock("@tauri-apps/api/core", () => ({
 import App from "../App";
 import { ipc } from "../api/ipc";
 
-describe("Agent Brain Reconstructed Frontend & Typed IPC", () => {
+describe("2nd Brain Frontend & Typed IPC", () => {
   beforeEach(() => {
     invokeMock.mockReset();
     invokeMock.mockImplementation(async (cmd: string) => {
       if (cmd === "get_recent_vaults") return [{ path: "/tmp/demo-vault", name: "Demo Vault" }];
-      if (cmd === "get_server_url") return "https://benai-os-production.up.railway.app";
+      if (cmd === "get_server_url") return null;
       if (cmd === "get_last_vault") return null;
       if (cmd === "search_notes") return [{ id: "1", path: "note.md", title: "Note" }];
       return null;

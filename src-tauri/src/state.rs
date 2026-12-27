@@ -29,7 +29,7 @@ pub struct InnerState {
 impl Default for InnerState {
     fn default() -> Self {
         Self {
-            server_url: Some("https://benai-os-production.up.railway.app".to_string()),
+            server_url: None,
             vaults_root: None,
             last_vault: None,
             recent_vaults: Vec::new(),

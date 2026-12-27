@@ -30,7 +30,7 @@ const MSG_SIGN_IN_FAILED_BODY: &str =
     "That didn't go through. Close this tab and try again from the app.";
 const MSG_FINISHING_TITLE: &str = "Finishing sign-in";
 const MSG_FINISHING_BODY: &str =
-    "Agent Brain is completing sign-in and will return to the front automatically. If it doesn't, open Agent Brain yourself.";
+    "2nd Brain is completing sign-in and will return to the front automatically. If it doesn't, open 2nd Brain yourself.";
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -248,7 +248,7 @@ fn write_http_response(
 
 fn render_html(title: &str, body: &str) -> String {
     format!(
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} — Agent Brain</title></head><body><main class=\"card\"><h1>{title}</h1><p>{body}</p></main></body></html>"
+        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>{title} — 2nd Brain</title></head><body><main class=\"card\"><h1>{title}</h1><p>{body}</p></main></body></html>"
     )
 }
 

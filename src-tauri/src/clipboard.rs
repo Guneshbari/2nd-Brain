@@ -2,7 +2,7 @@ use crate::notefile::sha256_hex;
 use std::sync::Mutex;
 
 /// Tracks the SHA-256 of the most recent sensitive write so `clipboard_clear_if`
-/// only clears the clipboard when it still matches what Agent Brain wrote.
+/// only clears the clipboard when it still matches what 2nd Brain wrote.
 #[derive(Debug, Default)]
 pub struct ClipboardState {
     last_sha256: Mutex<Option<String>>,

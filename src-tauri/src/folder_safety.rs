@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
-/// Exact refusal message recovered from `desktop` `.rodata` (`src/folder_safety.rs`).
-pub const HOME_CONTAINER_ERROR: &str = "Agent Brain cannot keep vaults in a folder that contains your home folder. Choose a folder inside your home directory instead.";
+/// Refusal message when a candidate vault folder contains the user's home directory.
+pub const HOME_CONTAINER_ERROR: &str = "2nd Brain cannot keep vaults in a folder that contains your home folder. Choose a folder inside your home directory instead.";
 
 pub const ROOT_DELETE_ERROR: &str = "refusing to delete a filesystem root";
 
