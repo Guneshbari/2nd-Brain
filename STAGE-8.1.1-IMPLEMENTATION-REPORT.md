@@ -1,6 +1,6 @@
 # Stage 8.1.1 — Attachment HTTPS/TLS Transport Implementation Report
 
-**Status:** Implemented and locally verified (81/81 Rust unit tests + 1/1 E2E workflow test).  
+**Status:** Stage 8.1.1.1 complete and locally verified (**83/83** Rust unit tests + **1/1** E2E workflow test).
 **Baseline:** `191b8121ac33c66b3e4994540f646c2411293f02` (`STAGE-8.1-EVIDENCE-SUPPLEMENT.md`).
 
 ---
@@ -28,7 +28,7 @@ Verified via `cargo info reqwest@0.13.4` before editing `Cargo.toml`:
 | Upload `expectedSize` / empty guard | `@0x2406cf7`, `@0x24073dc` | Exact error formats enforced (`"file is empty, intent declared {n}"`, `"size is {actual} bytes, intent declared {n}"`) | **Verified** |
 | Upload `expectedSha256` guard | `0x1528f5` → `"file changed during upload"` | Checked pre-upload and size re-checked post-read | **Verified** |
 | Upload HTTP method validation | `@0x24093bf` → `"invalid HTTP method: {}"` | Validated via `reqwest::Method::from_bytes` | **Verified** |
-| Incremental upload & early-response check | `@0x24094b2` → `"upload failed: the server answered before all {} bytes of {} were sent"` | `64 KiB` chunked `stream::unfold` with `AtomicU64` byte tracking; checks `bytes_sent < total_len` on response | **Verified** (behaviour) / **Partial** (exact chunking/closure) |
+| Incremental upload & early-response check | `@0x24094b2` → `"upload failed: the server answered before all {} bytes of {} were sent"` | Bounded **file-backed streaming**: `hash_file_streaming()` hashes in `64 KiB` chunks (no whole-file `std::fs::read`), then `tokio::fs::File` seeks to `range_start` and yields `64 KiB` chunks via `stream::unfold`. `yielded` tracks **bytes yielded from the file stream to the HTTP transport** (not kernel/socket-acknowledged transmission). Checks `bytes_yielded < total_len` on response. | **Verified** (behaviour & test) / **Partial** (exact original stream closure) |
 | Download `tree` scope & atomic write | `Ut()` (`@811041`), `0x1bb03e4` | Enforces `attachments/` when `tree == false`; rejects symlinks; streams to `create_new(true)` sibling temp file, `sync_all()`, `rename()` with failure cleanup | **Verified** |
 | Download SHA-256 verification | `@0x2516723` → `"downloaded bytes hash to {}, expected {}"` | Incremental SHA-256 hashing during stream; temp file removed on mismatch | **Verified** |
 | Download HTTP error formatting | `@0x25153d2` → `"download failed: HTTP {} {}"` | Returns `"download failed: HTTP {status} {reason}"` on non-2xx | **Verified** |
@@ -43,7 +43,9 @@ Verified via `cargo info reqwest@0.13.4` before editing `Cargo.toml`:
 
 ## 3. Local Integration Tests Added
 
-- `upload_and_download_attachment_work_over_local_https_tls`: real loopback TLS handshake using `rcgen` self-signed cert + `tokio-rustls` + `reqwest::Client` trusting that root cert; verifies HTTPS `PUT` upload and `GET` download end-to-end.
+- `upload_attachment_streams_multiple_chunks_with_range_and_sha`: uploads a multi-chunk subrange (`140,000` bytes across `64 KiB` chunks) from a `160,000`-byte file and verifies exact sliced bytes, `bytes_sent`, and full-file `sha256`.
+- `upload_attachment_detects_early_server_response_before_full_body`: uses an `8 MiB` file against a local HTTP fixture that replies immediately after receiving headers; asserts the exact recovered error `"upload failed: the server answered before all {total} bytes of attachments/large.bin were sent"`.
+- `upload_and_download_attachment_work_over_local_https_tls`: real loopback TLS handshake using `rcgen` self-signed cert + `tokio-rustls` + `reqwest::Client` trusting that local test root cert; verifies HTTPS `PUT` upload and `GET` download end-to-end. *(Note: this proves the transport performs TLS handshakes, not the default production client against the OS certificate store.)*
 - `download_attachment_handles_chunked_and_redirects`: verifies `302 Found` redirect following and `Transfer-Encoding: chunked` streaming download.
 - `upload_attachment_enforces_recovered_validation_errors`: verifies exact strings for empty file intent, size mismatch, out-of-bounds range, and invalid HTTP method.
 - Preserved: `upload_and_download_attachment_work_against_local_http_fixture`, `download_attachment_enforces_tree_scope_and_original_sha_error_format`, and all Stage 7.3.2 fail-closed `.benaiosignore` tests.

@@ -535,6 +535,26 @@ pub async fn upload_attachment_async(
     upload_attachment_with_client(&client, vault_root, req).await
 }
 
+/// Computes `(file_len, sha256_hex)` by streaming the file in bounded `64 KiB` chunks
+/// without loading the entire attachment into memory.
+fn hash_file_streaming(path: &Path) -> Result<(u64, String), String> {
+    let mut file = std::fs::File::open(path).map_err(|e| format!("upload failed: {e}"))?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; UPLOAD_STREAM_CHUNK_BYTES];
+    let mut total: u64 = 0;
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|e| format!("upload failed: {e}"))?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+        total = total.saturating_add(n as u64);
+    }
+    Ok((total, hex::encode(hasher.finalize())))
+}
+
 pub async fn upload_attachment_with_client(
     client: &Client,
     vault_root: &Path,
@@ -546,8 +566,7 @@ pub async fn upload_attachment_with_client(
     if meta_before.file_type().is_symlink() || !meta_before.is_file() {
         return Err("upload failed: source is not a plain file".to_string());
     }
-    let bytes = std::fs::read(&full).map_err(|e| format!("upload failed: {e}"))?;
-    let file_len = bytes.len() as u64;
+    let (file_len, full_sha) = hash_file_streaming(&full)?;
     if let Some(exp_size) = req.expected_size {
         if file_len == 0 && exp_size > 0 {
             return Err(format!("file is empty, intent declared {exp_size}"));
@@ -558,7 +577,6 @@ pub async fn upload_attachment_with_client(
             ));
         }
     }
-    let full_sha = sha256_hex(&bytes);
     if let Some(exp_sha) = req.expected_sha256.as_deref() {
         if !full_sha.eq_ignore_ascii_case(exp_sha) {
             return Err(MSG_FILE_CHANGED_DURING_UPLOAD.to_string());
@@ -570,7 +588,7 @@ pub async fn upload_attachment_with_client(
         return Err(MSG_FILE_CHANGED_DURING_UPLOAD.to_string());
     }
 
-    let payload: Vec<u8> = match req.range {
+    let (range_start, total_len) = match req.range {
         Some((start, end)) => {
             if start > end || end > file_len {
                 return Err(format!(
@@ -578,9 +596,9 @@ pub async fn upload_attachment_with_client(
                     req.rel_path
                 ));
             }
-            bytes[start as usize..end as usize].to_vec()
+            (start, end - start)
         }
-        None => bytes,
+        None => (0u64, file_len),
     };
 
     validate_http_url(&req.url)?;
@@ -589,23 +607,44 @@ pub async fn upload_attachment_with_client(
         .map_err(|_| format!("invalid HTTP method: {method_str}"))?;
     let headers = build_header_map(&req.headers, "upload failed")?;
 
-    let total_len = payload.len() as u64;
-    let sent = Arc::new(AtomicU64::new(0));
-    let sent_counter = Arc::clone(&sent);
-    let data = Arc::new(payload);
-    let body_stream = stream::unfold(0usize, move |offset| {
-        let data = Arc::clone(&data);
-        let sent_counter = Arc::clone(&sent_counter);
-        async move {
-            if offset >= data.len() {
+    // Open the file for bounded async streaming (64 KiB chunks) starting at `range_start`.
+    // Note: `yielded` tracks bytes yielded from the file stream to the HTTP transport, not
+    // kernel/socket-acknowledged transmission.
+    use tokio::io::{AsyncReadExt, AsyncSeekExt};
+    let mut async_file = tokio::fs::File::open(&full)
+        .await
+        .map_err(|e| format!("upload failed: {e}"))?;
+    if range_start > 0 {
+        async_file
+            .seek(std::io::SeekFrom::Start(range_start))
+            .await
+            .map_err(|e| format!("upload failed: {e}"))?;
+    }
+
+    let yielded = Arc::new(AtomicU64::new(0));
+    let yielded_counter = Arc::clone(&yielded);
+    let body_stream = stream::unfold(
+        (async_file, total_len, yielded_counter),
+        |(mut file, remaining, counter)| async move {
+            if remaining == 0 {
                 return None;
             }
-            let end = (offset + UPLOAD_STREAM_CHUNK_BYTES).min(data.len());
-            let chunk = data[offset..end].to_vec();
-            sent_counter.fetch_add(chunk.len() as u64, Ordering::SeqCst);
-            Some((Ok::<Vec<u8>, std::io::Error>(chunk), end))
-        }
-    });
+            let to_read = (UPLOAD_STREAM_CHUNK_BYTES as u64).min(remaining) as usize;
+            let mut buf = vec![0u8; to_read];
+            match file.read(&mut buf).await {
+                Ok(0) => None,
+                Ok(n) => {
+                    buf.truncate(n);
+                    counter.fetch_add(n as u64, Ordering::SeqCst);
+                    Some((
+                        Ok::<Vec<u8>, std::io::Error>(buf),
+                        (file, remaining - n as u64, counter),
+                    ))
+                }
+                Err(e) => Some((Err(e), (file, 0, counter))),
+            }
+        },
+    );
 
     let resp = client
         .request(method, &req.url)
@@ -616,8 +655,8 @@ pub async fn upload_attachment_with_client(
         .await
         .map_err(|e| format!("upload failed: {e}"))?;
 
-    let bytes_sent = sent.load(Ordering::SeqCst);
-    if bytes_sent < total_len {
+    let bytes_yielded = yielded.load(Ordering::SeqCst);
+    if bytes_yielded < total_len {
         return Err(format!(
             "upload failed: the server answered before all {total_len} bytes of {} were sent",
             req.rel_path
@@ -1330,6 +1369,150 @@ mod tests {
             payload
         );
         server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn upload_attachment_streams_multiple_chunks_with_range_and_sha() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = TempDir::new().unwrap();
+        let att_dir = tmp.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        let full_data: Vec<u8> = (0u32..160_000).map(|i| (i % 251) as u8).collect();
+        let full_sha = sha256_hex(&full_data);
+        std::fs::write(att_dir.join("multi.bin"), &full_data).unwrap();
+
+        let start = 10_000usize;
+        let end = 150_000usize;
+        let expected_slice = full_data[start..end].to_vec();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_task = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut req = Vec::new();
+            let mut buf = [0u8; 8192];
+            let mut header_end = None;
+            let mut content_len = 0usize;
+            loop {
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                req.extend_from_slice(&buf[..n]);
+                if header_end.is_none() {
+                    if let Some(pos) = req.windows(4).position(|w| w == b"\r\n\r\n") {
+                        header_end = Some(pos + 4);
+                        let head = String::from_utf8_lossy(&req[..pos]);
+                        for line in head.lines() {
+                            if let Some((k, v)) = line.split_once(':') {
+                                if k.trim().eq_ignore_ascii_case("content-length") {
+                                    content_len = v.trim().parse().unwrap_or(0);
+                                }
+                            }
+                        }
+                    }
+                }
+                if let Some(he) = header_end {
+                    if req.len() >= he + content_len {
+                        break;
+                    }
+                }
+            }
+            let he = header_end.unwrap();
+            let body = req[he..he + content_len].to_vec();
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = s.shutdown().await;
+            body
+        });
+
+        let client = build_attachment_client().unwrap();
+        let res = upload_attachment_with_client(
+            &client,
+            tmp.path(),
+            &UploadAttachmentRequest {
+                rel_path: "attachments/multi.bin".to_string(),
+                url: format!("http://127.0.0.1:{port}/range-put"),
+                method: Some("PUT".to_string()),
+                headers: HashMap::new(),
+                range: Some((start as u64, end as u64)),
+                expected_sha256: Some(full_sha.clone()),
+                expected_size: Some(full_data.len() as u64),
+                expected_epoch: None,
+            },
+        )
+        .await
+        .unwrap();
+
+        let received = server_task.await.unwrap();
+        assert_eq!(res.status, 200);
+        assert_eq!(res.bytes_sent, (end - start) as u64);
+        assert_eq!(res.sha256, full_sha);
+        assert_eq!(received, expected_slice);
+    }
+
+    #[tokio::test]
+    async fn upload_attachment_detects_early_server_response_before_full_body() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        let tmp = TempDir::new().unwrap();
+        let att_dir = tmp.path().join("attachments");
+        std::fs::create_dir_all(&att_dir).unwrap();
+        // Use a multi-megabyte payload so the server reliably replies while chunks remain.
+        let large_len = 8 * 1024 * 1024usize;
+        let large_data = vec![b'X'; large_len];
+        std::fs::write(att_dir.join("large.bin"), &large_data).unwrap();
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server_task = tokio::spawn(async move {
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut buf = [0u8; 4096];
+            let mut head = Vec::new();
+            loop {
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                if n == 0 {
+                    break;
+                }
+                head.extend_from_slice(&buf[..n]);
+                if head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            // Reply immediately before consuming the rest of the 8 MiB request body.
+            s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+                .await
+                .unwrap();
+            let _ = s.flush().await;
+            let _ = s.shutdown().await;
+        });
+
+        let client = build_attachment_client().unwrap();
+        let err = upload_attachment_with_client(
+            &client,
+            tmp.path(),
+            &UploadAttachmentRequest {
+                rel_path: "attachments/large.bin".to_string(),
+                url: format!("http://127.0.0.1:{port}/early"),
+                method: Some("PUT".to_string()),
+                headers: HashMap::new(),
+                range: None,
+                expected_sha256: None,
+                expected_size: Some(large_len as u64),
+                expected_epoch: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        server_task.await.unwrap();
+        assert_eq!(
+            err,
+            format!(
+                "upload failed: the server answered before all {large_len} bytes of attachments/large.bin were sent"
+            )
+        );
     }
 
     #[test]
