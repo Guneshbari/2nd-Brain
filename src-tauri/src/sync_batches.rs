@@ -1482,11 +1482,13 @@ mod tests {
                 }
             }
             // Reply immediately before consuming the rest of the 8 MiB request body.
+            // Hold the socket open briefly without draining so Linux does not emit TCP RST
+            // before hyper finishes reading the early 200 OK response header.
             s.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
                 .await
                 .unwrap();
             let _ = s.flush().await;
-            let _ = s.shutdown().await;
+            tokio::time::sleep(Duration::from_millis(250)).await;
         });
 
         let client = build_attachment_client().unwrap();
