@@ -1414,8 +1414,15 @@ pub fn peek_vault_stamp(path: String) -> Result<Option<VaultStamp>, String> {
 }
 
 #[tauri::command]
-pub fn delete_vault(path: String) -> Result<(), String> {
-    vault_lifecycle::delete_vault(std::path::Path::new(&path))
+pub async fn delete_vault(path: String) -> Result<(), String> {
+    let target = std::path::PathBuf::from(path);
+    match tokio::task::spawn_blocking(move || vault_lifecycle::delete_vault(&target)).await {
+        Ok(res) => res,
+        Err(e) => {
+            eprintln!("move to trash task failed: {e}");
+            Err(vault_lifecycle::TRASH_MOVE_ERROR.to_string())
+        }
+    }
 }
 
 #[tauri::command]

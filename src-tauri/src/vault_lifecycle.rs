@@ -8,11 +8,18 @@
 //! - `vault_stats({ liveDocs, todayStartMs, expectedEpoch })`
 //!
 //! Explicitly preserved unknowns / partial details:
-//! - Trash vs permanent delete for `delete_vault` / `delete_departed_vault` is Unknown;
-//!   implemented with `folder_safety` guards + symlink rejection + `remove_dir_all`.
+//! - `delete_vault` (Stage 8.2.3) moves the vault folder to OS Trash via `trash =5.2.6`
+//!   with 3 attempts and 300 ms backoff, returning the exact 108-byte error on failure
+//!   and never falling back to `remove_dir_all`.
+//!   Note: matching `3 × 300 ms` across `src/commands.rs:675` and `src/commands.rs:755`
+//!   remains high-confidence CFG evidence (indirect `spawn_blocking` vtable pointer was
+//!   not statically dereferenced in Stage 8.2.2).
+//! - Trash vs permanent delete & unsynced-item retention for `delete_departed_vault`
+//!   remain Unknown; `remove_vault_dir_unverified()` is still isolated for that path.
 //! - Exact preserved-vs-removed file list in `.context/` for `reset_vault_local_copy` is
 //!   Partial / Unknown; removes `.context/` while preserving user files.
-//! - Exact JSON response schema of `vault_stats` is Unknown (`mat` has 0 callers in JS).
+//! - Exact JSON response schema of `vault_stats` is partially recovered in Stage 8.2.2;
+//!   implementation remains on hold pending `activity.weeks[]`/`days[]` and metric queries.
 
 use crate::db::Database;
 use crate::folder_safety;
@@ -20,6 +27,16 @@ use crate::sync_rules;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
+use std::time::Duration;
+
+/// Recovered retry count for OS Trash moves (`src/commands.rs:675`, `0x26f4a8d`).
+pub const TRASH_MAX_ATTEMPTS: usize = 3;
+
+/// Recovered constant backoff between OS Trash attempts (`src/commands.rs:675`, `0x26f52c0`).
+pub const TRASH_RETRY_BACKOFF: Duration = Duration::from_millis(300);
+
+/// Exact 108-byte user-facing failure message (`src/commands.rs:675` & `:755`, `.rodata 0x151bf4`).
+pub const TRASH_MOVE_ERROR: &str = "Couldn't move the folder to the Trash. Close any Finder dialog and try again, or delete the folder yourself.";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -95,11 +112,52 @@ fn remove_context_dir_unverified(ctx: &Path) -> Result<(), String> {
     std::fs::remove_dir_all(ctx).map_err(|e| format!("failed to delete the vault's sync data: {e}"))
 }
 
-/// Removes a vault folder after verifying it is not `/`, `$HOME`, an ancestor of `$HOME`,
-/// or a symlink. See [`remove_vault_dir_unverified`] for the trash-vs-permanent caveat.
+/// Moves a vault folder to the OS Trash with retry and no permanent-deletion fallback.
+fn move_vault_to_trash_with_retry<F>(
+    path: &Path,
+    max_attempts: usize,
+    backoff: Duration,
+    mut mover: F,
+) -> Result<(), String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    let mut last_err = String::new();
+    for attempt in 1..=max_attempts {
+        match mover(path) {
+            Ok(()) => return Ok(()),
+            Err(err) => {
+                eprintln!("move to trash failed (attempt {attempt}/{max_attempts}): {err}");
+                last_err = err;
+                if attempt < max_attempts && !backoff.is_zero() {
+                    std::thread::sleep(backoff);
+                }
+            }
+        }
+    }
+    eprintln!("could not move {} to trash: {last_err}", path.display());
+    Err(TRASH_MOVE_ERROR.to_string())
+}
+
+/// Validates and moves a vault folder to the OS Trash using an injectable mover.
+/// Never falls back to permanent deletion.
+#[cfg(test)]
+fn delete_vault_with_mover<F>(path: &Path, mover: F) -> Result<(), String>
+where
+    F: FnMut(&Path) -> Result<(), String>,
+{
+    ensure_safe_non_symlink_dir(path)?;
+    move_vault_to_trash_with_retry(path, TRASH_MAX_ATTEMPTS, TRASH_RETRY_BACKOFF, mover)
+}
+
+/// Moves a vault folder to the OS Trash after verifying it is not `/`, `$HOME`, an ancestor
+/// of `$HOME`, or a symlink. Retries 3 times with 300 ms backoff and never falls back to
+/// permanent deletion.
 pub fn delete_vault(path: &Path) -> Result<(), String> {
     ensure_safe_non_symlink_dir(path)?;
-    remove_vault_dir_unverified(path)
+    move_vault_to_trash_with_retry(path, TRASH_MAX_ATTEMPTS, TRASH_RETRY_BACKOFF, |p| {
+        trash::delete(p).map_err(|e| e.to_string())
+    })
 }
 
 /// Deletes a departed vault only when its `.context/config.json` stamp matches `organization_id`.
@@ -242,13 +300,68 @@ mod tests {
         if let Some(home) = std::env::var_os("HOME") {
             assert!(delete_vault(Path::new(&home)).is_err());
         }
+        let not_a_dir = vault.join("hello.md");
+        assert_eq!(
+            delete_vault(&not_a_dir).unwrap_err(),
+            "selected path is not a folder"
+        );
         assert!(delete_departed_vault(&vault, "").is_err());
         assert_eq!(
             delete_departed_vault(&tmp.path().join("missing"), "org-x").unwrap(),
             0
         );
-        delete_vault(&vault).unwrap();
+        // Verify delete_vault_with_mover succeeds cleanly without permanent fallback.
+        let mut called = 0usize;
+        delete_vault_with_mover(&vault, |p| {
+            called += 1;
+            std::fs::remove_dir_all(p).map_err(|e| e.to_string())
+        })
+        .unwrap();
+        assert_eq!(called, 1);
         assert!(!vault.exists());
+    }
+
+    #[test]
+    fn delete_vault_retries_three_times_and_preserves_target_on_failure() {
+        let tmp = TempDir::new().unwrap();
+        let vault = tmp.path().join("v-retry");
+        std::fs::create_dir_all(&vault).unwrap();
+        let marker = vault.join("keep.md");
+        std::fs::write(&marker, "# Keep me\n").unwrap();
+
+        // Fails twice, succeeds on the 3rd attempt.
+        let mut attempts = 0usize;
+        delete_vault_with_mover(&vault, |_| {
+            attempts += 1;
+            if attempts < TRASH_MAX_ATTEMPTS {
+                Err(format!("transient failure {attempts}"))
+            } else {
+                Ok(())
+            }
+        })
+        .unwrap();
+        assert_eq!(attempts, 3);
+        assert!(marker.exists());
+
+        // Fails all 3 attempts: returns exact recovered 108-byte error and preserves target.
+        let mut fail_attempts = 0usize;
+        let err = delete_vault_with_mover(&vault, |_| {
+            fail_attempts += 1;
+            Err("trash daemon unavailable".to_string())
+        })
+        .unwrap_err();
+        assert_eq!(fail_attempts, 3);
+        assert_eq!(err.len(), 108);
+        assert_eq!(err, TRASH_MOVE_ERROR);
+        assert!(vault.is_dir());
+        assert_eq!(std::fs::read_to_string(&marker).unwrap(), "# Keep me\n");
+    }
+
+    #[test]
+    fn trash_retry_constants_match_recovered_evidence() {
+        assert_eq!(TRASH_MAX_ATTEMPTS, 3);
+        assert_eq!(TRASH_RETRY_BACKOFF, Duration::from_millis(300));
+        assert_eq!(TRASH_MOVE_ERROR.len(), 108);
     }
 
     #[cfg(unix)]
