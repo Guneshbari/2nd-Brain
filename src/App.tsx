@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
   ArrowUpDown,
   Bot,
@@ -28,17 +28,33 @@ import {
 import { AppStateProvider, useAppState } from "./state/appStore";
 import { VaultPicker } from "./components/VaultPicker";
 import { Editor } from "./components/Editor";
-import { SearchView } from "./components/SearchView";
-import { GraphView, DocumentViewer } from "./components/Viewers";
-import { AgentRunnerPanel } from "./components/AgentRunnerPanel";
 import { CommandPalette } from "./components/CommandPalette";
-import {
-  AccountSettingsDialog,
-  AuthDialog,
-  ShareDialog,
-  VaultSettingsDialog,
-} from "./components/Dialogs";
 import { ipc, TreeEntry } from "./api/ipc";
+
+const SearchView = lazy(() =>
+  import("./components/SearchView").then((m) => ({ default: m.SearchView }))
+);
+const GraphView = lazy(() =>
+  import("./components/GraphView").then((m) => ({ default: m.GraphView }))
+);
+const DocumentViewer = lazy(() =>
+  import("./components/Viewers").then((m) => ({ default: m.DocumentViewer }))
+);
+const AgentRunnerPanel = lazy(() =>
+  import("./components/AgentRunnerPanel").then((m) => ({ default: m.AgentRunnerPanel }))
+);
+const AuthDialog = lazy(() =>
+  import("./components/Dialogs").then((m) => ({ default: m.AuthDialog }))
+);
+const AccountSettingsDialog = lazy(() =>
+  import("./components/Dialogs").then((m) => ({ default: m.AccountSettingsDialog }))
+);
+const VaultSettingsDialog = lazy(() =>
+  import("./components/Dialogs").then((m) => ({ default: m.VaultSettingsDialog }))
+);
+const ShareDialog = lazy(() =>
+  import("./components/Dialogs").then((m) => ({ default: m.ShareDialog }))
+);
 
 const IGNORED_SEGMENTS = new Set([
   ".context",
@@ -603,15 +619,23 @@ const WorkspaceShell: React.FC = () => {
         </header>
 
         <div className="sb-viewport">
-          {activeView === "editor" && (
-            <Editor focusMode={focusMode} onToggleFocusMode={() => setFocusMode((f) => !f)} />
-          )}
-          {activeView === "search" && <SearchView />}
-          {activeView === "graph" && <GraphView />}
-          {activeView === "dashboard" && <DashboardView />}
-          {activeView === "agents" && <AgentRunnerPanel />}
-          {activeView === "skills" && <SkillsView />}
-          {activeView === "viewer" && activeFile && <DocumentViewer path={activeFile.path} />}
+          <Suspense
+            fallback={
+              <div className="editor-empty" style={{ fontSize: 13 }}>
+                Loading…
+              </div>
+            }
+          >
+            {activeView === "editor" && (
+              <Editor focusMode={focusMode} onToggleFocusMode={() => setFocusMode((f) => !f)} />
+            )}
+            {activeView === "search" && <SearchView />}
+            {activeView === "graph" && <GraphView />}
+            {activeView === "dashboard" && <DashboardView />}
+            {activeView === "agents" && <AgentRunnerPanel />}
+            {activeView === "skills" && <SkillsView />}
+            {activeView === "viewer" && activeFile && <DocumentViewer path={activeFile.path} />}
+          </Suspense>
         </div>
 
         {statusMessage && <footer className="sb-statusbar">{statusMessage}</footer>}
@@ -628,10 +652,12 @@ const WorkspaceShell: React.FC = () => {
           setNewName("");
         }}
       />
-      <AuthDialog />
-      <AccountSettingsDialog />
-      <VaultSettingsDialog />
-      <ShareDialog />
+      <Suspense fallback={null}>
+        <AuthDialog />
+        <AccountSettingsDialog />
+        <VaultSettingsDialog />
+        <ShareDialog />
+      </Suspense>
     </div>
   );
 };

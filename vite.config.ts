@@ -15,8 +15,28 @@ export default defineConfig({
       ignored: ["**/src-tauri/**"],
     },
   },
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks: {
+          react: ["react", "react-dom"],
+          codemirror: [
+            "@codemirror/commands",
+            "@codemirror/lang-markdown",
+            "@codemirror/language",
+            "@codemirror/search",
+            "@codemirror/state",
+            "@codemirror/view",
+          ],
+          yjs: ["yjs"],
+          icons: ["lucide-react"],
+        },
+      },
+    },
+  },
   test: {
     environment: "jsdom",
     globals: true,
+    setupFiles: ["./src/__tests__/setup.ts"],
   },
 });
