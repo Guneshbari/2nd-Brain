@@ -224,7 +224,7 @@ export const DataTable: React.FC<{
                   style={{
                     textAlign: "left",
                     padding: "6px 8px",
-                    borderBottom: "1px solid var(--benai-line, #e2e2e2)",
+                    borderBottom: "1px solid var(--sb-border-strong)",
                     fontWeight: 600,
                   }}
                 >
@@ -242,7 +242,7 @@ export const DataTable: React.FC<{
                     key={ci}
                     style={{
                       padding: "5px 8px",
-                      borderBottom: "1px solid var(--benai-line, #eee)",
+                      borderBottom: "1px solid var(--sb-divider)",
                     }}
                   >
                     {row[ci] ?? ""}
@@ -640,7 +640,7 @@ export const XlsxView: React.FC<{ path: string; text?: string | null; sheets?: P
   return (
     <div className="file-preview file-preview-xlsx" data-viewer="xlsx" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
       {sheets.length > 1 && (
-        <div className="file-sheet-tabs" style={{ display: "flex", gap: 6, padding: "8px 12px", borderBottom: "1px solid var(--benai-line, #e2e2e2)" }}>
+        <div className="file-sheet-tabs" style={{ display: "flex", gap: 6, padding: "8px 12px", borderBottom: "1px solid var(--sb-border)" }}>
           {sheets.map((s, idx) => (
             <button
               key={s.name + idx}

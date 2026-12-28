@@ -133,7 +133,13 @@ function buildNestedTree(entries: TreeEntry[], sortAsc: boolean): TreeNode[] {
   return root.children;
 }
 
-const FOLDER_COLORS = ["#8ea2ff", "#52c39d", "#c59bff", "#7bb6e8", "#e095a8"];
+const FOLDER_COLORS = [
+  "var(--sb-folder-1)",
+  "var(--sb-folder-2)",
+  "var(--sb-folder-3)",
+  "var(--sb-folder-4)",
+  "var(--sb-folder-5)",
+];
 
 const DashboardView: React.FC = () => {
   const [templates, setTemplates] = useState<string[]>([]);
@@ -397,6 +403,7 @@ const WorkspaceShell: React.FC = () => {
                 type="button"
                 className="sb-icon-btn sb-icon-btn-sm"
                 title="New Note"
+                aria-label="New Note"
                 onClick={() => {
                   setCreating("note");
                   setNewName("");
@@ -408,6 +415,7 @@ const WorkspaceShell: React.FC = () => {
                 type="button"
                 className="sb-icon-btn sb-icon-btn-sm"
                 title="New Folder"
+                aria-label="New Folder"
                 onClick={() => {
                   setCreating("folder");
                   setNewName("");
@@ -419,6 +427,7 @@ const WorkspaceShell: React.FC = () => {
                 type="button"
                 className="sb-icon-btn sb-icon-btn-sm"
                 title="Collapse All"
+                aria-label="Collapse All"
                 onClick={() => setExpanded({})}
               >
                 <ChevronsDownUp size={13} />
@@ -427,6 +436,8 @@ const WorkspaceShell: React.FC = () => {
                 type="button"
                 className="sb-icon-btn sb-icon-btn-sm"
                 title={sortAsc ? "Sort Z–A" : "Sort A–Z"}
+                aria-label={sortAsc ? "Sort Z–A" : "Sort A–Z"}
+                aria-pressed={!sortAsc}
                 onClick={() => setSortAsc((s) => !s)}
               >
                 <ArrowUpDown size={13} />
@@ -464,6 +475,7 @@ const WorkspaceShell: React.FC = () => {
                   className="sb-icon-btn sb-icon-btn-sm"
                   onClick={toggleTheme}
                   title="Toggle Theme"
+                  aria-label="Toggle Theme"
                 >
                   {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
                 </button>
@@ -472,6 +484,7 @@ const WorkspaceShell: React.FC = () => {
                   className="sb-icon-btn sb-icon-btn-sm"
                   onClick={() => setShowVaultSettings(true)}
                   title="Vault Settings"
+                  aria-label="Vault Settings"
                 >
                   <Sliders size={13} />
                 </button>
@@ -480,6 +493,7 @@ const WorkspaceShell: React.FC = () => {
                   className="sb-icon-btn sb-icon-btn-sm"
                   onClick={() => setShowShareDialog(true)}
                   title="Share"
+                  aria-label="Share"
                 >
                   <Share2 size={13} />
                 </button>
@@ -516,6 +530,8 @@ const WorkspaceShell: React.FC = () => {
               setSidebarOpen((o) => !o);
             }}
             title="Toggle Sidebar"
+            aria-label="Toggle Sidebar"
+            aria-pressed={sidebarOpen}
           >
             <PanelLeft size={15} />
           </button>
@@ -541,6 +557,7 @@ const WorkspaceShell: React.FC = () => {
                     type="button"
                     className="sb-tab-close"
                     title="Close Tab"
+                    aria-label={`Close ${displayNoteName(tab.name || tab.path)}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       closeTab(tab.path);
@@ -558,6 +575,7 @@ const WorkspaceShell: React.FC = () => {
             className="sb-icon-btn"
             onClick={() => setPaletteOpen(true)}
             title="Command Palette (Ctrl+K)"
+            aria-label="Command Palette"
           >
             <Search size={15} />
           </button>
@@ -567,6 +585,8 @@ const WorkspaceShell: React.FC = () => {
               className={`sb-icon-btn${focusMode ? " active" : ""}`}
               onClick={() => setFocusMode((f) => !f)}
               title={focusMode ? "Exit Focus Mode" : "Focus Mode"}
+              aria-label={focusMode ? "Exit Focus Mode" : "Focus Mode"}
+              aria-pressed={focusMode}
             >
               {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
             </button>
@@ -576,6 +596,7 @@ const WorkspaceShell: React.FC = () => {
             className="sb-icon-btn"
             onClick={() => setShowAccountSettings(true)}
             title="Settings"
+            aria-label="Settings"
           >
             <Settings size={15} />
           </button>
