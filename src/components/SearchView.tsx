@@ -1,14 +1,40 @@
-import React, { useState } from "react";
-import { Search } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Search, Tag, X } from "lucide-react";
+import { ipc } from "../api/ipc";
 import { useAppState } from "../state/appStore";
 
 export const SearchView: React.FC = () => {
-  const { searchQuery, searchResults, runSearch, selectFile } = useAppState();
+  const { searchQuery, searchResults, runSearch, selectFile, vault } = useAppState();
   const [input, setInput] = useState(searchQuery);
+  const [tags, setTags] = useState<string[]>([]);
+
+  useEffect(() => {
+    let cancelled = false;
+    ipc
+      .listTags(vault?.epoch ?? null)
+      .then((rows) => {
+        if (!cancelled && Array.isArray(rows)) setTags(rows.slice(0, 24));
+      })
+      .catch(() => {
+        if (!cancelled) setTags([]);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [vault?.epoch]);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      if (input !== searchQuery) {
+        void runSearch(input);
+      }
+    }, 180);
+    return () => clearTimeout(t);
+  }, [input, searchQuery, runSearch]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    runSearch(input);
+    void runSearch(input);
   };
 
   return (
@@ -29,14 +55,48 @@ export const SearchView: React.FC = () => {
             value={input}
             onChange={(e) => setInput(e.target.value)}
             placeholder="Search notes and files..."
-            style={{ paddingLeft: 36, height: 38 }}
+            style={{ paddingLeft: 36, paddingRight: input ? 32 : 12, height: 38 }}
             autoFocus
           />
+          {input && (
+            <button
+              type="button"
+              className="sb-icon-btn sb-icon-btn-sm"
+              aria-label="Clear search"
+              onClick={() => {
+                setInput("");
+                void runSearch("");
+              }}
+              style={{ position: "absolute", right: 6, top: "50%", transform: "translateY(-50%)" }}
+            >
+              <X size={13} />
+            </button>
+          )}
         </div>
         <button type="submit" className="sb-btn sb-btn-primary" style={{ height: 38, padding: "0 18px" }}>
           Search
         </button>
       </form>
+
+      {tags.length > 0 && (
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 16 }}>
+          {tags.map((tag) => (
+            <button
+              key={tag}
+              type="button"
+              className="sb-btn"
+              style={{ height: 26, padding: "0 10px", fontSize: 12 }}
+              onClick={() => {
+                const q = tag.startsWith("#") ? tag : `#${tag}`;
+                setInput(q);
+                void runSearch(q);
+              }}
+            >
+              <Tag size={11} /> {tag}
+            </button>
+          ))}
+        </div>
+      )}
 
       {searchResults.length > 0 && (
         <div className="sb-section-label" style={{ marginBottom: 8 }}>
