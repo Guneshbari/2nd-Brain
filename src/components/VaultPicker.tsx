@@ -1,10 +1,10 @@
 import React, { useState } from "react";
-import { FolderOpen, Plus } from "lucide-react";
+import { FolderOpen, Moon, Plus, Sun } from "lucide-react";
 import { useAppState } from "../state/appStore";
 import { ipc } from "../api/ipc";
 
 export const VaultPicker: React.FC = () => {
-  const { recentVaults, openVaultByPath, pickAndOpenVault } = useAppState();
+  const { recentVaults, openVaultByPath, pickAndOpenVault, theme, toggleTheme } = useAppState();
   const [newVaultName, setNewVaultName] = useState("");
   const [error, setError] = useState<string | null>(null);
 
@@ -24,6 +24,17 @@ export const VaultPicker: React.FC = () => {
 
   return (
     <div className="sb-picker-screen">
+      <button
+        type="button"
+        className="sb-btn sb-picker-theme-btn"
+        onClick={toggleTheme}
+        aria-label={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+        title={`Switch to ${theme === "dark" ? "light" : "dark"} mode`}
+      >
+        {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
+        <span>{theme === "dark" ? "Light" : "Dark"}</span>
+      </button>
+
       <div className="sb-picker-panel">
         <div className="sb-picker-brand">
           <img
@@ -31,7 +42,7 @@ export const VaultPicker: React.FC = () => {
             alt="2nd Brain"
             width={44}
             height={44}
-            style={{ borderRadius: 11 }}
+            style={{ borderRadius: 11, border: "1px solid var(--sb-border-strong)", flexShrink: 0 }}
           />
           <div>
             <h1 className="sb-picker-title">2nd Brain</h1>
@@ -50,7 +61,7 @@ export const VaultPicker: React.FC = () => {
         </button>
 
         <form onSubmit={(e) => void handleCreate(e)} style={{ marginBottom: 8 }}>
-          <div style={{ display: "flex", gap: 8 }}>
+          <div className="sb-picker-create-row">
             <input
               type="text"
               className="sb-input"
@@ -58,7 +69,7 @@ export const VaultPicker: React.FC = () => {
               value={newVaultName}
               onChange={(e) => setNewVaultName(e.target.value)}
             />
-            <button type="submit" className="sb-btn" style={{ height: 34 }}>
+            <button type="submit" className="sb-btn" style={{ height: 34, flexShrink: 0 }}>
               <Plus size={14} /> Create
             </button>
           </div>

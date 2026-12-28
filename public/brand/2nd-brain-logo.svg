@@ -1,39 +1,15 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 160" width="640" height="160" role="img" aria-label="2nd Brain">
-  <defs>
-    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#0f172a"/>
-      <stop offset="100%" stop-color="#1e293b"/>
-    </linearGradient>
-    <linearGradient id="accent" x1="0%" y1="0%" x2="100%" y2="100%">
-      <stop offset="0%" stop-color="#38bdf8"/>
-      <stop offset="50%" stop-color="#818cf8"/>
-      <stop offset="100%" stop-color="#34d399"/>
-    </linearGradient>
-  </defs>
   <g transform="translate(16,16) scale(0.25)">
-    <rect x="0" y="0" width="512" height="512" rx="112" fill="url(#bg)"/>
-    <g stroke="url(#accent)" stroke-width="18" stroke-linecap="round" opacity="0.9">
-      <line x1="168" y1="168" x2="256" y2="128"/>
-      <line x1="256" y1="128" x2="344" y2="168"/>
-      <line x1="168" y1="168" x2="256" y2="256"/>
-      <line x1="344" y1="168" x2="256" y2="256"/>
-      <line x1="168" y1="168" x2="148" y2="292"/>
-      <line x1="344" y1="168" x2="364" y2="292"/>
-      <line x1="148" y1="292" x2="256" y2="256"/>
-      <line x1="364" y1="292" x2="256" y2="256"/>
-      <line x1="148" y1="292" x2="212" y2="380"/>
-      <line x1="364" y1="292" x2="300" y2="380"/>
-      <line x1="212" y1="380" x2="300" y2="380"/>
-    </g>
-    <circle cx="256" cy="128" r="24" fill="#38bdf8"/>
-    <circle cx="168" cy="168" r="26" fill="#e2e8f0"/>
-    <circle cx="344" cy="168" r="26" fill="#e2e8f0"/>
-    <circle cx="148" cy="292" r="22" fill="#818cf8"/>
-    <circle cx="364" cy="292" r="22" fill="#34d399"/>
-    <circle cx="212" cy="380" r="24" fill="#e2e8f0"/>
-    <circle cx="300" cy="380" r="24" fill="#e2e8f0"/>
-    <circle cx="256" cy="256" r="38" fill="#0f172a" stroke="url(#accent)" stroke-width="14"/>
-    <circle cx="256" cy="256" r="14" fill="#f8fafc"/>
+    <rect x="0" y="0" width="512" height="512" rx="108" fill="#000000"/>
+    <path
+      d="M 256 178 C 228 152, 186 138, 132 138 L 132 346 C 186 346, 228 360, 256 388 C 284 360, 326 346, 380 346 L 380 138 C 326 138, 284 152, 256 178 Z"
+      fill="none"
+      stroke="#ffffff"
+      stroke-width="34"
+      stroke-linejoin="miter"
+      stroke-miterlimit="6"
+    />
+    <line x1="256" y1="178" x2="256" y2="388" stroke="#ffffff" stroke-width="34" stroke-linecap="butt"/>
   </g>
   <text x="168" y="88" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="60" font-weight="700" fill="currentColor" letter-spacing="-1.5">2nd Brain</text>
   <text x="170" y="122" font-family="Inter, system-ui, -apple-system, sans-serif" font-size="20" font-weight="500" fill="#64748b" letter-spacing="0.4">Local-first personal knowledge infrastructure</text>

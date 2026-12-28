@@ -61,9 +61,19 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [serverUrl, setServerUrlState] = useState<string>("");
   const [theme, setTheme] = useState<"light" | "dark">(() => {
+    try {
+      const saved = localStorage.getItem("cbk-theme");
+      if (saved === "light" || saved === "dark") return saved;
+    } catch {
+      // ignore
+    }
     const attr = document.documentElement.getAttribute("data-theme");
     return attr === "light" ? "light" : "dark";
   });
+
+  useEffect(() => {
+    document.documentElement.setAttribute("data-theme", theme);
+  }, [theme]);
   const [activeView, setActiveView] = useState<ActiveView>("editor");
   const [showAuthDialog, setShowAuthDialog] = useState(false);
   const [showAccountSettings, setShowAccountSettings] = useState(false);

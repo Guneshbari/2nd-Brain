@@ -381,14 +381,14 @@ input.sb-input,
   width: 30px;
   height: 30px;
   border-radius: var(--sb-r-md);
-  background: var(--sb-badge-bg);
-  color: var(--sb-badge-fg);
+  background: #000000;
+  color: #ffffff;
   display: flex;
   align-items: center;
   justify-content: center;
   flex-shrink: 0;
   overflow: hidden;
-  border: 1px solid var(--sb-border);
+  border: 1px solid var(--sb-border-strong);
 }
 
 .sb-vault-meta {
@@ -1197,13 +1197,26 @@ input.sb-input,
 /* ================= Vault Picker ================= */
 
 .sb-picker-screen {
+  position: relative;
   min-height: 100vh;
   width: 100%;
   display: flex;
   align-items: center;
   justify-content: center;
-  padding: 32px;
+  padding: 24px;
   background: var(--sb-sidebar);
+}
+
+.sb-picker-theme-btn {
+  position: fixed;
+  top: 16px;
+  right: 16px;
+  z-index: 10;
+}
+
+.sb-picker-create-row {
+  display: flex;
+  gap: 8px;
 }
 
 .sb-picker-panel {
@@ -1423,5 +1436,32 @@ input.sb-input,
 
   .sb-status-pill {
     display: none;
+  }
+}
+
+@media (max-width: 720px) {
+  .sb-sidebar {
+    position: fixed;
+    top: 0;
+    left: 0;
+    bottom: 0;
+    z-index: 40;
+    box-shadow: var(--sb-shadow-lg);
+  }
+
+  .sb-picker-panel {
+    padding: 24px 20px;
+  }
+
+  .sb-picker-create-row {
+    flex-direction: column;
+  }
+
+  .sb-editor-inner {
+    padding: 24px 18px 64px;
+  }
+
+  .sb-note-title {
+    font-size: 26px;
   }
 }
