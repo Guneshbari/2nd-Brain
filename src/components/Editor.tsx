@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Calendar, Link2, Plus, Save, Tag } from "lucide-react";
+import { Calendar, FileText, Link2, Maximize2, Minimize2, Plus, Save, Tag } from "lucide-react";
 import * as Y from "yjs";
 import { Annotation, ChangeSpec, EditorState, RangeSetBuilder } from "@codemirror/state";
 import {
@@ -114,7 +114,12 @@ function noteTitleFromPath(relPath: string): string {
  * - Remounts only when `activeFile.path`, `docId`, or `epoch` changes (never on
  *   `noteContent` updates such as post-save refreshes).
  */
-export const Editor: React.FC = () => {
+interface EditorProps {
+  focusMode?: boolean;
+  onToggleFocusMode?: () => void;
+}
+
+export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocusMode }) => {
   const { vault, activeFile, noteContent, saveCurrentNote, selectFile, tree } = useAppState();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -125,6 +130,7 @@ export const Editor: React.FC = () => {
   const [dirty, setDirty] = useState(false);
   const [backlinks, setBacklinks] = useState<Array<{ id?: string; path?: string; title?: string }>>([]);
   const [showBacklinks, setShowBacklinks] = useState(false);
+  const [stats, setStats] = useState({ words: 0, chars: 0 });
 
   // Keep latest noteContent available at mount time without triggering remounts on change.
   initialContentRef.current = noteContent;
@@ -281,6 +287,11 @@ export const Editor: React.FC = () => {
             if (fromYSync) return;
             const next = update.state.doc.toString();
             setDirty(true);
+            const trimmed = next.trim();
+            setStats({
+              words: trimmed ? trimmed.split(/\s+/).length : 0,
+              chars: next.length,
+            });
             ydoc.transact(() => applyTextDiff(yText, next), localToken);
           }),
           EditorView.theme({
@@ -293,6 +304,11 @@ export const Editor: React.FC = () => {
       viewRef.current = new EditorView({ state, parent: hostRef.current });
       suppressYUpdate = false;
       setDirty(false);
+      const trimmed = initialText.trim();
+      setStats({
+        words: trimmed ? trimmed.split(/\s+/).length : 0,
+        chars: initialText.length,
+      });
     };
 
     (async () => {
@@ -336,22 +352,31 @@ export const Editor: React.FC = () => {
   if (!activeFile) {
     return (
       <div className="sb-empty-state">
-        <div style={{ fontSize: 16, fontWeight: 600, color: "var(--sb-text)" }}>
-          No note open
+        <div className="sb-empty-icon">
+          <FileText size={20} />
         </div>
-        <div style={{ fontSize: 13, maxWidth: 320 }}>
-          Select a note from the sidebar or use Search to open a document.
+        <div style={{ fontSize: 15.5, fontWeight: 600, color: "var(--sb-text)" }}>
+          No note selected
+        </div>
+        <div style={{ fontSize: 13, maxWidth: 320, lineHeight: 1.5 }}>
+          Choose a document from the sidebar, create a new note, or press Ctrl+K to jump anywhere.
         </div>
       </div>
     );
   }
 
+  const folderParts = activeFile.path.split(/[\\/]/).slice(0, -1);
+
   return (
-    <div className="sb-editor-wrap">
+    <div className={`sb-editor-wrap${focusMode ? " focus" : ""}`}>
       <div className="sb-editor-inner">
+        {folderParts.length > 0 && (
+          <div className="sb-breadcrumbs">{folderParts.join(" / ")}</div>
+        )}
+
         <h1 className="sb-note-title">
           {noteTitleFromPath(activeFile.path)}
-          {dirty ? <span style={{ color: "var(--sb-accent)", marginLeft: 8 }}>•</span> : null}
+          {dirty ? <span className="sb-dirty-dot" title="Unsaved changes" /> : null}
         </h1>
 
         <div className="sb-chip-row">
@@ -364,6 +389,18 @@ export const Editor: React.FC = () => {
           <button type="button" className="sb-chip" title="Add date">
             <Calendar size={12} /> Add date
           </button>
+          <span className="sb-chip-spacer" />
+          {onToggleFocusMode && (
+            <button
+              type="button"
+              className="sb-chip"
+              onClick={onToggleFocusMode}
+              title={focusMode ? "Exit Focus Mode" : "Focus Mode"}
+            >
+              {focusMode ? <Minimize2 size={12} /> : <Maximize2 size={12} />}
+              {focusMode ? "Exit focus" : "Focus"}
+            </button>
+          )}
           <button
             type="button"
             className="sb-chip save"
@@ -375,6 +412,13 @@ export const Editor: React.FC = () => {
         </div>
 
         <div ref={hostRef} className="sb-cm-host" style={{ flex: 1, minHeight: 320 }} />
+
+        <div className="sb-editor-meta-footer">
+          <span>{dirty ? "Unsaved changes" : "Saved"}</span>
+          <span>
+            {stats.words} {stats.words === 1 ? "word" : "words"} · {stats.chars} chars
+          </span>
+        </div>
       </div>
 
       <button
@@ -388,11 +432,11 @@ export const Editor: React.FC = () => {
 
       {showBacklinks && (
         <div className="sb-backlinks-popover">
-          <div style={{ fontSize: 11, fontWeight: 600, color: "var(--sb-muted)", padding: "4px 6px" }}>
-            BACKLINKS
+          <div className="sb-section-label" style={{ padding: "4px 8px 6px" }}>
+            Backlinks
           </div>
           {backlinks.length === 0 ? (
-            <div style={{ fontSize: 12, color: "var(--sb-muted)", padding: "6px" }}>
+            <div style={{ fontSize: 12.5, color: "var(--sb-muted)", padding: "6px 8px" }}>
               No notes link here yet.
             </div>
           ) : (
@@ -402,7 +446,7 @@ export const Editor: React.FC = () => {
                 type="button"
                 className="sb-tree-row"
                 onClick={() => {
-                  const found = tree.find((t) => t.path === bl.path);
+                  const found = (tree ?? []).find((t) => t.path === bl.path);
                   if (found) void selectFile(found);
                   setShowBacklinks(false);
                 }}

@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from "react";
 import { Channel } from "@tauri-apps/api/core";
-import { Play, Square, RefreshCw } from "lucide-react";
+import { Play, RefreshCw, Square } from "lucide-react";
 import { ipc } from "../api/ipc";
 import { useAppState } from "../state/appStore";
 
@@ -38,55 +38,80 @@ export const AgentRunnerPanel: React.FC = () => {
   };
 
   return (
-    <div className="dashboard-agent-dialog" style={{ padding: 20 }}>
-      <div className="dashboard-agent-heading" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12 }}>
-        <h2 style={{ margin: 0 }}>Agent Runner</h2>
-        <button type="button" onClick={refreshAgents} style={{ display: "flex", alignItems: "center", gap: 4 }}>
-          <RefreshCw size={14} /> Detect CLIs
+    <div className="sb-page">
+      <div className="sb-page-header">
+        <div>
+          <h2 className="sb-page-title">Agents</h2>
+          <p className="sb-page-subtitle">
+            Run local CLI agents scoped to the active vault directory.
+          </p>
+        </div>
+        <button type="button" className="sb-btn" onClick={refreshAgents}>
+          <RefreshCw size={13} /> Detect CLIs
         </button>
       </div>
 
-      <div style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+      <div className="sb-pill-row">
         {agents.length === 0 ? (
-          <span style={{ opacity: 0.7, fontSize: 13 }}>No agent CLIs detected (or stubbed in Phase 3B).</span>
+          <span style={{ color: "var(--sb-muted)", fontSize: 13 }}>
+            No agent CLIs detected on this machine.
+          </span>
         ) : (
           agents.map((a) => (
             <button
               key={a.id}
               type="button"
               onClick={() => setSelectedAgent(a.id)}
-              className="dashboard-agent-status-pill"
-              style={{ fontWeight: selectedAgent === a.id ? 700 : 400 }}
+              className={`sb-agent-pill${selectedAgent === a.id ? " active" : ""}`}
             >
-              {a.name} ({a.available ? "ready" : "missing"})
+              <span className={`sb-dot${a.available ? " ready" : ""}`} />
+              <span>{a.name}</span>
+              <span style={{ fontSize: 11, color: "var(--sb-muted)" }}>
+                {a.available ? "ready" : "missing"}
+              </span>
             </button>
           ))
         )}
       </div>
 
-      <form onSubmit={handleRun} className="dashboard-agent-composer" style={{ display: "flex", gap: 8, marginBottom: 12 }}>
+      <form onSubmit={(e) => void handleRun(e)} style={{ display: "flex", gap: 8 }}>
         <input
           type="text"
+          className="sb-input"
           value={prompt}
           onChange={(e) => setPrompt(e.target.value)}
           placeholder="Ask Claude Code or Codex to work in this vault..."
-          style={{ flex: 1, padding: "8px 10px" }}
+          style={{ height: 38 }}
         />
         {runningId ? (
-          <button type="button" onClick={() => ipc.cancelAgent(runningId)} className="dashboard-agent-stop">
-            <Square size={14} /> Stop
+          <button
+            type="button"
+            className="sb-btn sb-btn-danger"
+            onClick={() => void ipc.cancelAgent(runningId)}
+            style={{ height: 38, padding: "0 16px" }}
+          >
+            <Square size={13} /> Stop
           </button>
         ) : (
-          <button type="submit" className="btn-primary" style={{ display: "flex", alignItems: "center", gap: 4 }}>
-            <Play size={14} /> Run
+          <button
+            type="submit"
+            className="sb-btn sb-btn-primary"
+            disabled={!prompt.trim() || !vault}
+            style={{ height: 38, padding: "0 18px" }}
+          >
+            <Play size={13} /> Run
           </button>
         )}
       </form>
 
-      <div className="dashboard-agent-output" style={{ maxHeight: 320, overflow: "auto", fontFamily: "monospace", fontSize: 12 }}>
-        {events.map((ev, i) => (
-          <div key={i}>{ev}</div>
-        ))}
+      <div className="sb-terminal">
+        {events.length === 0 ? (
+          <span style={{ color: "var(--sb-muted)" }}>
+            Execution output will stream here when an agent run starts.
+          </span>
+        ) : (
+          events.map((ev, i) => <div key={i}>{ev}</div>)
+        )}
       </div>
     </div>
   );

@@ -10,10 +10,10 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
-  Home,
-  KeyRound,
   LayoutDashboard,
-  Monitor,
+  Maximize2,
+  Minimize2,
+  Moon,
   Network,
   PanelLeft,
   Search,
@@ -31,6 +31,7 @@ import { Editor } from "./components/Editor";
 import { SearchView } from "./components/SearchView";
 import { GraphView, DocumentViewer } from "./components/Viewers";
 import { AgentRunnerPanel } from "./components/AgentRunnerPanel";
+import { CommandPalette } from "./components/CommandPalette";
 import {
   AccountSettingsDialog,
   AuthDialog,
@@ -64,7 +65,7 @@ function displayNoteName(pathOrName: string): string {
 function shortenVaultPath(fullPath: string): string {
   const homeMatch = fullPath.match(/^\/home\/[^/]+(.*)$/);
   const short = homeMatch ? homeMatch[1] || "/" : fullPath;
-  return short.length > 34 ? short.slice(0, 31) + "..." : short;
+  return short.length > 32 ? short.slice(0, 29) + "..." : short;
 }
 
 interface TreeNode {
@@ -132,7 +133,7 @@ function buildNestedTree(entries: TreeEntry[], sortAsc: boolean): TreeNode[] {
   return root.children;
 }
 
-const FOLDER_COLORS = ["#d99b66", "#4db380", "#8b7cf6", "#5ea1d7", "#d47d99"];
+const FOLDER_COLORS = ["#8ea2ff", "#52c39d", "#c59bff", "#7bb6e8", "#e095a8"];
 
 const DashboardView: React.FC = () => {
   const [templates, setTemplates] = useState<string[]>([]);
@@ -144,23 +145,19 @@ const DashboardView: React.FC = () => {
   }, []);
 
   return (
-    <div style={{ padding: 28, maxWidth: 960, margin: "0 auto" }}>
-      <h2 style={{ margin: "0 0 6px", fontSize: 22 }}>Dashboards</h2>
-      <p style={{ fontSize: 13, color: "var(--sb-muted)", marginBottom: 20 }}>
-        {templates.length} built-in dashboard templates available.
-      </p>
-      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(200px, 1fr))", gap: 12 }}>
+    <div className="sb-page">
+      <div className="sb-page-header">
+        <div>
+          <h2 className="sb-page-title">Dashboards</h2>
+          <p className="sb-page-subtitle">
+            {templates.length} built-in dashboard templates available in this workspace.
+          </p>
+        </div>
+      </div>
+      <div className="sb-list-grid">
         {templates.slice(0, 12).map((t) => (
-          <div
-            key={t}
-            style={{
-              background: "var(--sb-surface)",
-              border: "1px solid var(--sb-border)",
-              borderRadius: 10,
-              padding: 12,
-            }}
-          >
-            <div style={{ fontSize: 12.5, fontWeight: 600 }}>{t}</div>
+          <div key={t} className="sb-list-tile">
+            {t}
           </div>
         ))}
       </div>
@@ -175,21 +172,16 @@ const SkillsView: React.FC = () => {
   }, []);
 
   return (
-    <div style={{ padding: 28, maxWidth: 900, margin: "0 auto" }}>
-      <h2 style={{ margin: "0 0 6px", fontSize: 22 }}>Skills Sync</h2>
-      <p style={{ fontSize: 13, color: "var(--sb-muted)" }}>
-        Detected {targets.length} skill target locations.
-      </p>
-      <pre
-        style={{
-          fontSize: 12,
-          background: "var(--sb-surface)",
-          border: "1px solid var(--sb-border)",
-          borderRadius: 8,
-          padding: 14,
-          overflow: "auto",
-        }}
-      >
+    <div className="sb-page">
+      <div className="sb-page-header">
+        <div>
+          <h2 className="sb-page-title">Skills</h2>
+          <p className="sb-page-subtitle">
+            Detected {targets.length} local skill target location{targets.length === 1 ? "" : "s"}.
+          </p>
+        </div>
+      </div>
+      <pre className="sb-terminal" style={{ marginTop: 0 }}>
         {JSON.stringify(targets, null, 2)}
       </pre>
     </div>
@@ -209,8 +201,8 @@ const WorkspaceShell: React.FC = () => {
     createNoteInVault,
     createFolderInVault,
     pickAndOpenVault,
+    theme,
     toggleTheme,
-    setShowAuthDialog,
     setShowAccountSettings,
     setShowVaultSettings,
     setShowShareDialog,
@@ -218,19 +210,28 @@ const WorkspaceShell: React.FC = () => {
   } = useAppState();
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
+  const [focusMode, setFocusMode] = useState(false);
+  const [paletteOpen, setPaletteOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
   const [sortAsc, setSortAsc] = useState(true);
   const [creating, setCreating] = useState<"note" | "folder" | null>(null);
   const [newName, setNewName] = useState("");
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        setPaletteOpen((open) => !open);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, []);
+
   const nestedTree = useMemo(() => buildNestedTree(tree, sortAsc), [tree, sortAsc]);
 
   const toggleFolder = (path: string) => {
     setExpanded((prev) => ({ ...prev, [path]: !prev[path] }));
-  };
-
-  const collapseAll = () => {
-    setExpanded({});
   };
 
   const handleCreateSubmit = async (e: React.FormEvent) => {
@@ -262,9 +263,10 @@ const WorkspaceShell: React.FC = () => {
   }
 
   const vaultName = vault.name || vault.path.split("/").pop() || "Vault";
+  const showSidebar = sidebarOpen && !focusMode;
 
-  const renderNodes = (nodes: TreeNode[], depth: number): React.ReactNode => {
-    return nodes.map((node, idx) => {
+  const renderNodes = (nodes: TreeNode[], depth: number): React.ReactNode =>
+    nodes.map((node, idx) => {
       const padLeft = 8 + depth * 14;
       if (node.isDir) {
         const isOpen = !!expanded[node.path];
@@ -279,9 +281,9 @@ const WorkspaceShell: React.FC = () => {
               title={node.path}
             >
               {isOpen ? (
-                <ChevronDown size={13} style={{ flexShrink: 0, opacity: 0.6 }} />
+                <ChevronDown size={13} style={{ flexShrink: 0, opacity: 0.55 }} />
               ) : (
-                <ChevronRight size={13} style={{ flexShrink: 0, opacity: 0.6 }} />
+                <ChevronRight size={13} style={{ flexShrink: 0, opacity: 0.55 }} />
               )}
               {isOpen ? (
                 <FolderOpen size={14} style={{ flexShrink: 0, color }} />
@@ -300,91 +302,134 @@ const WorkspaceShell: React.FC = () => {
           key={node.path}
           type="button"
           className={`sb-tree-row${isActive ? " active" : ""}`}
-          style={{ paddingLeft: padLeft + 16 }}
+          style={{ paddingLeft: padLeft + 17 }}
           onClick={() => node.entry && void selectFile(node.entry)}
           title={node.path}
         >
-          <FileText size={14} style={{ flexShrink: 0, opacity: isActive ? 0.95 : 0.6 }} />
+          <FileText size={13} style={{ flexShrink: 0, opacity: isActive ? 0.95 : 0.5 }} />
           <span className="sb-tree-label">{displayNoteName(node.name)}</span>
         </button>
       );
     });
-  };
 
   return (
     <div className="sb-shell">
-      {sidebarOpen && (
-        <aside className="sb-sidebar">
+      {showSidebar && (
+        <aside className="sb-sidebar" aria-label="Workspace sidebar">
           <button
             type="button"
             className="sb-vault-header"
-            onClick={pickAndOpenVault}
+            onClick={() => void pickAndOpenVault()}
             title="Switch Vault"
           >
             <span className="sb-vault-badge">
-              <KeyRound size={15} />
+              <img src="/brand/2nd-brain-mark.svg" alt="" width={28} height={28} />
             </span>
             <span className="sb-vault-meta">
               <span className="sb-vault-name">
                 <span>{vaultName}</span>
-                <ChevronDown size={13} style={{ opacity: 0.6 }} />
+                <ChevronDown size={13} style={{ opacity: 0.55 }} />
               </span>
               <span className="sb-vault-path">{shortenVaultPath(vault.path)}</span>
             </span>
           </button>
 
-          <div className="sb-section">
-            <div className="sb-section-label">Home</div>
+          <button
+            type="button"
+            className="sb-quick-search"
+            onClick={() => setPaletteOpen(true)}
+            title="Command Palette (Ctrl+K)"
+          >
+            <Search size={13} />
+            <span className="sb-quick-search-label">Quick jump…</span>
+            <kbd className="sb-kbd">⌘K</kbd>
+          </button>
+
+          <nav className="sb-nav" aria-label="Primary navigation">
             <button
               type="button"
-              className="sb-home-btn"
+              className={`sb-nav-item${activeView === "editor" ? " active" : ""}`}
               onClick={() => setActiveView("editor")}
             >
-              <Home size={14} style={{ opacity: 0.7 }} />
-              <span>Set a home</span>
+              <FileText size={14} /> Notes
             </button>
-          </div>
+            <button
+              type="button"
+              className={`sb-nav-item${activeView === "search" ? " active" : ""}`}
+              onClick={() => setActiveView("search")}
+            >
+              <Search size={14} /> Search
+            </button>
+            <button
+              type="button"
+              className={`sb-nav-item${activeView === "graph" ? " active" : ""}`}
+              onClick={() => setActiveView("graph")}
+            >
+              <Network size={14} /> Graph
+            </button>
+            <button
+              type="button"
+              className={`sb-nav-item${activeView === "dashboard" ? " active" : ""}`}
+              onClick={() => setActiveView("dashboard")}
+            >
+              <LayoutDashboard size={14} /> Dashboards
+            </button>
+            <button
+              type="button"
+              className={`sb-nav-item${activeView === "agents" ? " active" : ""}`}
+              onClick={() => setActiveView("agents")}
+            >
+              <Bot size={14} /> Agents
+            </button>
+            <button
+              type="button"
+              className={`sb-nav-item${activeView === "skills" ? " active" : ""}`}
+              onClick={() => setActiveView("skills")}
+            >
+              <Sparkles size={14} /> Skills
+            </button>
+          </nav>
 
           <div className="sb-notes-header">
-            <span className="sb-section-label">Notes</span>
+            <span className="sb-section-label">Files</span>
             <div className="sb-icon-actions">
               <button
                 type="button"
-                className="sb-icon-btn"
+                className="sb-icon-btn sb-icon-btn-sm"
                 title="New Note"
                 onClick={() => {
                   setCreating("note");
                   setNewName("");
                 }}
               >
-                <FilePlus size={14} />
+                <FilePlus size={13} />
               </button>
               <button
                 type="button"
-                className="sb-icon-btn"
+                className="sb-icon-btn sb-icon-btn-sm"
                 title="New Folder"
                 onClick={() => {
                   setCreating("folder");
                   setNewName("");
                 }}
               >
-                <FolderPlus size={14} />
+                <FolderPlus size={13} />
               </button>
               <button
                 type="button"
-                className="sb-icon-btn"
+                className="sb-icon-btn sb-icon-btn-sm"
                 title="Collapse All"
-                onClick={collapseAll}
+                onClick={() => setExpanded({})}
               >
-                <ChevronsDownUp size={14} />
+                <ChevronsDownUp size={13} />
               </button>
               <button
                 type="button"
-                className="sb-icon-btn"
+                className="sb-icon-btn sb-icon-btn-sm"
                 title={sortAsc ? "Sort Z–A" : "Sort A–Z"}
                 onClick={() => setSortAsc((s) => !s)}
               >
-                <ArrowUpDown size={14} />
+                <ArrowUpDown size={13} />
               </button>
             </div>
           </div>
@@ -407,109 +452,57 @@ const WorkspaceShell: React.FC = () => {
 
           <div className="sb-tree">{renderNodes(nestedTree, 0)}</div>
 
-          <div className="sb-utility-bar">
-            <div className="sb-icon-actions">
-              <button
-                type="button"
-                className={`sb-icon-btn${activeView === "search" ? " active" : ""}`}
-                onClick={() => setActiveView("search")}
-                title="Search"
-              >
-                <Search size={14} />
-              </button>
-              <button
-                type="button"
-                className={`sb-icon-btn${activeView === "graph" ? " active" : ""}`}
-                onClick={() => setActiveView("graph")}
-                title="Graph"
-              >
-                <Network size={14} />
-              </button>
-              <button
-                type="button"
-                className={`sb-icon-btn${activeView === "dashboard" ? " active" : ""}`}
-                onClick={() => setActiveView("dashboard")}
-                title="Dashboards"
-              >
-                <LayoutDashboard size={14} />
-              </button>
-              <button
-                type="button"
-                className={`sb-icon-btn${activeView === "agents" ? " active" : ""}`}
-                onClick={() => setActiveView("agents")}
-                title="Agents"
-              >
-                <Bot size={14} />
-              </button>
-              <button
-                type="button"
-                className={`sb-icon-btn${activeView === "skills" ? " active" : ""}`}
-                onClick={() => setActiveView("skills")}
-                title="Skills"
-              >
-                <Sparkles size={14} />
-              </button>
+          <div className="sb-sidebar-footer">
+            <div className="sb-footer-row">
+              <span className="sb-status-pill">
+                <span className="sb-status-dot" />
+                Local only
+              </span>
+              <div className="sb-icon-actions">
+                <button
+                  type="button"
+                  className="sb-icon-btn sb-icon-btn-sm"
+                  onClick={toggleTheme}
+                  title="Toggle Theme"
+                >
+                  {theme === "dark" ? <Sun size={13} /> : <Moon size={13} />}
+                </button>
+                <button
+                  type="button"
+                  className="sb-icon-btn sb-icon-btn-sm"
+                  onClick={() => setShowVaultSettings(true)}
+                  title="Vault Settings"
+                >
+                  <Sliders size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="sb-icon-btn sb-icon-btn-sm"
+                  onClick={() => setShowShareDialog(true)}
+                  title="Share"
+                >
+                  <Share2 size={13} />
+                </button>
+              </div>
             </div>
-            <div className="sb-icon-actions">
-              <button type="button" className="sb-icon-btn" onClick={toggleTheme} title="Toggle Theme">
-                <Sun size={14} />
-              </button>
-              <button
-                type="button"
-                className="sb-icon-btn"
-                onClick={() => setShowVaultSettings(true)}
-                title="Vault Settings"
-              >
-                <Sliders size={14} />
-              </button>
-              <button
-                type="button"
-                className="sb-icon-btn"
-                onClick={() => setShowShareDialog(true)}
-                title="Share"
-              >
-                <Share2 size={14} />
-              </button>
-            </div>
-          </div>
 
-          <div className="sb-sync-banner">
-            <span style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-              <Monitor size={13} style={{ opacity: 0.7 }} />
-              On this device only
-            </span>
-            <button type="button" className="sb-sync-btn" onClick={() => setShowAuthDialog(true)}>
-              Turn on sync
+            <button
+              type="button"
+              className="sb-account-btn"
+              onClick={() => setShowAccountSettings(true)}
+              title="Account & App Settings"
+            >
+              <span className="sb-avatar">
+                <User size={13} />
+              </span>
+              <span style={{ minWidth: 0, flex: 1 }}>
+                <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--sb-text)" }}>
+                  2nd Brain
+                </div>
+                <div style={{ fontSize: 11, color: "var(--sb-muted)" }}>Account &amp; settings</div>
+              </span>
             </button>
           </div>
-
-          <button
-            type="button"
-            className="sb-account-footer"
-            onClick={() => setShowAccountSettings(true)}
-            title="Account Settings"
-          >
-            <span
-              style={{
-                width: 26,
-                height: 26,
-                borderRadius: 999,
-                background: "var(--sb-surface-2)",
-                display: "inline-flex",
-                alignItems: "center",
-                justifyContent: "center",
-                color: "var(--sb-muted)",
-              }}
-            >
-              <User size={14} />
-            </span>
-            <span style={{ minWidth: 0, flex: 1 }}>
-              <div style={{ fontSize: 12.5, fontWeight: 600, color: "var(--sb-text)" }}>
-                {vaultName}
-              </div>
-              <div style={{ fontSize: 11, color: "var(--sb-muted)" }}>Local · not synced</div>
-            </span>
-          </button>
         </aside>
       )}
 
@@ -518,21 +511,16 @@ const WorkspaceShell: React.FC = () => {
           <button
             type="button"
             className="sb-icon-btn"
-            onClick={() => setSidebarOpen((o) => !o)}
+            onClick={() => {
+              if (focusMode) setFocusMode(false);
+              setSidebarOpen((o) => !o);
+            }}
             title="Toggle Sidebar"
           >
             <PanelLeft size={15} />
           </button>
-          <button
-            type="button"
-            className={`sb-icon-btn${activeView === "search" ? " active" : ""}`}
-            onClick={() => setActiveView("search")}
-            title="Search Notes"
-          >
-            <Search size={15} />
-          </button>
 
-          <div className="sb-tabs">
+          <div className="sb-tabs" role="tablist" aria-label="Open documents">
             {openTabs.map((tab) => {
               const isTabActive = activeFile?.path === tab.path && activeView === "editor";
               return (
@@ -540,14 +528,15 @@ const WorkspaceShell: React.FC = () => {
                   key={tab.path}
                   className={`sb-tab${isTabActive ? " active" : ""}`}
                   onClick={() => void selectFile(tab)}
-                  role="button"
+                  role="tab"
+                  aria-selected={isTabActive}
                   tabIndex={0}
                   onKeyDown={(e) => {
                     if (e.key === "Enter") void selectFile(tab);
                   }}
                 >
-                  <FileText size={13} style={{ opacity: 0.65 }} />
-                  <span>{displayNoteName(tab.name || tab.path)}</span>
+                  <FileText size={12} style={{ opacity: 0.65, flexShrink: 0 }} />
+                  <span className="sb-tab-title">{displayNoteName(tab.name || tab.path)}</span>
                   <button
                     type="button"
                     className="sb-tab-close"
@@ -557,25 +546,31 @@ const WorkspaceShell: React.FC = () => {
                       closeTab(tab.path);
                     }}
                   >
-                    <X size={12} />
+                    <X size={11} />
                   </button>
                 </div>
               );
             })}
           </div>
 
-          <span className="sb-status-pill">
-            <span className="sb-status-dot" />
-            Local only
-          </span>
           <button
             type="button"
-            className={`sb-icon-btn${activeView === "graph" ? " active" : ""}`}
-            onClick={() => setActiveView("graph")}
-            title="Graph View"
+            className="sb-icon-btn"
+            onClick={() => setPaletteOpen(true)}
+            title="Command Palette (Ctrl+K)"
           >
-            <Network size={15} />
+            <Search size={15} />
           </button>
+          {activeView === "editor" && activeFile && (
+            <button
+              type="button"
+              className={`sb-icon-btn${focusMode ? " active" : ""}`}
+              onClick={() => setFocusMode((f) => !f)}
+              title={focusMode ? "Exit Focus Mode" : "Focus Mode"}
+            >
+              {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
+            </button>
+          )}
           <button
             type="button"
             className="sb-icon-btn"
@@ -586,8 +581,10 @@ const WorkspaceShell: React.FC = () => {
           </button>
         </header>
 
-        <div style={{ flex: 1, minHeight: 0, overflow: "auto" }}>
-          {activeView === "editor" && <Editor />}
+        <div className="sb-viewport">
+          {activeView === "editor" && (
+            <Editor focusMode={focusMode} onToggleFocusMode={() => setFocusMode((f) => !f)} />
+          )}
           {activeView === "search" && <SearchView />}
           {activeView === "graph" && <GraphView />}
           {activeView === "dashboard" && <DashboardView />}
@@ -599,6 +596,17 @@ const WorkspaceShell: React.FC = () => {
         {statusMessage && <footer className="sb-statusbar">{statusMessage}</footer>}
       </main>
 
+      <CommandPalette
+        open={paletteOpen}
+        onClose={() => setPaletteOpen(false)}
+        onToggleFocusMode={() => setFocusMode((f) => !f)}
+        onNewNote={() => {
+          setSidebarOpen(true);
+          setFocusMode(false);
+          setCreating("note");
+          setNewName("");
+        }}
+      />
       <AuthDialog />
       <AccountSettingsDialog />
       <VaultSettingsDialog />
