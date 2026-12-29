@@ -82,32 +82,17 @@ function formatBytes(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-type DashboardCategory = "All styles" | "Minimal" | "Agents OS" | "Colorful" | "Dark";
-
-const BUNDLED_DASHBOARDS: Array<{
-  file: string;
-  name: string;
-  category: Exclude<DashboardCategory, "All styles">;
-}> = [
-  { file: "orbit-agentic-os.html", name: "Orbit Agents OS", category: "Agents OS" },
-  { file: "meridian-agentic-os.html", name: "Meridian Agents OS", category: "Agents OS" },
-  { file: "cosmos-agentic-os.html", name: "Cosmos Agents OS", category: "Agents OS" },
-  { file: "sales-os.html", name: "Sales OS", category: "Agents OS" },
-  { file: "marketing-os.html", name: "Marketing OS", category: "Agents OS" },
-  { file: "tabler.html", name: "Tabler", category: "Minimal" },
-  { file: "paper-dashboard.html", name: "Paper Dashboard", category: "Minimal" },
-  { file: "light-bootstrap-dashboard.html", name: "Light Bootstrap", category: "Minimal" },
-  { file: "plainadmin.html", name: "PlainAdmin", category: "Minimal" },
-  { file: "adminkit.html", name: "AdminKit", category: "Minimal" },
-  { file: "material-dashboard-v3.html", name: "Material Dashboard", category: "Colorful" },
-  { file: "argon-dashboard.html", name: "Argon", category: "Colorful" },
-  { file: "sneat-html-admin-template-free.html", name: "Sneat", category: "Colorful" },
-  { file: "materio-bootstrap-html-admin-template-free.html", name: "Materio", category: "Colorful" },
-  { file: "mazer.html", name: "Mazer", category: "Colorful" },
-  { file: "AdminLTE.html", name: "AdminLTE", category: "Colorful" },
-  { file: "black-dashboard.html", name: "Black Dashboard", category: "Dark" },
-  { file: "corona-free-dark-bootstrap-admin-template.html", name: "Corona", category: "Dark" },
-];
+import {
+  ACCENT_PRESETS,
+  type EditorFontId,
+  type FontScaleId,
+} from "../lib/themePrefs";
+import {
+  BUILT_IN_DASHBOARDS,
+  DashboardThumbnail,
+  setActiveDashboardId,
+  type DashboardCategory,
+} from "./BuiltInDashboards";
 
 type AccountTab = "profile" | "appearance" | "vaults" | "about";
 
@@ -117,8 +102,6 @@ export const AccountSettingsDialog: React.FC = () => {
   const {
     showAccountSettings,
     setShowAccountSettings,
-    themeMode,
-    setThemeMode,
     recentVaults,
     openVaultByPath,
     pickAndOpenVault,
@@ -216,18 +199,14 @@ export const AccountSettingsDialog: React.FC = () => {
 
         {tab === "appearance" && (
           <div className="sb-settings-stack">
-            <div>
-              <span className="sb-field-label">Theme</span>
-              <p className="sb-settings-help">
-                Follow your OS theme or pin Dark or Light mode.
-              </p>
-              <ThemeModeSelector mode={themeMode} onChange={setThemeMode} />
-            </div>
+            <h2 className="sb-settings-heading">Appearance</h2>
+            <ThemeCustomizer />
           </div>
         )}
 
         {tab === "vaults" && (
           <div className="sb-settings-stack">
+            <h2 className="sb-settings-heading">Vaults</h2>
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
               <span className="sb-field-label" style={{ margin: 0 }}>
                 Recent Vaults
@@ -311,12 +290,96 @@ const ThemeModeSelector: React.FC<{
         aria-pressed={mode === id}
         onClick={() => onChange(id)}
       >
-        <Icon size={13} />
+        <Icon size={14} />
         {label}
       </button>
     ))}
   </div>
 );
+
+const ThemeCustomizer: React.FC = () => {
+  const { themeMode, setThemeMode, themePrefs, setThemePrefs, resetThemePrefs } = useAppState();
+  return (
+    <div className="sb-settings-stack" style={{ gap: 20 }}>
+      <div>
+        <span className="sb-field-label">Mode</span>
+        <p className="sb-settings-help">Follow your OS theme or pin Light or Dark mode.</p>
+        <ThemeModeSelector mode={themeMode} onChange={setThemeMode} />
+      </div>
+
+      <div>
+        <span className="sb-field-label">Accent color</span>
+        <p className="sb-settings-help">Personalize buttons, active states, and highlights.</p>
+        <div style={{ display: "flex", gap: 10, flexWrap: "wrap" }}>
+          {ACCENT_PRESETS.map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              className={`sb-color-dot sb-color-dot-lg${themePrefs.accent === preset.id ? " active" : ""}`}
+              style={{ background: preset.accent }}
+              title={preset.label}
+              aria-label={`Accent ${preset.label}`}
+              aria-pressed={themePrefs.accent === preset.id}
+              onClick={() => setThemePrefs({ ...themePrefs, accent: preset.id })}
+            />
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <span className="sb-field-label">Interface font size</span>
+        <div className="sb-theme-group" role="group" aria-label="Font size">
+          {(
+            [
+              { id: "compact", label: "Compact" },
+              { id: "comfortable", label: "Comfortable" },
+              { id: "large", label: "Large" },
+            ] as Array<{ id: FontScaleId; label: string }>
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`sb-btn${themePrefs.fontScale === opt.id ? " sb-btn-primary" : ""}`}
+              aria-pressed={themePrefs.fontScale === opt.id}
+              onClick={() => setThemePrefs({ ...themePrefs, fontScale: opt.id })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <span className="sb-field-label">Editor font family</span>
+        <div className="sb-theme-group" role="group" aria-label="Editor font">
+          {(
+            [
+              { id: "sans", label: "Sans" },
+              { id: "serif", label: "Serif" },
+              { id: "mono", label: "Monospace" },
+            ] as Array<{ id: EditorFontId; label: string }>
+          ).map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`sb-btn${themePrefs.editorFont === opt.id ? " sb-btn-primary" : ""}`}
+              aria-pressed={themePrefs.editorFont === opt.id}
+              onClick={() => setThemePrefs({ ...themePrefs, editorFont: opt.id })}
+            >
+              {opt.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div>
+        <button type="button" className="sb-btn" onClick={resetThemePrefs}>
+          <RefreshCw size={13} /> Reset theme defaults
+        </button>
+      </div>
+    </div>
+  );
+};
 
 type VaultTab =
   | "general"
@@ -355,14 +418,13 @@ export const VaultSettingsDialog: React.FC = () => {
     refreshTree,
     vaultIcon,
     setVaultIcon,
-    themeMode,
-    setThemeMode,
     setActiveView,
   } = useAppState();
   const [tab, setTab] = useState<VaultTab>("general");
   const [stats, setStats] = useState<VaultStatsSummary | null>(null);
   const [vaultFilter, setVaultFilter] = useState("");
   const [dashCategory, setDashCategory] = useState<DashboardCategory>("All styles");
+  const [dashQuery, setDashQuery] = useState("");
   const [configText, setConfigText] = useState("");
   const [typesText, setTypesText] = useState("");
   const [trashItems, setTrashItems] = useState<TrashCopyItem[]>([]);
@@ -513,9 +575,12 @@ export const VaultSettingsDialog: React.FC = () => {
     return (v.name ?? "").toLowerCase().includes(q) || v.path.toLowerCase().includes(q);
   });
 
-  const filteredDashboards = BUNDLED_DASHBOARDS.filter(
-    (d) => dashCategory === "All styles" || d.category === dashCategory
-  );
+  const filteredDashboards = BUILT_IN_DASHBOARDS.filter((d) => {
+    if (dashCategory !== "All styles" && d.category !== dashCategory) return false;
+    const q = dashQuery.trim().toLowerCase();
+    if (!q) return true;
+    return d.name.toLowerCase().includes(q) || d.description.toLowerCase().includes(q);
+  });
 
   return (
     <DialogFrame
@@ -542,6 +607,7 @@ export const VaultSettingsDialog: React.FC = () => {
       <div className="sb-settings-pane">
         {tab === "general" && (
           <div className="sb-settings-stack">
+            <h2 className="sb-settings-heading">General</h2>
             <div>
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
                 <span className="sb-field-label" style={{ margin: 0 }}>
@@ -600,7 +666,23 @@ export const VaultSettingsDialog: React.FC = () => {
 
             <div>
               <span className="sb-field-label">Folder on disk</span>
-              <div className="sb-mono-box">{vault?.path || "None"}</div>
+              <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                <div className="sb-mono-box" style={{ flex: 1 }}>
+                  {vault?.path || "None"}
+                </div>
+                {vault?.path && (
+                  <button
+                    type="button"
+                    className="sb-btn"
+                    onClick={() => {
+                      void navigator.clipboard?.writeText(vault.path);
+                      setMessage("Copied vault path.");
+                    }}
+                  >
+                    Copy
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="sb-stats-grid">
@@ -687,6 +769,7 @@ export const VaultSettingsDialog: React.FC = () => {
 
         {tab === "vaults" && (
           <div className="sb-settings-stack">
+            <h2 className="sb-settings-heading">Vaults</h2>
             <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
               <button
                 type="button"
@@ -768,39 +851,67 @@ export const VaultSettingsDialog: React.FC = () => {
 
         {tab === "dashboards" && (
           <div className="sb-settings-stack">
+            <h2 className="sb-settings-heading">Dashboards</h2>
             <p className="sb-settings-help" style={{ margin: 0 }}>
-              Choose a bundled dashboard template. Open any template to preview it live.
+              Choose a built-in dashboard for your workspace. Runs 100% locally with live vault data.
             </p>
-            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-              {(["All styles", "Minimal", "Agents OS", "Colorful", "Dark"] as const).map((cat) => (
-                <button
-                  key={cat}
-                  type="button"
-                  className={`sb-btn${dashCategory === cat ? " sb-btn-primary" : ""}`}
-                  style={{ height: 28, padding: "0 12px", fontSize: 12 }}
-                  onClick={() => setDashCategory(cat)}
-                >
-                  {cat}
-                </button>
-              ))}
-            </div>
-            <div className="sb-dash-grid">
-              {filteredDashboards.map((d) => (
-                <div key={d.file} className="sb-dash-card">
-                  <div>
-                    <strong style={{ fontSize: 13 }}>{d.name}</strong>
-                    <div style={{ fontSize: 11.5, color: "var(--sb-muted)" }}>{d.category}</div>
-                  </div>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+                {(["All styles", "Minimal", "Workspace OS", "Colorful", "Dark"] as const).map((cat) => (
                   <button
+                    key={cat}
                     type="button"
-                    className="sb-btn"
-                    style={{ height: 28, fontSize: 12 }}
-                    onClick={() => {
-                      window.open(`/dashboard-templates/${d.file}`, "_blank", "noopener");
-                    }}
+                    className={`sb-btn${dashCategory === cat ? " sb-btn-primary" : ""}`}
+                    style={{ height: 32, padding: "0 14px", borderRadius: 999 }}
+                    onClick={() => setDashCategory(cat)}
                   >
-                    Preview
+                    {cat}
                   </button>
+                ))}
+              </div>
+              <div className="sb-search-input-wrap" style={{ maxWidth: 220 }}>
+                <Search size={14} className="sb-search-input-icon" />
+                <input
+                  className="sb-input"
+                  placeholder="Filter dashboards..."
+                  value={dashQuery}
+                  onChange={(e) => setDashQuery(e.target.value)}
+                  style={{ paddingLeft: 34, height: 32 }}
+                />
+              </div>
+            </div>
+            <div className="sb-dash-gallery">
+              {filteredDashboards.map((d) => (
+                <div key={d.id} className="sb-dash-tile">
+                  <DashboardThumbnail dash={d} />
+                  <div className="sb-dash-tile-label">
+                    <strong>{d.name}</strong>
+                    <span>{d.category}</span>
+                  </div>
+                  <div className="sb-dash-tile-overlay">
+                    <button
+                      type="button"
+                      className="sb-btn"
+                      onClick={() => {
+                        setActiveDashboardId(d.id);
+                        setActiveView("dashboard");
+                        setShowVaultSettings(false);
+                      }}
+                    >
+                      Show preview
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-btn sb-btn-primary"
+                      onClick={() => {
+                        setActiveDashboardId(d.id);
+                        setActiveView("dashboard");
+                        setShowVaultSettings(false);
+                      }}
+                    >
+                      Use template
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -809,6 +920,7 @@ export const VaultSettingsDialog: React.FC = () => {
 
         {tab === "import-export" && (
           <div className="sb-settings-stack">
+            <h2 className="sb-settings-heading">Import and export</h2>
             <div className="sb-settings-row">
               <div>
                 <div style={{ fontSize: 13, fontWeight: 600 }}>Import files</div>
@@ -850,14 +962,9 @@ export const VaultSettingsDialog: React.FC = () => {
 
         {tab === "appearance" && (
           <div className="sb-settings-stack">
-            <div>
-              <span className="sb-field-label">Theme</span>
-              <p className="sb-settings-help">
-                Switch between System, Light, and Dark appearance modes.
-              </p>
-              <ThemeModeSelector mode={themeMode} onChange={setThemeMode} />
-            </div>
-            <div>
+            <h2 className="sb-settings-heading">Appearance</h2>
+            <ThemeCustomizer />
+            <div style={{ paddingTop: 6 }}>
               <button
                 type="button"
                 className="sb-btn"
@@ -874,6 +981,7 @@ export const VaultSettingsDialog: React.FC = () => {
 
         {tab === "config" && (
           <div className="sb-settings-stack">
+            <h2 className="sb-settings-heading">Config &amp; Types</h2>
             <div>
               <label className="sb-field-label" htmlFor="sb-vault-config">
                 Vault config.json
@@ -881,7 +989,7 @@ export const VaultSettingsDialog: React.FC = () => {
               <textarea
                 id="sb-vault-config"
                 className="sb-textarea"
-                rows={5}
+                rows={7}
                 value={configText}
                 onChange={(e) => setConfigText(e.target.value)}
                 placeholder="{}"
@@ -889,12 +997,15 @@ export const VaultSettingsDialog: React.FC = () => {
               <button
                 type="button"
                 className="sb-btn sb-btn-primary"
-                style={{ marginTop: 6 }}
+                style={{ marginTop: 8 }}
                 onClick={async () => {
                   try {
+                    if (configText.trim()) JSON.parse(configText);
                     await ipc.setVaultConfig(configText, epoch);
+                    setImportOk(true);
                     setMessage("Saved config.json.");
                   } catch (err) {
+                    setImportOk(false);
                     setMessage(String(err));
                   }
                 }}
@@ -909,7 +1020,7 @@ export const VaultSettingsDialog: React.FC = () => {
               <textarea
                 id="sb-vault-types"
                 className="sb-textarea"
-                rows={5}
+                rows={7}
                 value={typesText}
                 onChange={(e) => setTypesText(e.target.value)}
                 placeholder="{}"
@@ -917,12 +1028,15 @@ export const VaultSettingsDialog: React.FC = () => {
               <button
                 type="button"
                 className="sb-btn"
-                style={{ marginTop: 6 }}
+                style={{ marginTop: 8 }}
                 onClick={async () => {
                   try {
+                    if (typesText.trim()) JSON.parse(typesText);
                     await ipc.setVaultTypes(typesText, epoch);
+                    setImportOk(true);
                     setMessage("Saved types.json.");
                   } catch (err) {
+                    setImportOk(false);
                     setMessage(String(err));
                   }
                 }}
@@ -930,12 +1044,15 @@ export const VaultSettingsDialog: React.FC = () => {
                 Save types
               </button>
             </div>
-            {message && <div className="sb-settings-help">{message}</div>}
+            {message && (
+              <div className={importOk ? "sb-success-banner" : "sb-error-banner"}>{message}</div>
+            )}
           </div>
         )}
 
         {tab === "trash" && (
           <div className="sb-settings-stack">
+            <h2 className="sb-settings-heading">Trash</h2>
             {trashItems.length === 0 ? (
               <p className="sb-settings-help">Trash is empty.</p>
             ) : (

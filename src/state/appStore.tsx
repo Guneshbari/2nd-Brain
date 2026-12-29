@@ -6,6 +6,13 @@ import {
   saveStoredVaultIcon,
   type VaultIconConfig,
 } from "../lib/vaultIcons";
+import {
+  applyThemePrefs,
+  DEFAULT_THEME_PREFS,
+  loadThemePrefs,
+  saveThemePrefs,
+  type ThemePreferences,
+} from "../lib/themePrefs";
 
 export type { VaultIconConfig };
 
@@ -30,6 +37,7 @@ export interface AppStateContextValue {
   searchResults: NoteSearchResult[];
   theme: "light" | "dark";
   themeMode: ThemeMode;
+  themePrefs: ThemePreferences;
   activeView: ActiveView;
   vaultIcon: VaultIconConfig | null;
   showAccountSettings: boolean;
@@ -52,6 +60,8 @@ export interface AppStateContextValue {
   setActiveView: (view: ActiveView) => void;
   toggleTheme: () => void;
   setThemeMode: (mode: ThemeMode) => void;
+  setThemePrefs: (prefs: ThemePreferences) => void;
+  resetThemePrefs: () => void;
   setShowAccountSettings: (open: boolean) => void;
   setShowVaultSettings: (open: boolean, initialTab?: string) => void;
   setShowShareDialog: (open: boolean) => void;
@@ -88,7 +98,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [searchResults, setSearchResults] = useState<NoteSearchResult[]>([]);
   const [themeMode, setThemeModeState] = useState<ThemeMode>(loadThemeMode);
   const [theme, setTheme] = useState<"light" | "dark">(() => resolveTheme(loadThemeMode()));
+  const [themePrefs, setThemePrefsState] = useState<ThemePreferences>(loadThemePrefs);
   const [vaultIcon, setVaultIconState] = useState<VaultIconConfig | null>(null);
+
+  useEffect(() => {
+    applyThemePrefs(themePrefs);
+  }, [themePrefs]);
 
   useEffect(() => {
     const resolved = resolveTheme(themeMode);
@@ -294,6 +309,17 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setThemeMode(next);
   };
 
+  const setThemePrefs = (next: ThemePreferences) => {
+    setThemePrefsState(next);
+    saveThemePrefs(next);
+  };
+
+  const resetThemePrefs = () => {
+    setThemePrefsState(DEFAULT_THEME_PREFS);
+    saveThemePrefs(DEFAULT_THEME_PREFS);
+    setThemeMode("dark");
+  };
+
   const setShowVaultSettings = (open: boolean, initialTab?: string) => {
     if (initialTab) setVaultSettingsTab(initialTab);
     setShowVaultSettingsState(open);
@@ -312,6 +338,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         searchResults,
         theme,
         themeMode,
+        themePrefs,
         activeView,
         vaultIcon,
         showAccountSettings,
@@ -334,6 +361,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setActiveView,
         toggleTheme,
         setThemeMode,
+        setThemePrefs,
+        resetThemePrefs,
         setShowAccountSettings,
         setShowVaultSettings,
         setShowShareDialog,

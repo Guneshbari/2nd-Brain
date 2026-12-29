@@ -45,6 +45,9 @@ const DocumentViewer = lazy(() =>
 const SkillsView = lazy(() =>
   import("./components/SkillsView").then((m) => ({ default: m.SkillsView }))
 );
+const BuiltInDashboardView = lazy(() =>
+  import("./components/BuiltInDashboards").then((m) => ({ default: m.BuiltInDashboardView }))
+);
 const AccountSettingsDialog = lazy(() =>
   import("./components/Dialogs").then((m) => ({ default: m.AccountSettingsDialog }))
 );
@@ -159,48 +162,6 @@ const FOLDER_COLORS = [
   "var(--sb-folder-4)",
   "var(--sb-folder-5)",
 ];
-
-const DashboardView: React.FC = () => {
-  const [templates, setTemplates] = useState<string[]>([]);
-  useEffect(() => {
-    fetch("/dashboard-templates/DEPLOYMENTS.json")
-      .then((r) => (r.ok ? r.json() : {}))
-      .then((d) => setTemplates(Object.keys(d || {})))
-      .catch(() => setTemplates([]));
-  }, []);
-
-  return (
-    <div className="sb-page">
-      <div className="sb-page-header">
-        <div>
-          <h2 className="sb-page-title">Dashboards</h2>
-          <p className="sb-page-subtitle">
-            {templates.length} built-in dashboard templates available in this workspace.
-          </p>
-        </div>
-      </div>
-      <div className="sb-list-grid">
-        {templates.slice(0, 18).map((t) => (
-          <div key={t} className="sb-dash-card">
-            <strong style={{ fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
-              {t.replace(/\.html$/i, "").replace(/[-_]+/g, " ")}
-            </strong>
-            <button
-              type="button"
-              className="sb-btn"
-              style={{ height: 28, fontSize: 12.5, flexShrink: 0 }}
-              onClick={() => {
-                window.open(`/dashboard-templates/${t}`, "_blank", "noopener");
-              }}
-            >
-              Preview
-            </button>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-};
 
 const WorkspaceShell: React.FC = () => {
   const {
@@ -1159,7 +1120,7 @@ const WorkspaceShell: React.FC = () => {
               )}
               {activeView === "search" && <SearchView />}
               {activeView === "graph" && <GraphView />}
-              {activeView === "dashboard" && <DashboardView />}
+              {activeView === "dashboard" && <BuiltInDashboardView />}
               {activeView === "skills" && <SkillsView />}
               {activeView === "viewer" && activeFile && <DocumentViewer path={activeFile.path} />}
             </Suspense>
