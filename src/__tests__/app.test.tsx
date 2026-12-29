@@ -88,4 +88,30 @@ describe("2nd Brain Frontend & Typed IPC", () => {
       expect(screen.getByText("2nd Brain")).toBeTruthy();
     });
   });
+
+  it("opens the Activity sidebar with the expected empty state copy and closes via ×", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_recent_vaults") return [{ path: "/tmp/demo-vault", name: "Demo Vault" }];
+      if (cmd === "get_server_url") return null;
+      if (cmd === "get_last_vault") return "/tmp/demo-vault";
+      if (cmd === "open_vault") return { path: "/tmp/demo-vault", name: "Demo Vault", epoch: 1 };
+      if (cmd === "list_tree") return [];
+      if (cmd === "list_trash_copies") return [];
+      return null;
+    });
+
+    render(<App />);
+    const toggleBtn = await screen.findByRole("button", { name: "Activity sidebar" });
+    fireEvent.click(toggleBtn);
+
+    expect(await screen.findByText("No activity yet.")).toBeTruthy();
+    expect(
+      screen.getByText(
+        "Changes sync made for you, deleted notes and recovery copies will appear here."
+      )
+    ).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: "Close activity sidebar" }));
+    expect(screen.queryByRole("complementary", { name: "Activity sidebar" })).toBeNull();
+  });
 });

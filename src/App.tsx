@@ -1,7 +1,6 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
   ArrowUpDown,
-  Bot,
   Check,
   CheckSquare,
   ChevronDown,
@@ -14,21 +13,13 @@ import {
   FolderOpen,
   FolderPlus,
   Home,
-  LayoutDashboard,
-  Maximize2,
-  Minimize2,
   Monitor,
-  Moon,
   Network,
   PanelLeft,
   PanelRight,
   Plus,
   Search,
   Settings,
-  Share2,
-  Sliders,
-  Sparkles,
-  Sun,
   Trash2,
   User,
   X,
@@ -37,6 +28,7 @@ import { AppStateProvider, useAppState } from "./state/appStore";
 import { VaultPicker } from "./components/VaultPicker";
 import { Editor } from "./components/Editor";
 import { CommandPalette } from "./components/CommandPalette";
+import { ActivitySidebar } from "./components/ActivitySidebar";
 import { VaultIconBadge } from "./components/VaultIconBadge";
 import { ensureVaultIcon } from "./lib/vaultIcons";
 import { ipc, TreeEntry } from "./api/ipc";
@@ -238,12 +230,10 @@ const WorkspaceShell: React.FC = () => {
     closeVault,
     vaultIcon,
     serverUrl,
-    theme,
     toggleTheme,
     setShowAuthDialog,
     setShowAccountSettings,
     setShowVaultSettings,
-    setShowShareDialog,
     statusMessage,
   } = useAppState();
 
@@ -251,7 +241,6 @@ const WorkspaceShell: React.FC = () => {
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
   const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
   const [sortMenuOpen, setSortMenuOpen] = useState(false);
-  const [activityOpen, setActivityOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
@@ -300,11 +289,10 @@ const WorkspaceShell: React.FC = () => {
           target!.isContentEditable);
 
       if (e.key === "Escape") {
-        if (vaultMenuOpen || sortMenuOpen || activityOpen || pickingHome || creating) {
+        if (vaultMenuOpen || sortMenuOpen || pickingHome || creating) {
           e.preventDefault();
           setVaultMenuOpen(false);
           setSortMenuOpen(false);
-          setActivityOpen(false);
           setPickingHome(false);
           setCreating(null);
           return;
@@ -375,7 +363,6 @@ const WorkspaceShell: React.FC = () => {
   }, [
     activeFile,
     activeView,
-    activityOpen,
     closeTab,
     creating,
     focusMode,
@@ -392,24 +379,22 @@ const WorkspaceShell: React.FC = () => {
   ]);
 
   useEffect(() => {
-    if (!vaultMenuOpen && !sortMenuOpen && !activityOpen) return;
+    if (!vaultMenuOpen && !sortMenuOpen) return;
     const onPointerDown = (e: PointerEvent) => {
       const el = e.target as HTMLElement | null;
       if (
         el?.closest(".sb-popover-menu") ||
         el?.closest(".sb-vault-header") ||
-        el?.closest("[aria-label='Sort notes']") ||
-        el?.closest("[aria-label='Activity']")
+        el?.closest("[aria-label='Sort notes']")
       ) {
         return;
       }
       setVaultMenuOpen(false);
       setSortMenuOpen(false);
-      setActivityOpen(false);
     };
     window.addEventListener("pointerdown", onPointerDown);
     return () => window.removeEventListener("pointerdown", onPointerDown);
-  }, [vaultMenuOpen, sortMenuOpen, activityOpen]);
+  }, [vaultMenuOpen, sortMenuOpen]);
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const items = Array.from(
@@ -1013,21 +998,18 @@ const WorkspaceShell: React.FC = () => {
           <div className="sb-topbar-pill" style={{ position: "relative" }}>
             <button
               type="button"
-              className={`sb-icon-btn sb-icon-btn-sm${activityOpen ? " active" : ""}`}
-              onClick={() => setActivityOpen((o) => !o)}
-              title="Activity"
+              className={`sb-icon-btn sb-icon-btn-sm${rightPanelOpen ? " active" : ""}`}
+              onClick={() => setRightPanelOpen((o) => !o)}
+              title="Activity (Ctrl+Shift+E)"
               aria-label="Activity"
-              aria-expanded={activityOpen}
+              aria-pressed={rightPanelOpen}
             >
-              <Clock size={14} />
+              <Clock size={15} />
             </button>
             <button
               type="button"
               className={`sb-icon-btn sb-icon-btn-sm${activeView === "graph" ? " active" : ""}`}
-              onClick={() => {
-                setActivityOpen(false);
-                setActiveView(activeView === "graph" ? "editor" : "graph");
-              }}
+              onClick={() => setActiveView(activeView === "graph" ? "editor" : "graph")}
               title="Knowledge Graph (Ctrl+Shift+G)"
               aria-label="Knowledge Graph"
               aria-pressed={activeView === "graph"}
@@ -1037,26 +1019,13 @@ const WorkspaceShell: React.FC = () => {
             <button
               type="button"
               className={`sb-icon-btn sb-icon-btn-sm${rightPanelOpen ? " active" : ""}`}
-              onClick={() => {
-                setActivityOpen(false);
-                setRightPanelOpen((o) => !o);
-              }}
-              title="Workspace Panel (Ctrl+Shift+E)"
-              aria-label="Workspace Panel"
+              onClick={() => setRightPanelOpen((o) => !o)}
+              title="Activity sidebar (Ctrl+Shift+E)"
+              aria-label="Activity sidebar"
               aria-pressed={rightPanelOpen}
             >
               <PanelRight size={15} />
             </button>
-            {activityOpen && (
-              <div className="sb-popover-menu sb-popover-activity" role="dialog" aria-label="Activity">
-                <strong style={{ fontSize: 12.5, display: "block", marginBottom: 4 }}>
-                  No activity yet
-                </strong>
-                <span style={{ fontSize: 12, color: "var(--sb-muted)", lineHeight: 1.45 }}>
-                  Changes sync when you create, delete, or rename notes and folders, or edit notes together.
-                </span>
-              </div>
-            )}
           </div>
         </header>
 
@@ -1082,104 +1051,13 @@ const WorkspaceShell: React.FC = () => {
           </div>
 
           {rightPanelOpen && (
-            <aside className="sb-right-panel" aria-label="Workspace tools">
-              <div className="sb-right-panel-head">
-                <span className="sb-section-label">Workspace</span>
-                <button
-                  type="button"
-                  className="sb-icon-btn sb-dialog-close"
-                  aria-label="Close panel"
-                  title="Close panel"
-                  onClick={() => setRightPanelOpen(false)}
-                >
-                  <X size={14} />
-                </button>
-              </div>
-              <nav className="sb-right-nav" aria-label="Workspace views">
-                <button
-                  type="button"
-                  className={`sb-nav-item${activeView === "editor" ? " active" : ""}`}
-                  onClick={() => setActiveView("editor")}
-                >
-                  <FileText size={14} /> Notes
-                </button>
-                <button
-                  type="button"
-                  className={`sb-nav-item${activeView === "search" ? " active" : ""}`}
-                  onClick={() => setActiveView("search")}
-                >
-                  <Search size={14} /> Search
-                </button>
-                <button
-                  type="button"
-                  className={`sb-nav-item${activeView === "graph" ? " active" : ""}`}
-                  onClick={() => setActiveView("graph")}
-                >
-                  <Network size={14} /> Graph
-                </button>
-                <button
-                  type="button"
-                  className={`sb-nav-item${activeView === "dashboard" ? " active" : ""}`}
-                  onClick={() => setActiveView("dashboard")}
-                >
-                  <LayoutDashboard size={14} /> Dashboards
-                </button>
-                <button
-                  type="button"
-                  className={`sb-nav-item${activeView === "agents" ? " active" : ""}`}
-                  onClick={() => setActiveView("agents")}
-                >
-                  <Bot size={14} /> Agents
-                </button>
-                <button
-                  type="button"
-                  className={`sb-nav-item${activeView === "skills" ? " active" : ""}`}
-                  onClick={() => setActiveView("skills")}
-                >
-                  <Sparkles size={14} /> Skills
-                </button>
-              </nav>
-
-              <div className="sb-right-divider" />
-
-              <div className="sb-right-nav">
-                <button type="button" className="sb-nav-item" onClick={toggleTheme}>
-                  {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-                  {theme === "dark" ? "Light mode" : "Dark mode"}
-                </button>
-                {activeView === "editor" && activeFile && (
-                  <button
-                    type="button"
-                    className="sb-nav-item"
-                    onClick={() => setFocusMode((f) => !f)}
-                  >
-                    {focusMode ? <Minimize2 size={14} /> : <Maximize2 size={14} />}
-                    {focusMode ? "Exit Focus Mode" : "Focus Mode"}
-                  </button>
-                )}
-                <button
-                  type="button"
-                  className="sb-nav-item"
-                  onClick={() => setShowVaultSettings(true)}
-                >
-                  <Sliders size={14} /> Vault Settings
-                </button>
-                <button
-                  type="button"
-                  className="sb-nav-item"
-                  onClick={() => setShowShareDialog(true)}
-                >
-                  <Share2 size={14} /> Share
-                </button>
-                <button
-                  type="button"
-                  className="sb-nav-item"
-                  onClick={() => setShowAccountSettings(true)}
-                >
-                  <Settings size={14} /> Account &amp; settings
-                </button>
-              </div>
-            </aside>
+            <ActivitySidebar
+              epoch={vault.epoch ?? null}
+              onClose={() => setRightPanelOpen(false)}
+              onOpenTrash={() => {
+                setShowVaultSettings(true, "trash");
+              }}
+            />
           )}
         </div>
 
