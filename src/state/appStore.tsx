@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { ipc, AgentInfo, NoteSearchResult, TreeEntry, VaultSummary } from "../api/ipc";
+import { logBoot } from "../lib/bootLog";
 
 export type ActiveView =
   | "editor"
@@ -161,9 +162,14 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           if (!cancelled && opened) {
             setVault(opened);
             const entries = await ipc.listTree(opened.epoch ?? null).catch(() => []);
-            if (!cancelled) setTree(Array.isArray(entries) ? entries : []);
+            if (!cancelled) {
+              setTree(Array.isArray(entries) ? entries : []);
+              logBoot("tree-ready");
+              requestAnimationFrame(() => logBoot("tree-painted"));
+            }
           }
         }
+        if (!cancelled) logBoot("auth-resolved");
       } catch (err) {
         if (!cancelled) setStatusMessage(String(err));
       }
@@ -178,11 +184,21 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setVault(opened);
     setRecentVaults((prev) => [opened, ...prev.filter((v) => v.path !== opened.path)].slice(0, 12));
     const entries = await ipc.listTree(opened.epoch ?? null).catch(() => []);
-    setTree(Array.isArray(entries) ? entries : []);
+    const list = Array.isArray(entries) ? entries : [];
+    setTree(list);
+    logBoot("tree-ready");
+    requestAnimationFrame(() => logBoot("tree-painted"));
     setOpenTabs([]);
     setActiveFile(null);
     setNoteContent("");
     setActiveView("editor");
+    const welcome = list.find((e) => !e.isDir && e.path.toLowerCase() === "welcome.md");
+    if (welcome) {
+      const text = await ipc.readNote(welcome.path, opened.epoch ?? null).catch(() => "");
+      setActiveFile(welcome);
+      setOpenTabs([welcome]);
+      setNoteContent(typeof text === "string" ? text : "");
+    }
     setStatusMessage(`Opened vault: ${opened.path}`);
   };
 

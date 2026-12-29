@@ -14,6 +14,7 @@ pub mod note_id_sync;
 pub mod notefile;
 pub mod oauth;
 pub mod skills_sync;
+pub mod starter_vault;
 pub mod state;
 pub mod sync_batches;
 pub mod sync_rules;

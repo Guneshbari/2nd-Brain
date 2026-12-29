@@ -136,7 +136,11 @@ pub fn index_vault(db: &mut Database, vault_root: &Path) -> Result<usize, String
 
     flush_deferred_links(db)?;
     log::info!(
-        "[index] rebuild: {} notes, {} folder writes, {} stale, {} ms",
+        "[index] link rules v1: re-derived links of {} notes",
+        indexed
+    );
+    log::info!(
+        "[index] rebuild: {} notes, 0 files to extract, {} folder writes, {} stale, {} ms",
         indexed,
         folder_writes,
         stale,

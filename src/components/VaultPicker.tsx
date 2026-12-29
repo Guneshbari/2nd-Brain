@@ -1,4 +1,4 @@
-import React, { useState } from "react";
+import React, { useEffect, useState } from "react";
 import { FolderOpen, Moon, Plus, Sun, Users, X } from "lucide-react";
 import { useAppState } from "../state/appStore";
 import { ipc } from "../api/ipc";
@@ -19,20 +19,35 @@ export const VaultPicker: React.FC = () => {
   } = useAppState();
   const [mode, setMode] = useState<"idle" | "create" | "path">("idle");
   const [newVaultName, setNewVaultName] = useState("");
+  const [vaultsRoot, setVaultsRoot] = useState<string>("");
+  const [creating, setCreating] = useState(false);
   const [manualPath, setManualPath] = useState("");
   const [error, setError] = useState<string | null>(null);
 
+  useEffect(() => {
+    void ipc
+      .getVaultsRoot()
+      .then((r) => {
+        if (r) setVaultsRoot(r);
+      })
+      .catch(() => {});
+  }, []);
+
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!newVaultName.trim()) return;
+    const trimmed = newVaultName.trim();
+    if (!trimmed || creating) return;
+    setCreating(true);
     try {
       setError(null);
-      const root = (await ipc.getVaultsRoot()) || (await ipc.pickVaultsRoot());
+      const root = vaultsRoot || (await ipc.getVaultsRoot()) || (await ipc.pickVaultsRoot());
       if (!root) return;
-      const created = await ipc.createVault(root, newVaultName.trim());
+      const created = await ipc.createVault(root, trimmed);
       await openVaultByPath(created.path);
     } catch (err) {
       setError(String(err));
+    } finally {
+      setCreating(false);
     }
   };
 
@@ -116,19 +131,44 @@ export const VaultPicker: React.FC = () => {
         </div>
 
         {mode === "create" && (
-          <form className="sb-home-inline-form" onSubmit={(e) => void handleCreate(e)}>
+          <form className="sb-home-create-card" onSubmit={(e) => void handleCreate(e)}>
+            <label htmlFor="sb-new-vault-input" className="sb-field-label" style={{ textAlign: "left" }}>
+              Name your vault
+            </label>
             <input
+              id="sb-new-vault-input"
               type="text"
               className="sb-input"
-              placeholder="New vault name…"
-              aria-label="New vault name"
+              placeholder="Untitled Vault"
               value={newVaultName}
               onChange={(e) => setNewVaultName(e.target.value)}
+              disabled={creating}
               autoFocus
             />
-            <button type="submit" className="sb-btn sb-btn-primary" style={{ height: 34 }}>
-              Create
-            </button>
+            <div className="sb-home-create-path">
+              in {vaultsRoot ? shortenPath(vaultsRoot) : "~/Documents/2nd Brain Vaults"}
+            </div>
+            <div className="sb-home-create-actions">
+              <button
+                type="button"
+                className="sb-btn"
+                disabled={creating}
+                onClick={() => {
+                  setMode("idle");
+                  setNewVaultName("");
+                  setError(null);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                className="sb-btn sb-btn-primary"
+                disabled={!newVaultName.trim() || creating}
+              >
+                {creating ? "Creating..." : "Create vault"}
+              </button>
+            </div>
           </form>
         )}
 

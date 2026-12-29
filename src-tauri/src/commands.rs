@@ -70,10 +70,23 @@ pub fn set_server_url(state: State<'_, AppState>, url: Option<String>) -> Result
     Ok(())
 }
 
+fn default_vaults_root() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    let home = std::env::var_os("USERPROFILE").map(PathBuf::from);
+    #[cfg(not(target_os = "windows"))]
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    home.map(|h| {
+        h.join("Documents")
+            .join("2nd Brain Vaults")
+            .to_string_lossy()
+            .to_string()
+    })
+}
+
 #[tauri::command]
 pub fn get_vaults_root(state: State<'_, AppState>) -> Result<Option<String>, String> {
     let guard = state.0.lock().map_err(|e| e.to_string())?;
-    Ok(guard.vaults_root.clone())
+    Ok(guard.vaults_root.clone().or_else(default_vaults_root))
 }
 
 #[tauri::command]
@@ -249,16 +262,12 @@ pub fn open_vault(
     guard.recent_vaults.retain(|v| v.path != path);
     guard.recent_vaults.insert(0, summary.clone());
     guard.persist();
-    drop(guard);
-
-    log::info!(
-        "[open_vault] {} — index_open {}ms watcher {}ms total {}ms",
-        path,
-        index_ms,
-        watcher_ms,
-        t_total.elapsed().as_millis()
-    );
-
+    let t_config = std::time::Instant::now();
+    if let Some(root) = guard.vault_root.as_deref() {
+        let _ = sync_rules::get_vault_config(root);
+    }
+    let config_ms = t_config.elapsed().as_millis();
+    let t_publish = std::time::Instant::now();
     let _ = app.emit("vault-opened", &summary);
     let _ = app.emit(
         "index-ready",
@@ -266,6 +275,18 @@ pub fn open_vault(
             epoch,
             ok: index_ok,
         },
+    );
+    let publish_ms = t_publish.elapsed().as_millis();
+    drop(guard);
+
+    log::info!(
+        "[open_vault] {} — index_open {}ms watcher {}ms publish {}ms config {}ms total {}ms",
+        path,
+        index_ms,
+        watcher_ms,
+        publish_ms,
+        config_ms,
+        t_total.elapsed().as_millis()
     );
     Ok(summary)
 }
@@ -300,6 +321,12 @@ pub fn create_vault(
     folder_safety::validate_vault_location(&vault_path)?;
     std::fs::create_dir_all(vault_path.join(".context"))
         .map_err(|e| format!("failed to create vault folder: {e}"))?;
+    let seeded = crate::starter_vault::seed_starter_vault(&vault_path)?;
+    log::info!(
+        "[create_vault] {} — seeded {} starter notes",
+        vault_path.display(),
+        seeded
+    );
     open_vault(app, state, vault_path.to_string_lossy().to_string())
 }
 
