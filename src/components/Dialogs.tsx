@@ -5,6 +5,7 @@ import {
   FolderOpen,
   HardDrive,
   Info,
+  Keyboard,
   LayoutGrid,
   Monitor,
   Moon,
@@ -93,8 +94,15 @@ import {
   setActiveDashboardId,
   type DashboardCategory,
 } from "./BuiltInDashboards";
+import {
+  DEFAULT_SHORTCUTS,
+  detectShortcutConflicts,
+  eventToShortcutString,
+  SHORTCUT_DEFS,
+  type ShortcutActionId,
+} from "../lib/shortcuts";
 
-type AccountTab = "profile" | "appearance" | "vaults" | "about";
+type AccountTab = "profile" | "appearance" | "shortcuts" | "vaults" | "about";
 
 const PROFILE_KEY = "sb.profile.v1";
 
@@ -142,6 +150,7 @@ export const AccountSettingsDialog: React.FC = () => {
   const tabs: Array<{ id: AccountTab; label: string; Icon: LucideIcon }> = [
     { id: "profile", label: "Profile", Icon: User },
     { id: "appearance", label: "Appearance", Icon: Palette },
+    { id: "shortcuts", label: "Shortcuts", Icon: Keyboard },
     { id: "vaults", label: "Vaults", Icon: FolderOpen },
     { id: "about", label: "About", Icon: Info },
   ];
@@ -201,6 +210,13 @@ export const AccountSettingsDialog: React.FC = () => {
           <div className="sb-settings-stack">
             <h2 className="sb-settings-heading">Appearance</h2>
             <ThemeCustomizer />
+          </div>
+        )}
+
+        {tab === "shortcuts" && (
+          <div className="sb-settings-stack">
+            <h2 className="sb-settings-heading">Keyboard shortcuts</h2>
+            <ShortcutsManager />
           </div>
         )}
 
@@ -381,12 +397,106 @@ const ThemeCustomizer: React.FC = () => {
   );
 };
 
+const ShortcutsManager: React.FC = () => {
+  const { shortcuts, setShortcut, resetShortcuts } = useAppState();
+  const [recordingId, setRecordingId] = useState<ShortcutActionId | null>(null);
+  const conflicts = detectShortcutConflicts(shortcuts);
+
+  useEffect(() => {
+    if (!recordingId) return;
+    const onKey = (e: KeyboardEvent) => {
+      e.preventDefault();
+      e.stopPropagation();
+      if (e.key === "Escape") {
+        setRecordingId(null);
+        return;
+      }
+      const recorded = eventToShortcutString(e);
+      if (recorded) {
+        setShortcut(recordingId, recorded);
+        setRecordingId(null);
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [recordingId, setShortcut]);
+
+  const groups = ["Navigation", "Files", "Workspace", "Settings"] as const;
+
+  return (
+    <div className="sb-settings-stack" style={{ gap: 16 }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+        <p className="sb-settings-help" style={{ margin: 0 }}>
+          Click any shortcut to rebind it. Duplicate or OS-reserved combinations show warnings.
+        </p>
+        <button type="button" className="sb-btn" onClick={resetShortcuts}>
+          <RefreshCw size={13} /> Reset all
+        </button>
+      </div>
+
+      {groups.map((group) => {
+        const defs = SHORTCUT_DEFS.filter((d) => d.group === group);
+        return (
+          <div key={group} style={{ display: "flex", flexDirection: "column", gap: 6 }}>
+            <span className="sb-section-label">{group}</span>
+            {defs.map((def) => {
+              const binding = shortcuts[def.id];
+              const isCustom = binding !== DEFAULT_SHORTCUTS[def.id];
+              const rowConflicts = conflicts[def.id] ?? [];
+              const isRecording = recordingId === def.id;
+              return (
+                <div key={def.id} className="sb-shortcut-row">
+                  <div className="sb-shortcut-row-top">
+                    <span style={{ fontSize: 14, fontWeight: 500 }}>{def.label}</span>
+                    <div style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <button
+                        type="button"
+                        className={`sb-btn${isRecording ? " sb-btn-primary" : ""}`}
+                        style={{ height: 30, fontFamily: "var(--sb-font-mono)", fontSize: 12.5 }}
+                        onClick={() => setRecordingId(isRecording ? null : def.id)}
+                      >
+                        {isRecording ? "Press keys… (Esc)" : binding}
+                      </button>
+                      {isCustom && (
+                        <button
+                          type="button"
+                          className="sb-icon-btn sb-dialog-close"
+                          title={`Reset ${def.label} to ${def.defaultBinding}`}
+                          aria-label={`Reset ${def.label}`}
+                          onClick={() => setShortcut(def.id, def.defaultBinding)}
+                        >
+                          <RefreshCw size={13} />
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                  {rowConflicts.map((c, idx) => (
+                    <div
+                      key={idx}
+                      className={`sb-shortcut-conflict ${c.severity}`}
+                      role="alert"
+                    >
+                      {c.severity === "error" ? "Conflict: " : "Warning: "}
+                      {c.message}
+                    </div>
+                  ))}
+                </div>
+              );
+            })}
+          </div>
+        );
+      })}
+    </div>
+  );
+};
+
 type VaultTab =
   | "general"
   | "vaults"
   | "dashboards"
   | "import-export"
   | "appearance"
+  | "shortcuts"
   | "config"
   | "trash";
 
@@ -477,6 +587,7 @@ export const VaultSettingsDialog: React.FC = () => {
     { id: "dashboards", label: "Dashboards", Icon: LayoutGrid },
     { id: "import-export", label: "Import and export", Icon: Download },
     { id: "appearance", label: "Appearance", Icon: Palette },
+    { id: "shortcuts", label: "Shortcuts", Icon: Keyboard },
     { id: "config", label: "Config & Types", Icon: Database },
     { id: "trash", label: "Trash", Icon: Trash2 },
   ];
@@ -976,6 +1087,13 @@ export const VaultSettingsDialog: React.FC = () => {
                 <Sparkles size={13} /> Open local Skills view
               </button>
             </div>
+          </div>
+        )}
+
+        {tab === "shortcuts" && (
+          <div className="sb-settings-stack">
+            <h2 className="sb-settings-heading">Keyboard shortcuts</h2>
+            <ShortcutsManager />
           </div>
         )}
 

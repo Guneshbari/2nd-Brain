@@ -13,6 +13,14 @@ import {
   saveThemePrefs,
   type ThemePreferences,
 } from "../lib/themePrefs";
+import {
+  DEFAULT_SHORTCUTS,
+  loadShortcutBindings,
+  normalizeBinding,
+  saveShortcutBindings,
+  type ShortcutActionId,
+  type ShortcutBindings,
+} from "../lib/shortcuts";
 
 export type { VaultIconConfig };
 
@@ -38,6 +46,7 @@ export interface AppStateContextValue {
   theme: "light" | "dark";
   themeMode: ThemeMode;
   themePrefs: ThemePreferences;
+  shortcuts: ShortcutBindings;
   activeView: ActiveView;
   vaultIcon: VaultIconConfig | null;
   showAccountSettings: boolean;
@@ -62,6 +71,8 @@ export interface AppStateContextValue {
   setThemeMode: (mode: ThemeMode) => void;
   setThemePrefs: (prefs: ThemePreferences) => void;
   resetThemePrefs: () => void;
+  setShortcut: (id: ShortcutActionId, binding: string) => void;
+  resetShortcuts: () => void;
   setShowAccountSettings: (open: boolean) => void;
   setShowVaultSettings: (open: boolean, initialTab?: string) => void;
   setShowShareDialog: (open: boolean) => void;
@@ -99,6 +110,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [themeMode, setThemeModeState] = useState<ThemeMode>(loadThemeMode);
   const [theme, setTheme] = useState<"light" | "dark">(() => resolveTheme(loadThemeMode()));
   const [themePrefs, setThemePrefsState] = useState<ThemePreferences>(loadThemePrefs);
+  const [shortcuts, setShortcutsState] = useState<ShortcutBindings>(loadShortcutBindings);
   const [vaultIcon, setVaultIconState] = useState<VaultIconConfig | null>(null);
 
   useEffect(() => {
@@ -320,6 +332,22 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setThemeMode("dark");
   };
 
+  const setShortcut = (id: ShortcutActionId, binding: string) => {
+    const norm = normalizeBinding(binding);
+    if (!norm) return;
+    setShortcutsState((prev) => {
+      const next = { ...prev, [id]: norm };
+      saveShortcutBindings(next);
+      return next;
+    });
+  };
+
+  const resetShortcuts = () => {
+    const next = { ...DEFAULT_SHORTCUTS };
+    setShortcutsState(next);
+    saveShortcutBindings(next);
+  };
+
   const setShowVaultSettings = (open: boolean, initialTab?: string) => {
     if (initialTab) setVaultSettingsTab(initialTab);
     setShowVaultSettingsState(open);
@@ -339,6 +367,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         theme,
         themeMode,
         themePrefs,
+        shortcuts,
         activeView,
         vaultIcon,
         showAccountSettings,
@@ -363,6 +392,8 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setThemeMode,
         setThemePrefs,
         resetThemePrefs,
+        setShortcut,
+        resetShortcuts,
         setShowAccountSettings,
         setShowVaultSettings,
         setShowShareDialog,

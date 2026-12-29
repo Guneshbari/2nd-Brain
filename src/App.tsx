@@ -31,6 +31,7 @@ import { CommandPalette } from "./components/CommandPalette";
 import { ActivitySidebar } from "./components/ActivitySidebar";
 import { VaultIconBadge } from "./components/VaultIconBadge";
 import { ensureVaultIcon } from "./lib/vaultIcons";
+import { eventMatchesShortcut } from "./lib/shortcuts";
 import { ipc, TreeEntry } from "./api/ipc";
 
 const SearchView = lazy(() =>
@@ -180,6 +181,7 @@ const WorkspaceShell: React.FC = () => {
     openVaultByPath,
     closeVault,
     vaultIcon,
+    shortcuts,
     toggleTheme,
     setShowAccountSettings,
     setShowVaultSettings,
@@ -255,54 +257,55 @@ const WorkspaceShell: React.FC = () => {
         return;
       }
 
-      if (!mod) return;
-
-      // App-scoped shortcuts chosen to avoid OS/window-manager conflicts
-      if ((key === "k" || key === "p") && !e.shiftKey && !e.altKey) {
+      if (eventMatchesShortcut(e, shortcuts.palette) || (mod && key === "p" && !e.shiftKey && !e.altKey)) {
         e.preventDefault();
         setPaletteOpen((open) => !open);
-      } else if (key === "n" && !e.shiftKey && !e.altKey) {
+      } else if (eventMatchesShortcut(e, shortcuts.newNote)) {
         e.preventDefault();
         setSidebarOpen(true);
         setFocusMode(false);
         setCreating("note");
         setNewName("");
-      } else if (key === "n" && e.shiftKey && !e.altKey) {
+      } else if (eventMatchesShortcut(e, shortcuts.newFolder)) {
         e.preventDefault();
         setSidebarOpen(true);
         setFocusMode(false);
         setCreating("folder");
         setNewName("");
-      } else if (e.key === "\\" && !e.shiftKey && !e.altKey) {
+      } else if (eventMatchesShortcut(e, shortcuts.toggleSidebar)) {
         e.preventDefault();
         if (focusMode) setFocusMode(false);
         setSidebarOpen((o) => !o);
-      } else if (key === "e" && e.shiftKey && !e.altKey) {
+      } else if (eventMatchesShortcut(e, shortcuts.toggleActivity)) {
         e.preventDefault();
         setRightPanelOpen((o) => !o);
-      } else if (key === "f" && e.shiftKey && !e.altKey) {
+      } else if (eventMatchesShortcut(e, shortcuts.search)) {
         e.preventDefault();
         setActiveView("search");
-      } else if (key === "g" && e.shiftKey && !e.altKey) {
+      } else if (eventMatchesShortcut(e, shortcuts.graph)) {
         e.preventDefault();
         setActiveView(activeView === "graph" ? "editor" : "graph");
-      } else if (key === "l" && e.shiftKey && !e.altKey) {
+      } else if (eventMatchesShortcut(e, shortcuts.toggleTheme)) {
         e.preventDefault();
         toggleTheme();
-      } else if (e.key === "," && !e.shiftKey && !e.altKey) {
+      } else if (eventMatchesShortcut(e, shortcuts.vaultSettings)) {
         e.preventDefault();
         setShowVaultSettings(true, "general");
-      } else if ((e.key === "," || e.key === "<") && e.shiftKey && !e.altKey) {
+      } else if (eventMatchesShortcut(e, shortcuts.settings)) {
         e.preventDefault();
         setShowAccountSettings(true);
-      } else if (key === "w" && !e.shiftKey && !e.altKey && openTabs.length > 0 && activeFile) {
+      } else if (eventMatchesShortcut(e, shortcuts.closeTab) && openTabs.length > 0 && activeFile) {
         e.preventDefault();
         closeTab(activeFile.path);
-      } else if ((e.key === "PageDown" || e.key === "PageUp") && !e.shiftKey && !e.altKey && openTabs.length > 1) {
+      } else if (eventMatchesShortcut(e, shortcuts.nextTab) && openTabs.length > 1) {
         e.preventDefault();
         const curIdx = openTabs.findIndex((t) => t.path === activeFile?.path);
-        const delta = e.key === "PageDown" ? 1 : -1;
-        const nextIdx = (curIdx + delta + openTabs.length) % openTabs.length;
+        const nextIdx = (curIdx + 1) % openTabs.length;
+        void selectFile(openTabs[nextIdx]);
+      } else if (eventMatchesShortcut(e, shortcuts.prevTab) && openTabs.length > 1) {
+        e.preventDefault();
+        const curIdx = openTabs.findIndex((t) => t.path === activeFile?.path);
+        const nextIdx = (curIdx - 1 + openTabs.length) % openTabs.length;
         void selectFile(openTabs[nextIdx]);
       } else if (isEditing && key === "b") {
         // Leave text-editing shortcuts intact inside inputs/CodeMirror.
@@ -324,6 +327,7 @@ const WorkspaceShell: React.FC = () => {
     setActiveView,
     setShowAccountSettings,
     setShowVaultSettings,
+    shortcuts,
     sortMenuOpen,
     toggleTheme,
     vaultMenuOpen,
@@ -823,7 +827,7 @@ const WorkspaceShell: React.FC = () => {
               <button
                 type="button"
                 className="sb-icon-btn sb-icon-btn-sm"
-                title="New Note"
+                title={`New Note (${shortcuts.newNote})`}
                 aria-label="New Note"
                 onClick={() => {
                   setCreating("note");
@@ -835,7 +839,7 @@ const WorkspaceShell: React.FC = () => {
               <button
                 type="button"
                 className="sb-icon-btn sb-icon-btn-sm"
-                title="New Folder"
+                title={`New Folder (${shortcuts.newFolder})`}
                 aria-label="New Folder"
                 onClick={() => {
                   setCreating("folder");
@@ -951,7 +955,7 @@ const WorkspaceShell: React.FC = () => {
               type="button"
               className="sb-account-btn"
               onClick={() => setShowAccountSettings(true)}
-              title="Settings"
+              title={`Settings (${shortcuts.settings})`}
               aria-label="Settings"
             >
               <span className="sb-avatar">
@@ -988,7 +992,7 @@ const WorkspaceShell: React.FC = () => {
               if (focusMode) setFocusMode(false);
               setSidebarOpen((o) => !o);
             }}
-            title="Toggle Sidebar (Ctrl+\)"
+            title={`Toggle Sidebar (${shortcuts.toggleSidebar})`}
             aria-label="Toggle Sidebar"
             aria-pressed={sidebarOpen}
           >
@@ -999,7 +1003,7 @@ const WorkspaceShell: React.FC = () => {
             type="button"
             className="sb-icon-btn"
             onClick={() => setPaletteOpen(true)}
-            title="Search / Quick Jump (Ctrl+K)"
+            title={`Search / Quick Jump (${shortcuts.palette})`}
             aria-label="Search and Command Palette"
           >
             <Search size={16} />
@@ -1014,7 +1018,7 @@ const WorkspaceShell: React.FC = () => {
               setCreating("note");
               setNewName("");
             }}
-            title="New Note (Ctrl+N)"
+            title={`New Note (${shortcuts.newNote})`}
             aria-label="New Note"
           >
             <Plus size={16} />
@@ -1058,7 +1062,7 @@ const WorkspaceShell: React.FC = () => {
                   <button
                     type="button"
                     className="sb-tab-close"
-                    title="Close Tab"
+                    title={`Close Tab (${shortcuts.closeTab})`}
                     aria-label={`Close ${displayNoteName(tab.name || tab.path)}`}
                     onClick={(e) => {
                       e.stopPropagation();
@@ -1077,7 +1081,7 @@ const WorkspaceShell: React.FC = () => {
               type="button"
               className={`sb-icon-btn sb-icon-btn-sm${rightPanelOpen ? " active" : ""}`}
               onClick={() => setRightPanelOpen((o) => !o)}
-              title="Activity (Ctrl+Shift+E)"
+              title={`Activity (${shortcuts.toggleActivity})`}
               aria-label="Activity"
               aria-pressed={rightPanelOpen}
             >
@@ -1087,7 +1091,7 @@ const WorkspaceShell: React.FC = () => {
               type="button"
               className={`sb-icon-btn sb-icon-btn-sm${activeView === "graph" ? " active" : ""}`}
               onClick={() => setActiveView(activeView === "graph" ? "editor" : "graph")}
-              title="Knowledge Graph (Ctrl+Shift+G)"
+              title={`Knowledge Graph (${shortcuts.graph})`}
               aria-label="Knowledge Graph"
               aria-pressed={activeView === "graph"}
             >
@@ -1097,7 +1101,7 @@ const WorkspaceShell: React.FC = () => {
               type="button"
               className={`sb-icon-btn sb-icon-btn-sm${rightPanelOpen ? " active" : ""}`}
               onClick={() => setRightPanelOpen((o) => !o)}
-              title="Activity sidebar (Ctrl+Shift+E)"
+              title={`Activity sidebar (${shortcuts.toggleActivity})`}
               aria-label="Activity sidebar"
               aria-pressed={rightPanelOpen}
             >
