@@ -3390,6 +3390,7 @@ dependencies = [
  "futures-util",
  "hex",
  "keyring",
+ "log",
  "notify",
  "quick-xml 0.37.5",
  "rcgen",

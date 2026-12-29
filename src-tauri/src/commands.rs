@@ -163,13 +163,16 @@ pub fn open_vault(
     state: State<'_, AppState>,
     path: String,
 ) -> Result<VaultSummary, String> {
+    let t_total = std::time::Instant::now();
     let vault_path = PathBuf::from(&path);
     folder_safety::validate_vault_location(&vault_path)?;
     if !vault_path.is_dir() {
         return Err("selected path is not a folder".to_string());
     }
+    let t_index = std::time::Instant::now();
     let mut db = Database::open_vault(&vault_path)?;
     let index_ok = index::index_vault(&mut db, &vault_path).is_ok();
+    let index_ms = t_index.elapsed().as_millis();
 
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     let epoch = guard.next_epoch;
@@ -185,6 +188,7 @@ pub fn open_vault(
         epoch,
     };
 
+    let t_watcher = std::time::Instant::now();
     let app_for_watcher = app.clone();
     let vault_for_watcher = vault_path.clone();
     let watcher = match VaultWatcher::start(&vault_path, move |payload| {
@@ -230,6 +234,7 @@ pub fn open_vault(
             None
         }
     };
+    let watcher_ms = t_watcher.elapsed().as_millis();
 
     guard.vault_root = Some(vault_path);
     guard.db = Some(db);
@@ -239,6 +244,14 @@ pub fn open_vault(
     guard.recent_vaults.retain(|v| v.path != path);
     guard.recent_vaults.insert(0, summary.clone());
     drop(guard);
+
+    log::info!(
+        "[open_vault] {} — index_open {}ms watcher {}ms total {}ms",
+        path,
+        index_ms,
+        watcher_ms,
+        t_total.elapsed().as_millis()
+    );
 
     let _ = app.emit("vault-opened", &summary);
     let _ = app.emit(

@@ -41,9 +41,22 @@ pub fn run() {
         .manage(OAuthState::default())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_fs::init())
-        .plugin(tauri_plugin_log::Builder::new().build())
+        .plugin(
+            tauri_plugin_log::Builder::new()
+                .level(log::LevelFilter::Info)
+                .level_for("notify", log::LevelFilter::Warn)
+                .level_for("mio", log::LevelFilter::Warn)
+                .build(),
+        )
         .plugin(tauri_plugin_opener::init())
-        .plugin(tauri_plugin_deep_link::init());
+        .plugin(tauri_plugin_deep_link::init())
+        .setup(|_app| {
+            log::info!(
+                "[startup] 2nd Brain {} setting up; main window created",
+                env!("CARGO_PKG_VERSION")
+            );
+            Ok(())
+        });
 
     if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some() {
         builder = builder.plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {

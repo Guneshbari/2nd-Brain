@@ -84,7 +84,10 @@ fn file_inode_id(_abs_path: &Path) -> String {
 }
 
 pub fn index_vault(db: &mut Database, vault_root: &Path) -> Result<usize, String> {
+    let t_start = std::time::Instant::now();
     let mut indexed = 0usize;
+    let mut folder_writes = 0usize;
+    let mut stale = 0usize;
     let mut live_paths = BTreeSet::new();
 
     for entry in WalkDir::new(vault_root)
@@ -105,6 +108,7 @@ pub fn index_vault(db: &mut Database, vault_root: &Path) -> Result<usize, String
         }
         if abs.is_dir() {
             upsert_folder(db, &rel_str)?;
+            folder_writes += 1;
         } else if abs.is_file() && is_note_extension(abs) {
             live_paths.insert(rel_str.clone());
             index_single_note(db, vault_root, &rel_str, None)?;
@@ -126,10 +130,18 @@ pub fn index_vault(db: &mut Database, vault_root: &Path) -> Result<usize, String
     for p in existing {
         if !live_paths.contains(&p) {
             remove_note_from_index(db, &p)?;
+            stale += 1;
         }
     }
 
     flush_deferred_links(db)?;
+    log::info!(
+        "[index] rebuild: {} notes, {} folder writes, {} stale, {} ms",
+        indexed,
+        folder_writes,
+        stale,
+        t_start.elapsed().as_millis()
+    );
     Ok(indexed)
 }
 
