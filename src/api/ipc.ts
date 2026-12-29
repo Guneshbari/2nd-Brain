@@ -49,6 +49,7 @@ export interface TreeEntry {
   name?: string;
   isDir?: boolean;
   ext?: string;
+  mtime?: number | null;
   [key: string]: unknown;
 }
 
@@ -228,6 +229,7 @@ export const ipc = {
 
   // --- Search, Graph, Tags & Properties ---
   searchNotes: (query: string) => call<NoteSearchResult[]>("search_notes", { query }),
+  queryNotes: (query: Record<string, unknown>) => call<unknown[]>("query_notes", { query }),
   contentEvidence: (docIds: string[], expectedEpoch: number | null = null) =>
     call<unknown>("content_evidence", { docIds, expectedEpoch }),
   graphEdges: () => call<unknown[]>("graph_edges"),

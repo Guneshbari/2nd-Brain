@@ -524,6 +524,91 @@ input.sb-input,
   padding: 2px 8px 12px;
 }
 
+.sb-tree-row-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sb-tree-row-wrap:hover .sb-tree-row-actions,
+.sb-tree-row-wrap:focus-within .sb-tree-row-actions {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.sb-tree-row-actions {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  opacity: 0;
+  pointer-events: none;
+  background: var(--sb-sidebar);
+  padding-left: 4px;
+  border-radius: var(--sb-r-xs);
+}
+
+.sb-tree-action-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  border: 0;
+  border-radius: var(--sb-r-xs);
+  background: transparent;
+  color: var(--sb-muted);
+  cursor: pointer;
+  padding: 0;
+}
+
+.sb-tree-action-btn:hover {
+  background: var(--sb-hover);
+  color: var(--sb-text);
+}
+
+.sb-tree-action-btn.is-danger:hover {
+  background: var(--sb-danger-soft);
+  color: var(--sb-danger);
+}
+
+.sb-meta-suggestions {
+  width: 100%;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-top: 4px;
+}
+
+.sb-meta-suggest-chip {
+  padding: 2px 9px;
+  border-radius: 999px;
+  border: 1px solid var(--sb-border-strong);
+  background: var(--sb-surface-2);
+  color: var(--sb-text-dim);
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.sb-meta-suggest-chip:hover {
+  border-color: var(--sb-accent);
+  color: var(--sb-text);
+}
+
+.sb-skill-card {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 10px;
+  border-radius: var(--sb-r-md);
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  padding: 13px 14px;
+}
+
 .sb-tree-row {
   display: flex;
   align-items: center;

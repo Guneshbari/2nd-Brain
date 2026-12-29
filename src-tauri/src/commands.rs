@@ -385,6 +385,7 @@ pub fn list_children(
             name,
             is_dir,
             ext,
+            mtime: None,
         });
     }
     entries.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.cmp(&b.name)));

@@ -18,6 +18,7 @@ pub struct TreeEntry {
     #[serde(rename = "isDir")]
     pub is_dir: bool,
     pub ext: Option<String>,
+    pub mtime: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -839,6 +840,7 @@ pub fn list_tree(db: &Database) -> Result<Vec<TreeEntry>, String> {
                 path: r.get(2)?,
                 is_dir: true,
                 ext: None,
+                mtime: None,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -846,12 +848,13 @@ pub fn list_tree(db: &Database) -> Result<Vec<TreeEntry>, String> {
 
     let mut n_stmt = db
         .conn()
-        .prepare("SELECT id, path FROM notes ORDER BY path ASC")
+        .prepare("SELECT id, path, mtime FROM notes ORDER BY path ASC")
         .map_err(|e| e.to_string())?;
     let notes = n_stmt
         .query_map([], |r| {
             let id: String = r.get(0)?;
             let path: String = r.get(1)?;
+            let mtime: Option<i64> = r.get(2)?;
             let name = Path::new(&path)
                 .file_name()
                 .and_then(|s| s.to_str())
@@ -867,6 +870,7 @@ pub fn list_tree(db: &Database) -> Result<Vec<TreeEntry>, String> {
                 name,
                 is_dir: false,
                 ext,
+                mtime,
             })
         })
         .map_err(|e| e.to_string())?;

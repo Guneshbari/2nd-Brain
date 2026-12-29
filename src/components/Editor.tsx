@@ -96,6 +96,8 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
   const [propKeyDraft, setPropKeyDraft] = useState("");
   const [propValDraft, setPropValDraft] = useState("");
   const [dateDraft, setDateDraft] = useState(todayIsoDate);
+  const [suggestedTags, setSuggestedTags] = useState<string[]>([]);
+  const [suggestedKeys, setSuggestedKeys] = useState<string[]>([]);
   const [emojiMenu, setEmojiMenu] = useState<{
     from: number;
     to: number;
@@ -164,6 +166,20 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
       cancelled = true;
     };
   }, [activeFile?.id]);
+
+  useEffect(() => {
+    if (metaPopover === "tags") {
+      ipc
+        .listTags(epoch)
+        .then((rows) => setSuggestedTags(Array.isArray(rows) ? rows.slice(0, 12) : []))
+        .catch(() => setSuggestedTags([]));
+    } else if (metaPopover === "property") {
+      ipc
+        .listPropertyKeys(epoch)
+        .then((rows) => setSuggestedKeys(Array.isArray(rows) ? rows.slice(0, 12) : []))
+        .catch(() => setSuggestedKeys([]));
+    }
+  }, [metaPopover, epoch]);
 
   const persistSnapshot = async () => {
     const view = viewRef.current;
@@ -596,6 +612,29 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
             >
               <X size={14} />
             </button>
+            {suggestedTags.length > 0 && (
+              <div className="sb-meta-suggestions">
+                {suggestedTags
+                  .filter((t) => !frontmatter.tags.includes(t.replace(/^#/, "")))
+                  .slice(0, 8)
+                  .map((t) => {
+                    const clean = t.replace(/^#/, "");
+                    return (
+                      <button
+                        key={clean}
+                        type="button"
+                        className="sb-meta-suggest-chip"
+                        onClick={() => {
+                          applyDocTransform((doc) => upsertFrontmatterTag(doc, clean));
+                          setMetaPopover(null);
+                        }}
+                      >
+                        #{clean}
+                      </button>
+                    );
+                  })}
+              </div>
+            )}
           </form>
         )}
 
@@ -645,6 +684,20 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
             >
               <X size={14} />
             </button>
+            {suggestedKeys.length > 0 && (
+              <div className="sb-meta-suggestions">
+                {suggestedKeys.slice(0, 8).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    className="sb-meta-suggest-chip"
+                    onClick={() => setPropKeyDraft(k)}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
+            )}
           </form>
         )}
 

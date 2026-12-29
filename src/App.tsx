@@ -17,6 +17,7 @@ import {
   Network,
   PanelLeft,
   PanelRight,
+  Pencil,
   Plus,
   Search,
   Settings,
@@ -41,6 +42,9 @@ const GraphView = lazy(() =>
 );
 const DocumentViewer = lazy(() =>
   import("./components/Viewers").then((m) => ({ default: m.DocumentViewer }))
+);
+const SkillsView = lazy(() =>
+  import("./components/SkillsView").then((m) => ({ default: m.SkillsView }))
 );
 const AuthDialog = lazy(() =>
   import("./components/Dialogs").then((m) => ({ default: m.AuthDialog }))
@@ -137,6 +141,10 @@ function buildNestedTree(entries: TreeEntry[], sortMode: "recent" | "az" | "za")
   const sortNodes = (nodes: TreeNode[]) => {
     nodes.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
+      if (sortMode === "recent" && !a.isDir && !b.isDir) {
+        const diff = Number(b.entry?.mtime ?? 0) - Number(a.entry?.mtime ?? 0);
+        if (diff !== 0) return diff;
+      }
       const cmp = a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
       return sortMode === "za" ? -cmp : cmp;
     });
@@ -176,35 +184,24 @@ const DashboardView: React.FC = () => {
         </div>
       </div>
       <div className="sb-list-grid">
-        {templates.slice(0, 12).map((t) => (
-          <div key={t} className="sb-list-tile">
-            {t}
+        {templates.slice(0, 18).map((t) => (
+          <div key={t} className="sb-dash-card">
+            <strong style={{ fontSize: 13.5, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+              {t.replace(/\.html$/i, "").replace(/[-_]+/g, " ")}
+            </strong>
+            <button
+              type="button"
+              className="sb-btn"
+              style={{ height: 28, fontSize: 12.5, flexShrink: 0 }}
+              onClick={() => {
+                window.open(`/dashboard-templates/${t}`, "_blank", "noopener");
+              }}
+            >
+              Preview
+            </button>
           </div>
         ))}
       </div>
-    </div>
-  );
-};
-
-const SkillsView: React.FC = () => {
-  const [targets, setTargets] = useState<unknown[]>([]);
-  useEffect(() => {
-    ipc.skillsTargets().then((r) => setTargets(Array.isArray(r) ? r : [])).catch(() => setTargets([]));
-  }, []);
-
-  return (
-    <div className="sb-page">
-      <div className="sb-page-header">
-        <div>
-          <h2 className="sb-page-title">Skills</h2>
-          <p className="sb-page-subtitle">
-            Detected {targets.length} local skill target location{targets.length === 1 ? "" : "s"}.
-          </p>
-        </div>
-      </div>
-      <pre className="sb-terminal" style={{ marginTop: 0 }}>
-        {JSON.stringify(targets, null, 2)}
-      </pre>
     </div>
   );
 };
@@ -246,6 +243,8 @@ const WorkspaceShell: React.FC = () => {
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [creating, setCreating] = useState<"note" | "folder" | null>(null);
   const [newName, setNewName] = useState("");
+  const [renamingPath, setRenamingPath] = useState<string | null>(null);
+  const [renameDraft, setRenameDraft] = useState("");
   const [pickingHome, setPickingHome] = useState(false);
   const [homeNotePath, setHomeNotePath] = useState<string | null>(null);
 
@@ -475,30 +474,84 @@ const WorkspaceShell: React.FC = () => {
   const renderNodes = (nodes: TreeNode[], depth: number): React.ReactNode =>
     nodes.map((node, idx) => {
       const padLeft = 8 + depth * 14;
+      const isRenaming = renamingPath === node.path;
       if (node.isDir) {
         const isOpen = !!expanded[node.path];
         const color = FOLDER_COLORS[(depth + idx) % FOLDER_COLORS.length];
         return (
           <React.Fragment key={node.path}>
-            <button
-              type="button"
-              className="sb-tree-row"
-              style={{ paddingLeft: padLeft }}
-              onClick={() => toggleFolder(node.path)}
-              title={node.path}
-            >
-              {isOpen ? (
-                <ChevronDown size={13} style={{ flexShrink: 0, opacity: 0.55 }} />
+            <div className="sb-tree-row-wrap">
+              {isRenaming ? (
+                <form
+                  style={{ flex: 1, paddingLeft: padLeft }}
+                  onSubmit={(e) => {
+                    e.preventDefault();
+                    void handleRenameSubmit(node.path, true);
+                  }}
+                >
+                  <input
+                    className="sb-inline-input"
+                    style={{ margin: "2px 0", width: "100%" }}
+                    autoFocus
+                    value={renameDraft}
+                    onChange={(e) => setRenameDraft(e.target.value)}
+                    onBlur={() => setRenamingPath(null)}
+                    onKeyDown={(e) => {
+                      if (e.key === "Escape") setRenamingPath(null);
+                    }}
+                  />
+                </form>
               ) : (
-                <ChevronRight size={13} style={{ flexShrink: 0, opacity: 0.55 }} />
+                <>
+                  <button
+                    type="button"
+                    className="sb-tree-row"
+                    style={{ paddingLeft: padLeft }}
+                    onClick={() => toggleFolder(node.path)}
+                    title={node.path}
+                  >
+                    {isOpen ? (
+                      <ChevronDown size={13} style={{ flexShrink: 0, opacity: 0.55 }} />
+                    ) : (
+                      <ChevronRight size={13} style={{ flexShrink: 0, opacity: 0.55 }} />
+                    )}
+                    {isOpen ? (
+                      <FolderOpen size={14} style={{ flexShrink: 0, color }} />
+                    ) : (
+                      <Folder size={14} style={{ flexShrink: 0, color }} />
+                    )}
+                    <span className="sb-tree-label">{node.name}</span>
+                  </button>
+                  <div className="sb-tree-row-actions">
+                    <button
+                      type="button"
+                      className="sb-tree-action-btn"
+                      title="Rename folder"
+                      aria-label={`Rename ${node.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setRenamingPath(node.path);
+                        setRenameDraft(node.name);
+                      }}
+                    >
+                      <Pencil size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-tree-action-btn is-danger"
+                      title="Delete empty folder"
+                      aria-label={`Delete ${node.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void handleDeleteSingle(node.path, true);
+                      }}
+                    >
+                      <Trash2 size={12} />
+                    </button>
+                  </div>
+                </>
               )}
-              {isOpen ? (
-                <FolderOpen size={14} style={{ flexShrink: 0, color }} />
-              ) : (
-                <Folder size={14} style={{ flexShrink: 0, color }} />
-              )}
-              <span className="sb-tree-label">{node.name}</span>
-            </button>
+            </div>
             {isOpen && node.children.length > 0 && renderNodes(node.children, depth + 1)}
           </React.Fragment>
         );
@@ -506,41 +559,129 @@ const WorkspaceShell: React.FC = () => {
       const isActive = activeFile?.path === node.path;
       const isSelected = selectedPaths.includes(node.path);
       return (
-        <button
-          key={node.path}
-          type="button"
-          className={`sb-tree-row${isActive ? " active" : ""}`}
-          style={{ paddingLeft: padLeft + (depth > 0 ? 12 : 4) }}
-          onClick={() => {
-            if (selectMode) {
-              setSelectedPaths((prev) =>
-                prev.includes(node.path)
-                  ? prev.filter((p) => p !== node.path)
-                  : [...prev, node.path]
-              );
-              return;
-            }
-            if (node.entry) void selectFile(node.entry);
-          }}
-          title={node.path}
-        >
-          {selectMode && (
-            <input
-              type="checkbox"
-              checked={isSelected}
-              readOnly
-              aria-label={`Select ${displayNoteName(node.name)}`}
-              style={{ margin: 0, flexShrink: 0, accentColor: "var(--sb-accent)" }}
-            />
+        <div key={node.path} className="sb-tree-row-wrap">
+          {isRenaming ? (
+            <form
+              style={{ flex: 1, paddingLeft: padLeft + (depth > 0 ? 12 : 4) }}
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleRenameSubmit(node.path, false);
+              }}
+            >
+              <input
+                className="sb-inline-input"
+                style={{ margin: "2px 0", width: "100%" }}
+                autoFocus
+                value={renameDraft}
+                onChange={(e) => setRenameDraft(e.target.value)}
+                onBlur={() => setRenamingPath(null)}
+                onKeyDown={(e) => {
+                  if (e.key === "Escape") setRenamingPath(null);
+                }}
+              />
+            </form>
+          ) : (
+            <>
+              <button
+                type="button"
+                className={`sb-tree-row${isActive ? " active" : ""}`}
+                style={{ paddingLeft: padLeft + (depth > 0 ? 12 : 4) }}
+                onClick={() => {
+                  if (selectMode) {
+                    setSelectedPaths((prev) =>
+                      prev.includes(node.path)
+                        ? prev.filter((p) => p !== node.path)
+                        : [...prev, node.path]
+                    );
+                    return;
+                  }
+                  if (node.entry) void selectFile(node.entry);
+                }}
+                title={node.path}
+              >
+                {selectMode && (
+                  <input
+                    type="checkbox"
+                    checked={isSelected}
+                    readOnly
+                    aria-label={`Select ${displayNoteName(node.name)}`}
+                    style={{ margin: 0, flexShrink: 0, accentColor: "var(--sb-accent)" }}
+                  />
+                )}
+                <FileText size={13} style={{ flexShrink: 0, opacity: isActive ? 0.95 : 0.55 }} />
+                <span className="sb-tree-label">{displayNoteName(node.name)}</span>
+              </button>
+              {!selectMode && (
+                <div className="sb-tree-row-actions">
+                  <button
+                    type="button"
+                    className="sb-tree-action-btn"
+                    title="Rename note"
+                    aria-label={`Rename ${displayNoteName(node.name)}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setRenamingPath(node.path);
+                      setRenameDraft(node.name);
+                    }}
+                  >
+                    <Pencil size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-tree-action-btn is-danger"
+                    title="Delete note"
+                    aria-label={`Delete ${displayNoteName(node.name)}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void handleDeleteSingle(node.path, false);
+                    }}
+                  >
+                    <Trash2 size={12} />
+                  </button>
+                </div>
+              )}
+            </>
           )}
-          <FileText size={13} style={{ flexShrink: 0, opacity: isActive ? 0.95 : 0.55 }} />
-          <span className="sb-tree-label">{displayNoteName(node.name)}</span>
-        </button>
+        </div>
       );
     });
 
   const noteEntries = tree.filter((e) => !e.isDir && !e.path.split("/").some((s) => IGNORED_SEGMENTS.has(s)));
   const isSynced = Boolean(serverUrl && serverUrl.trim().length > 0);
+  const handleRenameSubmit = async (fromPath: string, isDir: boolean) => {
+    const trimmed = renameDraft.trim();
+    setRenamingPath(null);
+    if (!trimmed) return;
+    const parent = fromPath.includes("/") ? fromPath.slice(0, fromPath.lastIndexOf("/")) : "";
+    const finalName = !isDir && !/\.[a-zA-Z0-9]+$/.test(trimmed) ? `${trimmed}.md` : trimmed;
+    const toPath = parent ? `${parent}/${finalName}` : finalName;
+    if (toPath === fromPath) return;
+    try {
+      await ipc.renamePath(fromPath, toPath, vault.epoch ?? null);
+      await refreshTree();
+      if (activeFile?.path === fromPath) {
+        closeTab(fromPath);
+        if (!isDir) await selectFile({ ...activeFile, path: toPath, name: finalName });
+      }
+    } catch {
+      // ignore error in UI layer
+    }
+  };
+
+  const handleDeleteSingle = async (path: string, isDir: boolean) => {
+    try {
+      if (isDir) {
+        await ipc.deleteFolderIfEmpty(path, vault.epoch ?? null, false);
+      } else {
+        await ipc.deletePath(path, vault.epoch ?? null);
+        if (openTabs.some((t) => t.path === path)) closeTab(path);
+      }
+      await refreshTree();
+    } catch {
+      // ignore error in UI layer
+    }
+  };
+
   const handleBatchDelete = async () => {
     if (selectedPaths.length === 0) return;
     try {
