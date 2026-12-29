@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Calendar, FileText, Link2, Maximize2, Minimize2, Plus, Save, Tag } from "lucide-react";
+import { Calendar, Link2, Maximize2, Minimize2, Plus, Save, Tag } from "lucide-react";
 import * as Y from "yjs";
 import { Annotation, ChangeSpec, EditorState, RangeSetBuilder } from "@codemirror/state";
 import {
@@ -352,15 +352,9 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
   if (!activeFile) {
     return (
       <div className="sb-empty-state">
-        <div className="sb-empty-icon">
-          <FileText size={20} />
-        </div>
-        <div style={{ fontSize: 15.5, fontWeight: 600, color: "var(--sb-text)" }}>
-          No note selected
-        </div>
-        <div style={{ fontSize: 13, maxWidth: 320, lineHeight: 1.5 }}>
-          Choose a document from the sidebar, create a new note, or press Ctrl+K to jump anywhere.
-        </div>
+        <p style={{ margin: 0, fontSize: 14, color: "var(--sb-muted)" }}>
+          Select a note, or press ⌘N to create one.
+        </p>
       </div>
     );
   }
