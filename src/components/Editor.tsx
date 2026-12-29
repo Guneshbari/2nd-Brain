@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from "react";
-import { Calendar, Link2, Maximize2, Minimize2, Plus, Save, Tag } from "lucide-react";
+import { Calendar, Link2, Maximize2, Minimize2, Plus, Save, Tag, X } from "lucide-react";
 import * as Y from "yjs";
 import { Annotation, ChangeSpec, EditorState } from "@codemirror/state";
 import {
@@ -24,6 +24,15 @@ import {
   toggleTaskCheckboxOnLine,
   wrapSelection,
 } from "../lib/markdownLivePreview";
+import {
+  parseFrontmatter,
+  removeFrontmatterProperty,
+  removeFrontmatterTag,
+  todayIsoDate,
+  upsertFrontmatterProperty,
+  upsertFrontmatterTag,
+  type ParsedFrontmatter,
+} from "../lib/frontmatter";
 
 const ySyncOrigin = Annotation.define<symbol>();
 
@@ -79,6 +88,14 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
   const [backlinks, setBacklinks] = useState<Array<{ id?: string; path?: string; title?: string }>>([]);
   const [showBacklinks, setShowBacklinks] = useState(false);
   const [stats, setStats] = useState({ words: 0, chars: 0 });
+  const [frontmatter, setFrontmatter] = useState<ParsedFrontmatter>(() =>
+    parseFrontmatter(noteContent)
+  );
+  const [metaPopover, setMetaPopover] = useState<"tags" | "property" | "date" | null>(null);
+  const [tagDraft, setTagDraft] = useState("");
+  const [propKeyDraft, setPropKeyDraft] = useState("");
+  const [propValDraft, setPropValDraft] = useState("");
+  const [dateDraft, setDateDraft] = useState(todayIsoDate);
   const [emojiMenu, setEmojiMenu] = useState<{
     from: number;
     to: number;
@@ -103,6 +120,19 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
       selection: { anchor: menu.from + entry.emoji.length + 1 },
     });
     setEmojiMenu(null);
+    view.focus();
+  };
+
+  const applyDocTransform = (transform: (doc: string) => string) => {
+    const view = viewRef.current;
+    if (!view) return;
+    const prev = view.state.doc.toString();
+    const next = transform(prev);
+    if (next === prev) return;
+    view.dispatch({
+      changes: { from: 0, to: prev.length, insert: next },
+    });
+    setFrontmatter(parseFrontmatter(next));
     view.focus();
   };
 
@@ -388,6 +418,7 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
             if (fromYSync) return;
             const next = update.state.doc.toString();
             setDirty(true);
+            setFrontmatter(parseFrontmatter(next));
             const trimmed = next.trim();
             setStats({
               words: trimmed ? trimmed.split(/\s+/).length : 0,
@@ -405,6 +436,8 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
       viewRef.current = new EditorView({ state, parent: hostRef.current });
       suppressYUpdate = false;
       setDirty(false);
+      setFrontmatter(parseFrontmatter(initialText));
+      setMetaPopover(null);
       const trimmed = initialText.trim();
       setStats({
         words: trimmed ? trimmed.split(/\s+/).length : 0,
@@ -475,14 +508,39 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
         </h1>
 
         <div className="sb-chip-row">
-          <button type="button" className="sb-chip" title="Add tags">
+          <button
+            type="button"
+            className={`sb-chip${metaPopover === "tags" ? " active" : ""}`}
+            title="Add tags"
+            onClick={() => {
+              setTagDraft("");
+              setMetaPopover((p) => (p === "tags" ? null : "tags"));
+            }}
+          >
             <Tag size={12} /> Add tags
           </button>
-          <button type="button" className="sb-chip" title="Add property">
+          <button
+            type="button"
+            className={`sb-chip${metaPopover === "property" ? " active" : ""}`}
+            title="Add property"
+            onClick={() => {
+              setPropKeyDraft("");
+              setPropValDraft("");
+              setMetaPopover((p) => (p === "property" ? null : "property"));
+            }}
+          >
             <Plus size={12} /> Add property
           </button>
-          <button type="button" className="sb-chip" title="Add date">
-            <Calendar size={12} /> Add date
+          <button
+            type="button"
+            className={`sb-chip${metaPopover === "date" ? " active" : ""}`}
+            title="Add date"
+            onClick={() => {
+              setDateDraft(frontmatter.date || todayIsoDate());
+              setMetaPopover((p) => (p === "date" ? null : "date"));
+            }}
+          >
+            <Calendar size={12} /> {frontmatter.date || "Add date"}
           </button>
           <span className="sb-chip-spacer" />
           {onToggleFocusMode && (
@@ -505,6 +563,170 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
             <Save size={12} /> Save
           </button>
         </div>
+
+        {metaPopover === "tags" && (
+          <form
+            className="sb-meta-popover"
+            onSubmit={(e) => {
+              e.preventDefault();
+              applyDocTransform((doc) => upsertFrontmatterTag(doc, tagDraft));
+              setTagDraft("");
+              setMetaPopover(null);
+            }}
+          >
+            <input
+              className="sb-input"
+              placeholder="Add tag(s), e.g. research, ideas"
+              aria-label="Tag name"
+              value={tagDraft}
+              onChange={(e) => setTagDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setMetaPopover(null);
+              }}
+              autoFocus
+            />
+            <button type="submit" className="sb-btn sb-btn-primary">
+              Add
+            </button>
+            <button
+              type="button"
+              className="sb-icon-btn sb-dialog-close"
+              aria-label="Close"
+              onClick={() => setMetaPopover(null)}
+            >
+              <X size={14} />
+            </button>
+          </form>
+        )}
+
+        {metaPopover === "property" && (
+          <form
+            className="sb-meta-popover"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!propKeyDraft.trim()) return;
+              applyDocTransform((doc) =>
+                upsertFrontmatterProperty(doc, propKeyDraft, propValDraft)
+              );
+              setPropKeyDraft("");
+              setPropValDraft("");
+              setMetaPopover(null);
+            }}
+          >
+            <input
+              className="sb-input"
+              placeholder="Property name"
+              aria-label="Property name"
+              value={propKeyDraft}
+              onChange={(e) => setPropKeyDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setMetaPopover(null);
+              }}
+              autoFocus
+            />
+            <input
+              className="sb-input"
+              placeholder="Value"
+              aria-label="Property value"
+              value={propValDraft}
+              onChange={(e) => setPropValDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setMetaPopover(null);
+              }}
+            />
+            <button type="submit" className="sb-btn sb-btn-primary">
+              Add
+            </button>
+            <button
+              type="button"
+              className="sb-icon-btn sb-dialog-close"
+              aria-label="Close"
+              onClick={() => setMetaPopover(null)}
+            >
+              <X size={14} />
+            </button>
+          </form>
+        )}
+
+        {metaPopover === "date" && (
+          <form
+            className="sb-meta-popover"
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (!dateDraft.trim()) return;
+              applyDocTransform((doc) => upsertFrontmatterProperty(doc, "date", dateDraft));
+              setMetaPopover(null);
+            }}
+          >
+            <input
+              type="date"
+              className="sb-input"
+              aria-label="Note date"
+              value={dateDraft}
+              onChange={(e) => setDateDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Escape") setMetaPopover(null);
+              }}
+              autoFocus
+            />
+            <button type="submit" className="sb-btn sb-btn-primary">
+              Set date
+            </button>
+            {frontmatter.date && (
+              <button
+                type="button"
+                className="sb-btn"
+                onClick={() => {
+                  applyDocTransform((doc) => removeFrontmatterProperty(doc, "date"));
+                  setMetaPopover(null);
+                }}
+              >
+                Clear
+              </button>
+            )}
+            <button
+              type="button"
+              className="sb-icon-btn sb-dialog-close"
+              aria-label="Close"
+              onClick={() => setMetaPopover(null)}
+            >
+              <X size={14} />
+            </button>
+          </form>
+        )}
+
+        {(frontmatter.tags.length > 0 || frontmatter.properties.length > 0) && (
+          <div className="sb-meta-chips">
+            {frontmatter.tags.map((tag) => (
+              <span key={`tag-${tag}`} className="sb-meta-chip is-tag">
+                <span>#{tag}</span>
+                <button
+                  type="button"
+                  className="sb-meta-chip-remove"
+                  aria-label={`Remove tag ${tag}`}
+                  onClick={() => applyDocTransform((doc) => removeFrontmatterTag(doc, tag))}
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+            {frontmatter.properties.map((prop) => (
+              <span key={`prop-${prop.key}`} className="sb-meta-chip">
+                <strong>{prop.key}:</strong> <span>{prop.value}</span>
+                <button
+                  type="button"
+                  className="sb-meta-chip-remove"
+                  aria-label={`Remove property ${prop.key}`}
+                  onClick={() =>
+                    applyDocTransform((doc) => removeFrontmatterProperty(doc, prop.key))
+                  }
+                >
+                  <X size={11} />
+                </button>
+              </span>
+            ))}
+          </div>
+        )}
 
         <div
           ref={hostRef}

@@ -1,6 +1,5 @@
 import React, { useEffect, useState } from "react";
 import {
-  Bot,
   Database,
   Download,
   FolderOpen,
@@ -290,7 +289,7 @@ export const AuthDialog: React.FC = () => {
   );
 };
 
-type AccountTab = "profile" | "appearance" | "vaults" | "ai-tools" | "connection" | "about";
+type AccountTab = "profile" | "appearance" | "vaults" | "connection" | "about";
 
 const PROFILE_KEY = "sb.profile.v1";
 
@@ -306,8 +305,6 @@ export const AccountSettingsDialog: React.FC = () => {
     recentVaults,
     openVaultByPath,
     pickAndOpenVault,
-    agents,
-    refreshAgents,
   } = useAppState();
   const [tab, setTab] = useState<AccountTab>("profile");
   const [draftUrl, setDraftUrl] = useState(serverUrl);
@@ -335,9 +332,6 @@ export const AccountSettingsDialog: React.FC = () => {
   useEffect(() => {
     setDraftUrl(serverUrl);
     setSavedUrl(false);
-    if (showAccountSettings) {
-      void refreshAgents();
-    }
   }, [serverUrl, showAccountSettings]);
 
   if (!showAccountSettings) return null;
@@ -356,7 +350,6 @@ export const AccountSettingsDialog: React.FC = () => {
     { id: "profile", label: "Profile", Icon: User },
     { id: "appearance", label: "Appearance", Icon: Palette },
     { id: "vaults", label: "Vaults", Icon: FolderOpen },
-    { id: "ai-tools", label: "AI tools", Icon: Bot },
     { id: "connection", label: "Connection", Icon: Link2 },
     { id: "about", label: "About", Icon: Info },
   ];
@@ -463,38 +456,6 @@ export const AccountSettingsDialog: React.FC = () => {
                     >
                       Open
                     </button>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
-        )}
-
-        {tab === "ai-tools" && (
-          <div className="sb-settings-stack">
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span className="sb-field-label" style={{ margin: 0 }}>
-                Detected CLI Agents
-              </span>
-              <button type="button" className="sb-btn" onClick={() => void refreshAgents()}>
-                <RefreshCw size={13} /> Check again
-              </button>
-            </div>
-            {agents.length === 0 ? (
-              <p className="sb-settings-help">
-                No agent CLIs detected yet. Click &ldquo;Check again&rdquo; to probe Claude Code and Codex.
-              </p>
-            ) : (
-              <div className="sb-settings-list">
-                {agents.map((a) => (
-                  <div key={a.id} className="sb-settings-row">
-                    <div style={{ display: "flex", alignItems: "center", gap: 8 }}>
-                      <span className={`sb-dot${a.available ? " ready" : ""}`} />
-                      <strong style={{ fontSize: 13 }}>{a.name}</strong>
-                    </div>
-                    <span style={{ fontSize: 12, color: "var(--sb-muted)" }}>
-                      {a.available ? "Ready" : "Not found"}
-                    </span>
                   </div>
                 ))}
               </div>

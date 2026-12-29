@@ -1,4 +1,3 @@
-use crate::agent_runner::{self, AgentEvent, AgentInfo, AgentRunnerState, RunAgentRequest};
 use crate::attachments::{self, BinaryEntry, FileStat, WriteBinaryMeta};
 use crate::clipboard::{self, ClipboardState};
 use crate::dashboard::{self, DashboardBounds, DashboardState};
@@ -1003,11 +1002,6 @@ pub fn set_note_ui_state(
 // --- Phase 3C.2+ Unresolved / Deferred Commands ---
 
 #[tauri::command]
-pub fn detect_agents() -> Result<Vec<AgentInfo>, String> {
-    Ok(agent_runner::detect_agents())
-}
-
-#[tauri::command]
 pub async fn pick_vault(app: AppHandle) -> Result<Option<String>, String> {
     tauri::async_runtime::spawn_blocking(move || {
         Ok(app
@@ -1217,43 +1211,6 @@ pub fn skills_export_zip(
     files: Vec<ExportSkillFile>,
 ) -> Result<(), String> {
     skills_sync::skills_export_zip(std::path::Path::new(&dest), &name, &files)
-}
-
-#[tauri::command]
-pub async fn run_agent(
-    window: WebviewWindow,
-    state: State<'_, AppState>,
-    runner: State<'_, AgentRunnerState>,
-    request: RunAgentRequest,
-    on_event: Channel<AgentEvent>,
-) -> Result<(), String> {
-    agent_runner::ensure_trusted_window(window.label())?;
-    let vault_root = {
-        let guard = state.0.lock().map_err(|e| e.to_string())?;
-        check_epoch(&guard, request.expected_epoch)?;
-        guard
-            .vault_root
-            .clone()
-            .ok_or_else(|| "no vault is open".to_string())?
-    };
-    let runner_clone = runner.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        runner_clone.run_agent(&vault_root, &request, move |ev| {
-            let _ = on_event.send(ev);
-        })
-    })
-    .await
-    .map_err(|e| format!("agent task failed: {e}"))?
-}
-
-#[tauri::command]
-pub fn cancel_agent(
-    window: WebviewWindow,
-    runner: State<'_, AgentRunnerState>,
-    run_id: String,
-) -> Result<(), String> {
-    agent_runner::ensure_trusted_window(window.label())?;
-    runner.cancel_agent(&run_id)
 }
 
 #[tauri::command]
@@ -1735,11 +1692,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_server_url_and_detect_agents() {
+    fn default_server_url_is_none() {
         let state = AppState::default();
         assert_eq!(state.0.lock().unwrap().server_url, None);
-        let agents = detect_agents().unwrap();
-        assert_eq!(agents.len(), 2);
     }
 
     #[test]

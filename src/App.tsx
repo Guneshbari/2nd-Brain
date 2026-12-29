@@ -42,9 +42,6 @@ const GraphView = lazy(() =>
 const DocumentViewer = lazy(() =>
   import("./components/Viewers").then((m) => ({ default: m.DocumentViewer }))
 );
-const AgentRunnerPanel = lazy(() =>
-  import("./components/AgentRunnerPanel").then((m) => ({ default: m.AgentRunnerPanel }))
-);
 const AuthDialog = lazy(() =>
   import("./components/Dialogs").then((m) => ({ default: m.AuthDialog }))
 );
@@ -1044,7 +1041,6 @@ const WorkspaceShell: React.FC = () => {
               {activeView === "search" && <SearchView />}
               {activeView === "graph" && <GraphView />}
               {activeView === "dashboard" && <DashboardView />}
-              {activeView === "agents" && <AgentRunnerPanel />}
               {activeView === "skills" && <SkillsView />}
               {activeView === "viewer" && activeFile && <DocumentViewer path={activeFile.path} />}
             </Suspense>

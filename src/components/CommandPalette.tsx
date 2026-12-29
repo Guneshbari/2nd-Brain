@@ -1,6 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
-  Bot,
   FilePlus,
   FileText,
   FolderOpen,
@@ -148,13 +147,6 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Dashboards",
         icon: <LayoutDashboard size={14} />,
         run: () => setActiveView("dashboard"),
-      },
-      {
-        id: "view-agents",
-        group: "Views",
-        label: "Agents",
-        icon: <Bot size={14} />,
-        run: () => setActiveView("agents"),
       },
       {
         id: "view-skills",

@@ -1,4 +1,3 @@
-pub mod agent_runner;
 pub mod attachments;
 pub mod clipboard;
 pub mod commands;
@@ -23,7 +22,6 @@ pub mod vault_lifecycle;
 pub mod watcher;
 pub mod yjs;
 
-use agent_runner::AgentRunnerState;
 use clipboard::ClipboardState;
 use dashboard::DashboardState;
 use keychain::KeychainState;
@@ -37,7 +35,6 @@ pub fn run() {
         .manage(AppState::default())
         .manage(ClipboardState::default())
         .manage(DashboardState::default())
-        .manage(AgentRunnerState::default())
         .manage(KeychainState::default())
         .manage(OAuthState::default())
         .plugin(tauri_plugin_dialog::init())
@@ -133,7 +130,6 @@ pub fn run() {
             commands::list_disk_drift,
             commands::get_note_ui_state,
             commands::set_note_ui_state,
-            commands::detect_agents,
             commands::pick_vault,
             commands::pick_vaults_root,
             commands::pick_folder,
@@ -157,8 +153,6 @@ pub fn run() {
             commands::skills_install,
             commands::skills_remove,
             commands::skills_export_zip,
-            commands::run_agent,
-            commands::cancel_agent,
             commands::google_oauth_listen,
             commands::google_oauth_await,
             commands::google_oauth_return_to_app,

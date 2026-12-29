@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
-import { ipc, AgentInfo, NoteSearchResult, TreeEntry, VaultSummary } from "../api/ipc";
+import { ipc, NoteSearchResult, TreeEntry, VaultSummary } from "../api/ipc";
 import { logBoot } from "../lib/bootLog";
 import {
   ensureVaultIcon,
@@ -15,7 +15,6 @@ export type ActiveView =
   | "graph"
   | "dashboard"
   | "viewer"
-  | "agents"
   | "skills";
 
 export type ThemeMode = "system" | "light" | "dark";
@@ -29,7 +28,6 @@ export interface AppStateContextValue {
   noteContent: string;
   searchQuery: string;
   searchResults: NoteSearchResult[];
-  agents: AgentInfo[];
   serverUrl: string;
   theme: "light" | "dark";
   themeMode: ThemeMode;
@@ -61,7 +59,6 @@ export interface AppStateContextValue {
   setShowAccountSettings: (open: boolean) => void;
   setShowVaultSettings: (open: boolean, initialTab?: string) => void;
   setShowShareDialog: (open: boolean) => void;
-  refreshAgents: () => Promise<void>;
 }
 
 const AppStateContext = createContext<AppStateContextValue | null>(null);
@@ -93,7 +90,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [noteContent, setNoteContent] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchResults, setSearchResults] = useState<NoteSearchResult[]>([]);
-  const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [serverUrl, setServerUrlState] = useState<string>("");
   const [themeMode, setThemeModeState] = useState<ThemeMode>(loadThemeMode);
   const [theme, setTheme] = useState<"light" | "dark">(() => resolveTheme(loadThemeMode()));
@@ -316,11 +312,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setServerUrlState(url);
   };
 
-  const refreshAgents = async () => {
-    const list = await ipc.detectAgents().catch(() => []);
-    setAgents(Array.isArray(list) ? list : []);
-  };
-
   return (
     <AppStateContext.Provider
       value={{
@@ -332,7 +323,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         noteContent,
         searchQuery,
         searchResults,
-        agents,
         serverUrl,
         theme,
         themeMode,
@@ -364,7 +354,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setShowAccountSettings,
         setShowVaultSettings,
         setShowShareDialog,
-        refreshAgents,
       }}
     >
       {children}

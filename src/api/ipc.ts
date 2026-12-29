@@ -341,12 +341,6 @@ export const ipc = {
   excludedHashes: (paths: string[], expectedEpoch: number | null = null) =>
     call<unknown>("excluded_hashes", { paths, expectedEpoch }),
 
-  // --- Agent Runner ---
-  detectAgents: () => call<AgentInfo[]>("detect_agents"),
-  runAgent: (request: Record<string, unknown>, onEvent: Channel<unknown>) =>
-    call<unknown>("run_agent", { request, onEvent }),
-  cancelAgent: (runId: string) => call<void>("cancel_agent", { runId }),
-
   // --- Skills ---
   skillsTargets: () => call<unknown[]>("skills_targets"),
   skillsScan: (target: string) => call<unknown[]>("skills_scan", { target }),
