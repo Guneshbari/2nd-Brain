@@ -105,11 +105,7 @@ describe("2nd Brain Frontend & Typed IPC", () => {
     fireEvent.click(toggleBtn);
 
     expect(await screen.findByText("No activity yet.")).toBeTruthy();
-    expect(
-      screen.getByText(
-        "Changes sync made for you, deleted notes and recovery copies will appear here."
-      )
-    ).toBeTruthy();
+    expect(screen.getByText("Deleted notes and recovery copies will appear here.")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: "Close activity sidebar" }));
     expect(screen.queryByRole("complementary", { name: "Activity sidebar" })).toBeNull();

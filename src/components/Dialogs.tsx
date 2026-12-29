@@ -4,11 +4,8 @@ import {
   Download,
   FolderOpen,
   HardDrive,
-  History,
   Info,
   LayoutGrid,
-  Link2,
-  Lock,
   Monitor,
   Moon,
   Palette,
@@ -21,7 +18,6 @@ import {
   Trash2,
   Upload,
   User,
-  Users,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -113,183 +109,7 @@ const BUNDLED_DASHBOARDS: Array<{
   { file: "corona-free-dark-bootstrap-admin-template.html", name: "Corona", category: "Dark" },
 ];
 
-export const AuthDialog: React.FC = () => {
-  const { showAuthDialog, setShowAuthDialog, serverUrl, setServerUrl } = useAppState();
-  const [authTab, setAuthTab] = useState<"signin" | "signup">("signin");
-  const [name, setName] = useState("");
-  const [email, setEmail] = useState("");
-  const [password, setPassword] = useState("");
-  const [remember, setRemember] = useState(true);
-  const [editingServer, setEditingServer] = useState(false);
-  const [draftServer, setDraftServer] = useState(serverUrl);
-  const [status, setStatus] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-
-  useEffect(() => {
-    setDraftServer(serverUrl);
-    setStatus(null);
-  }, [serverUrl, showAuthDialog]);
-
-  if (!showAuthDialog) return null;
-
-  const handleGoogleOauth = async () => {
-    setBusy(true);
-    try {
-      setStatus("Listening on loopback for OAuth callback...");
-      await ipc.googleOauthListen();
-      await ipc.googleOauthAwait();
-      setStatus("Sign-in complete.");
-    } catch (err) {
-      setStatus(String(err));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const handleFormSubmit = (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!serverUrl.trim()) {
-      setStatus(
-        "No sync server is configured yet. Set a self-hosted server URL below before signing in with email/password."
-      );
-      setEditingServer(true);
-      return;
-    }
-    setStatus(
-      "Email/password authentication requires a compatible remote collaboration backend. Local-only vaults work without signing in."
-    );
-  };
-
-  return (
-    <DialogFrame
-      title={authTab === "signin" ? "Welcome back" : "Create your account"}
-      onClose={() => setShowAuthDialog(false)}
-    >
-      <div className="sb-auth-tabs" role="tablist">
-        <button
-          type="button"
-          role="tab"
-          aria-selected={authTab === "signin"}
-          className={`sb-auth-tab${authTab === "signin" ? " active" : ""}`}
-          onClick={() => {
-            setAuthTab("signin");
-            setStatus(null);
-          }}
-        >
-          Sign in
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={authTab === "signup"}
-          className={`sb-auth-tab${authTab === "signup" ? " active" : ""}`}
-          onClick={() => {
-            setAuthTab("signup");
-            setStatus(null);
-          }}
-        >
-          Sign up
-        </button>
-      </div>
-
-      <button
-        type="button"
-        className="sb-btn"
-        onClick={() => void handleGoogleOauth()}
-        disabled={busy}
-        style={{ width: "100%", height: 38 }}
-      >
-        {busy ? "Waiting for callback..." : "Continue with Google"}
-      </button>
-
-      <div className="sb-auth-divider">
-        <span>or</span>
-      </div>
-
-      <form onSubmit={handleFormSubmit} className="sb-settings-stack" style={{ gap: 10 }}>
-        {authTab === "signup" && (
-          <input
-            type="text"
-            className="sb-input"
-            placeholder="Name"
-            aria-label="Name"
-            value={name}
-            onChange={(e) => setName(e.target.value)}
-          />
-        )}
-        <input
-          type="email"
-          className="sb-input"
-          placeholder="Email"
-          aria-label="Email"
-          value={email}
-          onChange={(e) => setEmail(e.target.value)}
-        />
-        <input
-          type="password"
-          className="sb-input"
-          placeholder="Password"
-          aria-label="Password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-        />
-        <label className="sb-auth-remember">
-          <input
-            type="checkbox"
-            checked={remember}
-            onChange={(e) => setRemember(e.target.checked)}
-          />
-          <span>Remember me</span>
-        </label>
-        <button type="submit" className="sb-btn sb-btn-primary" style={{ width: "100%", height: 38 }}>
-          {authTab === "signin" ? "Sign in" : "Create account"}
-        </button>
-      </form>
-
-      {status && <div className="sb-settings-help" style={{ margin: 0 }}>{status}</div>}
-
-      <div className="sb-auth-footer">
-        <div style={{ fontSize: 12, color: "var(--sb-muted)" }}>
-          {serverUrl ? `Server: ${serverUrl}` : "Local-only mode (no remote server configured)"}
-        </div>
-        <button
-          type="button"
-          className="sb-home-link"
-          style={{ fontSize: 12 }}
-          onClick={() => setEditingServer((s) => !s)}
-        >
-          Use a self-hosted server
-        </button>
-      </div>
-
-      {editingServer && (
-        <div style={{ display: "flex", gap: 8 }}>
-          <input
-            type="url"
-            className="sb-input"
-            placeholder="https://notes.example.com"
-            aria-label="Self-hosted server URL"
-            value={draftServer}
-            onChange={(e) => setDraftServer(e.target.value)}
-          />
-          <button
-            type="button"
-            className="sb-btn sb-btn-primary"
-            onClick={() => {
-              void setServerUrl(draftServer.trim());
-              setEditingServer(false);
-              setStatus(draftServer.trim() ? "Server URL saved." : "Switched to local-only mode.");
-            }}
-          >
-            Save
-          </button>
-        </div>
-      )}
-    </DialogFrame>
-  );
-};
-
-type AccountTab = "profile" | "appearance" | "vaults" | "connection" | "about";
+type AccountTab = "profile" | "appearance" | "vaults" | "about";
 
 const PROFILE_KEY = "sb.profile.v1";
 
@@ -297,9 +117,6 @@ export const AccountSettingsDialog: React.FC = () => {
   const {
     showAccountSettings,
     setShowAccountSettings,
-    setShowAuthDialog,
-    serverUrl,
-    setServerUrl,
     themeMode,
     setThemeMode,
     recentVaults,
@@ -307,8 +124,6 @@ export const AccountSettingsDialog: React.FC = () => {
     pickAndOpenVault,
   } = useAppState();
   const [tab, setTab] = useState<AccountTab>("profile");
-  const [draftUrl, setDraftUrl] = useState(serverUrl);
-  const [savedUrl, setSavedUrl] = useState(false);
   const [displayName, setDisplayName] = useState(() => {
     try {
       const raw = localStorage.getItem(PROFILE_KEY);
@@ -329,11 +144,6 @@ export const AccountSettingsDialog: React.FC = () => {
   });
   const [savedProfile, setSavedProfile] = useState(false);
 
-  useEffect(() => {
-    setDraftUrl(serverUrl);
-    setSavedUrl(false);
-  }, [serverUrl, showAccountSettings]);
-
   if (!showAccountSettings) return null;
 
   const saveProfile = () => {
@@ -350,12 +160,11 @@ export const AccountSettingsDialog: React.FC = () => {
     { id: "profile", label: "Profile", Icon: User },
     { id: "appearance", label: "Appearance", Icon: Palette },
     { id: "vaults", label: "Vaults", Icon: FolderOpen },
-    { id: "connection", label: "Connection", Icon: Link2 },
     { id: "about", label: "About", Icon: Info },
   ];
 
   return (
-    <DialogFrame title="Account & App Settings" onClose={() => setShowAccountSettings(false)} wide>
+    <DialogFrame title="Settings" onClose={() => setShowAccountSettings(false)} wide>
       <nav className="sb-settings-rail" aria-label="Account settings sections">
         {tabs.map(({ id, label, Icon }) => (
           <button
@@ -463,51 +272,6 @@ export const AccountSettingsDialog: React.FC = () => {
           </div>
         )}
 
-        {tab === "connection" && (
-          <div className="sb-settings-stack">
-            <div>
-              <label className="sb-field-label" htmlFor="sb-server-url-input">
-                Remote Server URL (Optional)
-              </label>
-              <div style={{ display: "flex", gap: 8 }}>
-                <input
-                  id="sb-server-url-input"
-                  className="sb-input"
-                  placeholder="https://notes.example.com (leave empty for local-only)"
-                  value={draftUrl}
-                  onChange={(e) => {
-                    setDraftUrl(e.target.value);
-                    setSavedUrl(false);
-                  }}
-                />
-                <button
-                  type="button"
-                  className="sb-btn sb-btn-primary"
-                  onClick={() => {
-                    void setServerUrl(draftUrl);
-                    setSavedUrl(true);
-                  }}
-                >
-                  {savedUrl ? "Saved" : "Save"}
-                </button>
-              </div>
-            </div>
-            <div>
-              <span className="sb-field-label">Sign-In &amp; Sync</span>
-              <button
-                type="button"
-                className="sb-btn"
-                onClick={() => {
-                  setShowAccountSettings(false);
-                  setShowAuthDialog(true);
-                }}
-              >
-                Open Sign-In Dialog
-              </button>
-            </div>
-          </div>
-        )}
-
         {tab === "about" && (
           <div className="sb-settings-stack">
             <div>
@@ -557,11 +321,7 @@ const ThemeModeSelector: React.FC<{
 type VaultTab =
   | "general"
   | "vaults"
-  | "people"
   | "dashboards"
-  | "mcp"
-  | "skills"
-  | "history"
   | "import-export"
   | "appearance"
   | "config"
@@ -587,7 +347,6 @@ export const VaultSettingsDialog: React.FC = () => {
     showVaultSettings,
     vaultSettingsTab,
     setShowVaultSettings,
-    setShowAuthDialog,
     vault,
     recentVaults,
     openVaultByPath,
@@ -650,14 +409,10 @@ export const VaultSettingsDialog: React.FC = () => {
 
   if (!showVaultSettings) return null;
 
-  const tabs: Array<{ id: VaultTab; label: string; Icon: LucideIcon; locked?: boolean }> = [
+  const tabs: Array<{ id: VaultTab; label: string; Icon: LucideIcon }> = [
     { id: "general", label: "General", Icon: Settings },
     { id: "vaults", label: "Vaults", Icon: HardDrive },
-    { id: "people", label: "People and access", Icon: Users, locked: true },
     { id: "dashboards", label: "Dashboards", Icon: LayoutGrid },
-    { id: "mcp", label: "MCP", Icon: Link2, locked: true },
-    { id: "skills", label: "Agent Skills", Icon: Sparkles, locked: true },
-    { id: "history", label: "Version history", Icon: History, locked: true },
     { id: "import-export", label: "Import and export", Icon: Download },
     { id: "appearance", label: "Appearance", Icon: Palette },
     { id: "config", label: "Config & Types", Icon: Database },
@@ -752,27 +507,6 @@ export const VaultSettingsDialog: React.FC = () => {
     }
   };
 
-  const renderLockedPanel = (title: string, extraNote?: string) => (
-    <div className="sb-locked-panel">
-      <Lock size={20} style={{ opacity: 0.7 }} />
-      <strong>{title} unlocks with sync</strong>
-      <p className="sb-settings-help" style={{ textAlign: "center", maxWidth: 340 }}>
-        Turn on sync for this vault to invite people, set sharing and permissions, and connect AI
-        clients.{extraNote ? ` ${extraNote}` : ""}
-      </p>
-      <button
-        type="button"
-        className="sb-btn sb-btn-primary"
-        onClick={() => {
-          setShowVaultSettings(false);
-          setShowAuthDialog(true);
-        }}
-      >
-        Turn on sync &amp; sharing →
-      </button>
-    </div>
-  );
-
   const filteredVaults = recentVaults.filter((v) => {
     const q = vaultFilter.trim().toLowerCase();
     if (!q) return true;
@@ -790,7 +524,7 @@ export const VaultSettingsDialog: React.FC = () => {
       wide
     >
       <nav className="sb-settings-rail" aria-label="Vault settings sections">
-        {tabs.map(({ id, label, Icon, locked }) => (
+        {tabs.map(({ id, label, Icon }) => (
           <button
             key={id}
             type="button"
@@ -801,7 +535,6 @@ export const VaultSettingsDialog: React.FC = () => {
             <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
               {label}
             </span>
-            {locked && <Lock size={11} style={{ opacity: 0.45, flexShrink: 0 }} />}
           </button>
         ))}
       </nav>
@@ -863,25 +596,6 @@ export const VaultSettingsDialog: React.FC = () => {
                   />
                 ))}
               </div>
-            </div>
-
-            <div className="sb-settings-row">
-              <div style={{ minWidth: 0 }}>
-                <div style={{ fontSize: 13, fontWeight: 600 }}>Turn on sync &amp; sharing</div>
-                <div className="sb-settings-help" style={{ margin: "2px 0 0" }}>
-                  Sign in to sync this vault across devices and invite teammates.
-                </div>
-              </div>
-              <button
-                type="button"
-                className="sb-btn sb-btn-primary"
-                onClick={() => {
-                  setShowVaultSettings(false);
-                  setShowAuthDialog(true);
-                }}
-              >
-                Sign in to turn on
-              </button>
             </div>
 
             <div>
@@ -1052,8 +766,6 @@ export const VaultSettingsDialog: React.FC = () => {
           </div>
         )}
 
-        {tab === "people" && renderLockedPanel("People and access")}
-
         {tab === "dashboards" && (
           <div className="sb-settings-stack">
             <p className="sb-settings-help" style={{ margin: 0 }}>
@@ -1094,16 +806,6 @@ export const VaultSettingsDialog: React.FC = () => {
             </div>
           </div>
         )}
-
-        {tab === "mcp" && renderLockedPanel("MCP")}
-
-        {tab === "skills" &&
-          renderLockedPanel(
-            "Agent Skills",
-            "Local skill directories remain inspectable from the Workspace Panel → Skills view."
-          )}
-
-        {tab === "history" && renderLockedPanel("Versioning")}
 
         {tab === "import-export" && (
           <div className="sb-settings-stack">

@@ -13,7 +13,6 @@ import {
   FolderOpen,
   FolderPlus,
   Home,
-  Monitor,
   Network,
   PanelLeft,
   PanelRight,
@@ -45,9 +44,6 @@ const DocumentViewer = lazy(() =>
 );
 const SkillsView = lazy(() =>
   import("./components/SkillsView").then((m) => ({ default: m.SkillsView }))
-);
-const AuthDialog = lazy(() =>
-  import("./components/Dialogs").then((m) => ({ default: m.AuthDialog }))
 );
 const AccountSettingsDialog = lazy(() =>
   import("./components/Dialogs").then((m) => ({ default: m.AccountSettingsDialog }))
@@ -223,9 +219,7 @@ const WorkspaceShell: React.FC = () => {
     openVaultByPath,
     closeVault,
     vaultIcon,
-    serverUrl,
     toggleTheme,
-    setShowAuthDialog,
     setShowAccountSettings,
     setShowVaultSettings,
     statusMessage,
@@ -462,7 +456,6 @@ const WorkspaceShell: React.FC = () => {
     return (
       <>
         <VaultPicker />
-        <AuthDialog />
         <AccountSettingsDialog />
       </>
     );
@@ -647,7 +640,6 @@ const WorkspaceShell: React.FC = () => {
     });
 
   const noteEntries = tree.filter((e) => !e.isDir && !e.path.split("/").some((s) => IGNORED_SEGMENTS.has(s)));
-  const isSynced = Boolean(serverUrl && serverUrl.trim().length > 0);
   const handleRenameSubmit = async (fromPath: string, isDir: boolean) => {
     const trimmed = renameDraft.trim();
     setRenamingPath(null);
@@ -994,26 +986,12 @@ const WorkspaceShell: React.FC = () => {
           </div>
 
           <div className="sb-sidebar-footer">
-            <div className="sb-sync-card">
-              <div className="sb-sync-meta">
-                <Monitor size={13} style={{ flexShrink: 0, opacity: 0.75 }} />
-                <span>{isSynced ? "Sync configured" : "On this device only"}</span>
-              </div>
-              <button
-                type="button"
-                className="sb-sync-btn"
-                onClick={() => setShowAuthDialog(true)}
-              >
-                {isSynced ? "Manage" : "Turn on sync"}
-              </button>
-            </div>
-
             <button
               type="button"
               className="sb-account-btn"
               onClick={() => setShowAccountSettings(true)}
-              title="Account & App Settings"
-              aria-label="Account & App Settings"
+              title="Settings"
+              aria-label="Settings"
             >
               <span className="sb-avatar">
                 <User size={13} />
@@ -1032,7 +1010,7 @@ const WorkspaceShell: React.FC = () => {
                   {vaultName}
                 </div>
                 <div style={{ fontSize: 12.5, color: "var(--sb-muted)" }}>
-                  {isSynced ? "Connected · synced" : "Local · not synced"}
+                  Local vault · Settings
                 </div>
               </span>
             </button>
@@ -1213,7 +1191,6 @@ const WorkspaceShell: React.FC = () => {
         }}
       />
       <Suspense fallback={null}>
-        <AuthDialog />
         <AccountSettingsDialog />
         <VaultSettingsDialog />
         <ShareDialog />

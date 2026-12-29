@@ -85,7 +85,7 @@ export const ActivitySidebar: React.FC<ActivitySidebarProps> = ({
             <div className="sb-activity-empty">
               <ListTodo size={28} strokeWidth={1.6} className="sb-activity-empty-icon" />
               <strong>No activity yet.</strong>
-              <p>Changes sync made for you, deleted notes and recovery copies will appear here.</p>
+              <p>Deleted notes and recovery copies will appear here.</p>
             </div>
           ) : (
             <div className="sb-activity-list">
@@ -115,7 +115,7 @@ export const ActivitySidebar: React.FC<ActivitySidebarProps> = ({
           <div className="sb-activity-empty">
             <Megaphone size={28} strokeWidth={1.6} className="sb-activity-empty-icon" />
             <strong>No updates yet.</strong>
-            <p>Workspace notices and sync announcements will appear here.</p>
+            <p>Local workspace notices will appear here.</p>
           </div>
         )}
       </div>

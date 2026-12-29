@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { FolderOpen, Moon, Plus, Sun, Users, X } from "lucide-react";
+import { FolderOpen, Moon, Plus, Sun, X } from "lucide-react";
 import { useAppState } from "../state/appStore";
 import { ipc } from "../api/ipc";
 import { ensureVaultIcon } from "../lib/vaultIcons";
@@ -17,7 +17,6 @@ export const VaultPicker: React.FC = () => {
     removeRecentVault,
     theme,
     toggleTheme,
-    setShowAuthDialog,
   } = useAppState();
   const [mode, setMode] = useState<"idle" | "create" | "path">("idle");
   const [newVaultName, setNewVaultName] = useState("");
@@ -122,17 +121,6 @@ export const VaultPicker: React.FC = () => {
           >
             <FolderOpen size={15} />
             Open existing
-          </button>
-          <button
-            type="button"
-            className="sb-home-pill"
-            onClick={() => {
-              setError(null);
-              setShowAuthDialog(true);
-            }}
-          >
-            <Users size={15} />
-            Join a team
           </button>
         </div>
 
@@ -260,17 +248,6 @@ export const VaultPicker: React.FC = () => {
             >
               Open by path
             </button>
-          </p>
-          <p>
-            Have an account?{" "}
-            <button
-              type="button"
-              className="sb-home-link"
-              onClick={() => setShowAuthDialog(true)}
-            >
-              Sign in
-            </button>{" "}
-            to sync and collaborate.
           </p>
         </footer>
       </main>

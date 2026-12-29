@@ -28,12 +28,10 @@ export interface AppStateContextValue {
   noteContent: string;
   searchQuery: string;
   searchResults: NoteSearchResult[];
-  serverUrl: string;
   theme: "light" | "dark";
   themeMode: ThemeMode;
   activeView: ActiveView;
   vaultIcon: VaultIconConfig | null;
-  showAuthDialog: boolean;
   showAccountSettings: boolean;
   showVaultSettings: boolean;
   vaultSettingsTab: string;
@@ -54,8 +52,6 @@ export interface AppStateContextValue {
   setActiveView: (view: ActiveView) => void;
   toggleTheme: () => void;
   setThemeMode: (mode: ThemeMode) => void;
-  setServerUrl: (url: string) => Promise<void>;
-  setShowAuthDialog: (open: boolean) => void;
   setShowAccountSettings: (open: boolean) => void;
   setShowVaultSettings: (open: boolean, initialTab?: string) => void;
   setShowShareDialog: (open: boolean) => void;
@@ -90,7 +86,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [noteContent, setNoteContent] = useState<string>("");
   const [searchQuery, setSearchQuery] = useState<string>("");
   const [searchResults, setSearchResults] = useState<NoteSearchResult[]>([]);
-  const [serverUrl, setServerUrlState] = useState<string>("");
   const [themeMode, setThemeModeState] = useState<ThemeMode>(loadThemeMode);
   const [theme, setTheme] = useState<"light" | "dark">(() => resolveTheme(loadThemeMode()));
   const [vaultIcon, setVaultIconState] = useState<VaultIconConfig | null>(null);
@@ -111,7 +106,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   }, [themeMode]);
 
   const [activeView, setActiveView] = useState<ActiveView>("editor");
-  const [showAuthDialog, setShowAuthDialog] = useState(false);
   const [showAccountSettings, setShowAccountSettings] = useState(false);
   const [showVaultSettingsState, setShowVaultSettingsState] = useState(false);
   const [vaultSettingsTab, setVaultSettingsTab] = useState("general");
@@ -137,14 +131,12 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     let cancelled = false;
     (async () => {
       try {
-        const [recents, srv, last] = await Promise.all([
+        const [recents, last] = await Promise.all([
           ipc.getRecentVaults().catch(() => []),
-          ipc.getServerUrl().catch(() => null),
           ipc.getLastVault().catch(() => null),
         ]);
         if (cancelled) return;
         setRecentVaults(Array.isArray(recents) ? recents : []);
-        if (srv) setServerUrlState(srv);
         if (last) {
           const opened = await ipc.openVault(last).catch(() => null);
           if (!cancelled && opened) {
@@ -307,11 +299,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setShowVaultSettingsState(open);
   };
 
-  const setServerUrl = async (url: string) => {
-    await ipc.setServerUrl(url || null);
-    setServerUrlState(url);
-  };
-
   return (
     <AppStateContext.Provider
       value={{
@@ -323,12 +310,10 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         noteContent,
         searchQuery,
         searchResults,
-        serverUrl,
         theme,
         themeMode,
         activeView,
         vaultIcon,
-        showAuthDialog,
         showAccountSettings,
         showVaultSettings: showVaultSettingsState,
         vaultSettingsTab,
@@ -349,8 +334,6 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         setActiveView,
         toggleTheme,
         setThemeMode,
-        setServerUrl,
-        setShowAuthDialog,
         setShowAccountSettings,
         setShowVaultSettings,
         setShowShareDialog,
