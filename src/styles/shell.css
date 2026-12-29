@@ -48,8 +48,8 @@
   --sb-badge-fg: #b7c0ff;
 
   /* Typography */
-  --sb-font: "Open Sauce Two", "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  --sb-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --sb-font: "Open Sauce Two", "Inter", system-ui, -apple-system, BlinkMacSystemFont, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  --sb-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", monospace;
 
   /* Type scale */
   --sb-text-xs: 12.5px;
@@ -959,12 +959,47 @@ input.sb-input,
   text-decoration: underline;
   text-underline-offset: 3px;
   text-decoration-color: var(--sb-accent-soft);
+  cursor: pointer;
 }
 
-.sb-cm-host .cm-md-heading {
+.sb-cm-host .cm-wikilink:hover {
+  text-decoration-color: var(--sb-accent-text);
+}
+
+.sb-cm-host .cm-md-h1 {
+  font-size: 1.75em;
   font-weight: 700;
+  line-height: 1.3;
+  letter-spacing: -0.02em;
   color: var(--sb-text);
+  padding-top: 0.4em;
+  padding-bottom: 0.15em;
+}
+
+.sb-cm-host .cm-md-h2 {
+  font-size: 1.42em;
+  font-weight: 700;
+  line-height: 1.35;
   letter-spacing: -0.015em;
+  color: var(--sb-text);
+  padding-top: 0.35em;
+  padding-bottom: 0.1em;
+}
+
+.sb-cm-host .cm-md-h3 {
+  font-size: 1.2em;
+  font-weight: 650;
+  line-height: 1.4;
+  color: var(--sb-text);
+  padding-top: 0.25em;
+}
+
+.sb-cm-host .cm-md-h4,
+.sb-cm-host .cm-md-h5,
+.sb-cm-host .cm-md-h6 {
+  font-size: 1.05em;
+  font-weight: 650;
+  color: var(--sb-text-dim);
 }
 
 .sb-cm-host .cm-md-bold {
@@ -981,6 +1016,13 @@ input.sb-input,
   color: var(--sb-muted);
 }
 
+.sb-cm-host .cm-md-highlight {
+  background: rgba(250, 204, 21, 0.28);
+  color: inherit;
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
 .sb-cm-host .cm-md-code {
   font-family: var(--sb-font-mono);
   font-size: 0.88em;
@@ -990,7 +1032,16 @@ input.sb-input,
   padding: 1px 5px;
 }
 
-.sb-cm-host .cm-md-quote {
+.sb-cm-host .cm-md-codeblock-line {
+  font-family: var(--sb-font-mono);
+  font-size: 0.9em;
+  background: var(--sb-surface);
+  padding: 0 10px;
+}
+
+.sb-cm-host .cm-md-quote-line {
+  border-left: 3px solid var(--sb-accent);
+  padding-left: 12px !important;
   color: var(--sb-text-dim);
   font-style: italic;
 }
@@ -999,11 +1050,91 @@ input.sb-input,
   color: var(--sb-accent-text);
   text-decoration: underline;
   text-underline-offset: 3px;
+  cursor: pointer;
 }
 
-.sb-cm-host .cm-md-task {
-  color: var(--sb-success);
-  font-family: var(--sb-font-mono);
+.sb-cm-host .cm-md-checkbox {
+  appearance: auto;
+  width: 15px;
+  height: 15px;
+  margin: 0 8px 0 0;
+  vertical-align: middle;
+  accent-color: var(--sb-accent);
+  cursor: pointer;
+}
+
+.sb-cm-host .cm-md-task-done {
+  text-decoration: line-through;
+  color: var(--sb-muted);
+}
+
+.sb-cm-host .cm-md-bullet {
+  color: var(--sb-muted);
+  font-weight: 700;
+  margin-right: 2px;
+}
+
+.sb-cm-host .cm-md-hr {
+  border: 0;
+  border-top: 1px solid var(--sb-border-strong);
+  margin: 10px 0;
+}
+
+.sb-cm-host .cm-md-tag {
+  background: var(--sb-accent-soft);
+  color: var(--sb-accent-text);
+  border-radius: 999px;
+  padding: 1px 7px;
+  font-size: 0.88em;
+  font-weight: 500;
+}
+
+.sb-cm-host .cm-md-emoji {
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
+  font-size: 1.05em;
+}
+
+.sb-emoji-popover {
+  position: absolute;
+  z-index: 40;
+  min-width: 196px;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 5px;
+  border-radius: var(--sb-r-md);
+  border: 1px solid var(--sb-border-strong);
+  background: var(--sb-surface);
+  box-shadow: var(--sb-shadow-md);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sb-emoji-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  padding: 6px 9px;
+  border: 0;
+  border-radius: var(--sb-r-sm);
+  background: transparent;
+  color: var(--sb-text-dim);
+  font-size: 13.5px;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sb-emoji-option:hover,
+.sb-emoji-option.active {
+  background: var(--sb-active);
+  color: var(--sb-text);
+}
+
+.sb-emoji-glyph {
+  font-size: 16px;
+  line-height: 1;
+  font-family: "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", sans-serif;
 }
 
 /* ================= Empty State ================= */

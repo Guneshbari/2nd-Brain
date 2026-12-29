@@ -1,15 +1,11 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Calendar, Link2, Maximize2, Minimize2, Plus, Save, Tag } from "lucide-react";
 import * as Y from "yjs";
-import { Annotation, ChangeSpec, EditorState, RangeSetBuilder } from "@codemirror/state";
+import { Annotation, ChangeSpec, EditorState } from "@codemirror/state";
 import {
-  Decoration,
-  DecorationSet,
   drawSelection,
   EditorView,
   keymap,
-  ViewPlugin,
-  ViewUpdate,
 } from "@codemirror/view";
 import { defaultKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
@@ -21,63 +17,15 @@ import {
 import { highlightSelectionMatches, searchKeymap } from "@codemirror/search";
 import { ipc } from "../api/ipc";
 import { useAppState } from "../state/appStore";
+import { searchEmojis, type EmojiEntry } from "../lib/emoji";
+import {
+  handleMarkdownEnter,
+  livePreviewPlugin,
+  toggleTaskCheckboxOnLine,
+  wrapSelection,
+} from "../lib/markdownLivePreview";
 
 const ySyncOrigin = Annotation.define<symbol>();
-
-const wikilinkDeco = Decoration.mark({ class: "cm-wikilink" });
-const headingDeco = Decoration.mark({ class: "cm-md-heading" });
-const boldDeco = Decoration.mark({ class: "cm-md-bold" });
-const italicDeco = Decoration.mark({ class: "cm-md-italic" });
-const strikeDeco = Decoration.mark({ class: "cm-md-strike" });
-const codeDeco = Decoration.mark({ class: "cm-md-code" });
-const quoteDeco = Decoration.mark({ class: "cm-md-quote" });
-const mdLinkDeco = Decoration.mark({ class: "cm-md-link" });
-const taskDeco = Decoration.mark({ class: "cm-md-task" });
-
-function buildPreviewDecorations(view: EditorView): DecorationSet {
-  const ranges: Array<{ from: number; to: number; deco: Decoration }> = [];
-  for (const { from, to } of view.visibleRanges) {
-    const text = view.state.doc.sliceString(from, to);
-    const addMatches = (regex: RegExp, deco: Decoration) => {
-      regex.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = regex.exec(text)) !== null) {
-        if (m[0].length === 0) break;
-        ranges.push({ from: from + m.index, to: from + m.index + m[0].length, deco });
-      }
-    };
-    addMatches(/^\s{0,3}#{1,6}\s+.+$/gm, headingDeco);
-    addMatches(/^\s{0,3}>\s+.+$/gm, quoteDeco);
-    addMatches(/^\s*[-*+]\s+\[[ xX]\]/gm, taskDeco);
-    addMatches(/\[\[[^\]]+\]\]/g, wikilinkDeco);
-    addMatches(/\[[^\]\n]+\]\([^)\n]+\)/g, mdLinkDeco);
-    addMatches(/\*\*[^*\n]+\*\*/g, boldDeco);
-    addMatches(/~~[^~\n]+~~/g, strikeDeco);
-    addMatches(/`[^`\n]+`/g, codeDeco);
-    addMatches(/(^|[^*])\*[^*\n]+\*(?!\*)/g, italicDeco);
-  }
-  ranges.sort((a, b) => a.from - b.from || a.to - b.to);
-  const builder = new RangeSetBuilder<Decoration>();
-  for (const r of ranges) {
-    builder.add(r.from, r.to, r.deco);
-  }
-  return builder.finish();
-}
-
-const markdownPreviewPlugin = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
-    constructor(view: EditorView) {
-      this.decorations = buildPreviewDecorations(view);
-    }
-    update(update: ViewUpdate) {
-      if (update.docChanged || update.viewportChanged) {
-        this.decorations = buildPreviewDecorations(update.view);
-      }
-    }
-  },
-  { decorations: (v) => v.decorations }
-);
 
 function applyTextDiff(yText: Y.Text, next: string) {
   const prev = yText.toString();
@@ -131,6 +79,32 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
   const [backlinks, setBacklinks] = useState<Array<{ id?: string; path?: string; title?: string }>>([]);
   const [showBacklinks, setShowBacklinks] = useState(false);
   const [stats, setStats] = useState({ words: 0, chars: 0 });
+  const [emojiMenu, setEmojiMenu] = useState<{
+    from: number;
+    to: number;
+    items: EmojiEntry[];
+    activeIdx: number;
+    top: number;
+    left: number;
+  } | null>(null);
+  const emojiMenuRef = useRef<typeof emojiMenu>(null);
+  emojiMenuRef.current = emojiMenu;
+  const treeRef = useRef(tree);
+  treeRef.current = tree;
+  const selectFileRef = useRef(selectFile);
+  selectFileRef.current = selectFile;
+
+  const insertEmoji = (entry: EmojiEntry) => {
+    const view = viewRef.current;
+    const menu = emojiMenuRef.current;
+    if (!view || !menu) return;
+    view.dispatch({
+      changes: { from: menu.from, to: menu.to, insert: `${entry.emoji} ` },
+      selection: { anchor: menu.from + entry.emoji.length + 1 },
+    });
+    setEmojiMenu(null);
+    view.focus();
+  };
 
   // Keep latest noteContent available at mount time without triggering remounts on change.
   initialContentRef.current = noteContent;
@@ -234,10 +208,106 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
           bracketMatching(),
           highlightSelectionMatches(),
           markdown(),
-          markdownPreviewPlugin,
+          livePreviewPlugin,
           syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           EditorView.lineWrapping,
+          EditorView.domEventHandlers({
+            click(event) {
+              const target = event.target as HTMLElement | null;
+              const wikiEl = target?.closest("[data-wikilink]") as HTMLElement | null;
+              if (wikiEl && !(event.altKey || event.metaKey)) {
+                const name = wikiEl.getAttribute("data-wikilink")?.trim().toLowerCase();
+                if (name) {
+                  const found = (treeRef.current ?? []).find((t) => {
+                    if (t.isDir) return false;
+                    const base = noteTitleFromPath(t.path).toLowerCase();
+                    const fullNoExt = t.path.replace(/\.(md|markdown)$/i, "").toLowerCase();
+                    return base === name || fullNoExt === name || t.path.toLowerCase() === name;
+                  });
+                  if (found) {
+                    event.preventDefault();
+                    void selectFileRef.current(found);
+                    return true;
+                  }
+                }
+              }
+              const linkEl = target?.closest("[data-href]") as HTMLElement | null;
+              if (linkEl) {
+                const href = linkEl.getAttribute("data-href");
+                if (href && /^https?:\/\//i.test(href)) {
+                  event.preventDefault();
+                  window.open(href, "_blank", "noopener,noreferrer");
+                  return true;
+                }
+              }
+              return false;
+            },
+          }),
           keymap.of([
+            {
+              key: "ArrowDown",
+              run: () => {
+                const menu = emojiMenuRef.current;
+                if (!menu) return false;
+                setEmojiMenu({
+                  ...menu,
+                  activeIdx: (menu.activeIdx + 1) % menu.items.length,
+                });
+                return true;
+              },
+            },
+            {
+              key: "ArrowUp",
+              run: () => {
+                const menu = emojiMenuRef.current;
+                if (!menu) return false;
+                setEmojiMenu({
+                  ...menu,
+                  activeIdx: (menu.activeIdx - 1 + menu.items.length) % menu.items.length,
+                });
+                return true;
+              },
+            },
+            {
+              key: "Escape",
+              run: () => {
+                if (!emojiMenuRef.current) return false;
+                setEmojiMenu(null);
+                return true;
+              },
+            },
+            {
+              key: "Tab",
+              run: () => {
+                const menu = emojiMenuRef.current;
+                if (!menu) return false;
+                insertEmoji(menu.items[menu.activeIdx]);
+                return true;
+              },
+            },
+            {
+              key: "Enter",
+              run: (view) => {
+                const menu = emojiMenuRef.current;
+                if (menu) {
+                  insertEmoji(menu.items[menu.activeIdx]);
+                  return true;
+                }
+                return handleMarkdownEnter(view);
+              },
+            },
+            {
+              key: "Mod-b",
+              run: (view) => wrapSelection(view, "**"),
+            },
+            {
+              key: "Mod-i",
+              run: (view) => wrapSelection(view, "*"),
+            },
+            {
+              key: "Mod-Shift-x",
+              run: (view) => toggleTaskCheckboxOnLine(view),
+            },
             {
               key: "Mod-s",
               run: () => {
@@ -280,6 +350,37 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
             indentWithTab,
           ]),
           EditorView.updateListener.of((update) => {
+            if (update.docChanged || update.selectionSet) {
+              const sel = update.state.selection.main;
+              if (sel.empty) {
+                const line = update.state.doc.lineAt(sel.head);
+                const before = line.text.slice(0, sel.head - line.from);
+                const emojiMatch = /(?:^|\s):([a-z0-9_+-]{1,24})$/i.exec(before);
+                if (emojiMatch) {
+                  const query = emojiMatch[1];
+                  const items = searchEmojis(query, 8);
+                  if (items.length > 0 && hostRef.current) {
+                    const hostRect = hostRef.current.getBoundingClientRect();
+                    const coords = update.view.coordsAtPos(sel.head);
+                    const from = sel.head - query.length - 1;
+                    setEmojiMenu({
+                      from,
+                      to: sel.head,
+                      items,
+                      activeIdx: 0,
+                      top: coords ? Math.max(0, coords.bottom - hostRect.top + 6) : 32,
+                      left: coords ? Math.max(0, coords.left - hostRect.left) : 0,
+                    });
+                  } else {
+                    setEmojiMenu(null);
+                  }
+                } else {
+                  setEmojiMenu(null);
+                }
+              } else {
+                setEmojiMenu(null);
+              }
+            }
             if (!update.docChanged) return;
             const fromYSync = update.transactions.some(
               (tr) => tr.annotation(ySyncOrigin) === localToken
@@ -405,7 +506,37 @@ export const Editor: React.FC<EditorProps> = ({ focusMode = false, onToggleFocus
           </button>
         </div>
 
-        <div ref={hostRef} className="sb-cm-host" style={{ flex: 1, minHeight: 320 }} />
+        <div
+          ref={hostRef}
+          className="sb-cm-host"
+          style={{ flex: 1, minHeight: 320, position: "relative" }}
+        >
+          {emojiMenu && (
+            <div
+              className="sb-emoji-popover"
+              role="listbox"
+              aria-label="Emoji suggestions"
+              style={{ top: emojiMenu.top, left: emojiMenu.left }}
+            >
+              {emojiMenu.items.map((item, idx) => (
+                <button
+                  key={item.shortcode}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === emojiMenu.activeIdx}
+                  className={`sb-emoji-option${idx === emojiMenu.activeIdx ? " active" : ""}`}
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                    insertEmoji(item);
+                  }}
+                >
+                  <span className="sb-emoji-glyph">{item.emoji}</span>
+                  <span>:{item.shortcode}:</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
 
         <div className="sb-editor-meta-footer">
           <span>{dirty ? "Unsaved changes" : "Saved"}</span>
