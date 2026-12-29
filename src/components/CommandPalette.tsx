@@ -13,6 +13,7 @@ import {
   Sliders,
   Sparkles,
   Sun,
+  X,
 } from "lucide-react";
 import { TreeEntry } from "../api/ipc";
 import { useAppState } from "../state/appStore";
@@ -241,6 +242,15 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
             }}
           />
           <kbd className="sb-kbd">Esc</kbd>
+          <button
+            type="button"
+            className="sb-icon-btn sb-dialog-close"
+            onClick={onClose}
+            aria-label="Close"
+            title="Close"
+          >
+            <X size={15} />
+          </button>
         </div>
 
         <div className="sb-palette-list">

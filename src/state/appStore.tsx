@@ -1,6 +1,13 @@
 import React, { createContext, useContext, useEffect, useState } from "react";
 import { ipc, AgentInfo, NoteSearchResult, TreeEntry, VaultSummary } from "../api/ipc";
 import { logBoot } from "../lib/bootLog";
+import {
+  ensureVaultIcon,
+  saveStoredVaultIcon,
+  type VaultIconConfig,
+} from "../lib/vaultIcons";
+
+export type { VaultIconConfig };
 
 export type ActiveView =
   | "editor"
@@ -12,12 +19,6 @@ export type ActiveView =
   | "skills";
 
 export type ThemeMode = "system" | "light" | "dark";
-
-export interface VaultIconConfig {
-  icon: string;
-  color: string;
-  image?: string;
-}
 
 export interface AppStateContextValue {
   vault: VaultSummary | null;
@@ -126,23 +127,14 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       setVaultIconState(null);
       return;
     }
-    try {
-      const raw = localStorage.getItem(`sb.vaultIcon.${vault.path}`);
-      setVaultIconState(raw ? (JSON.parse(raw) as VaultIconConfig) : null);
-    } catch {
-      setVaultIconState(null);
-    }
+    const others = recentVaults.map((v) => v.path).filter((p) => p !== vault.path);
+    setVaultIconState(ensureVaultIcon(vault.path, others));
   }, [vault?.path]);
 
   const setVaultIcon = (cfg: VaultIconConfig | null) => {
     setVaultIconState(cfg);
     if (!vault?.path) return;
-    try {
-      if (cfg) localStorage.setItem(`sb.vaultIcon.${vault.path}`, JSON.stringify(cfg));
-      else localStorage.removeItem(`sb.vaultIcon.${vault.path}`);
-    } catch {
-      // ignore storage errors
-    }
+    saveStoredVaultIcon(vault.path, cfg);
   };
 
   useEffect(() => {
@@ -181,6 +173,9 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const openVaultByPath = async (path: string) => {
     const opened = await ipc.openVault(path);
+    const otherPaths = recentVaults.map((v) => v.path).filter((p) => p !== opened.path);
+    const assignedIcon = ensureVaultIcon(opened.path, otherPaths);
+    setVaultIconState(assignedIcon);
     setVault(opened);
     setRecentVaults((prev) => [opened, ...prev.filter((v) => v.path !== opened.path)].slice(0, 12));
     const entries = await ipc.listTree(opened.epoch ?? null).catch(() => []);

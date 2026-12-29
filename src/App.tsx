@@ -37,6 +37,8 @@ import { AppStateProvider, useAppState } from "./state/appStore";
 import { VaultPicker } from "./components/VaultPicker";
 import { Editor } from "./components/Editor";
 import { CommandPalette } from "./components/CommandPalette";
+import { VaultIconBadge } from "./components/VaultIconBadge";
+import { ensureVaultIcon } from "./lib/vaultIcons";
 import { ipc, TreeEntry } from "./api/ipc";
 
 const SearchView = lazy(() =>
@@ -433,22 +435,7 @@ const WorkspaceShell: React.FC = () => {
               aria-label="Vault menu"
               aria-expanded={vaultMenuOpen}
             >
-              <span
-                className="sb-vault-badge"
-                style={vaultIcon?.color && !vaultIcon.image ? { background: vaultIcon.color } : undefined}
-              >
-                {vaultIcon?.image ? (
-                  <img
-                    src={vaultIcon.image}
-                    alt=""
-                    width={28}
-                    height={28}
-                    style={{ width: 28, height: 28, borderRadius: 7, objectFit: "cover" }}
-                  />
-                ) : (
-                  <img src="/brand/2nd-brain-mark.svg" alt="" width={28} height={28} />
-                )}
-              </span>
+              <VaultIconBadge config={vaultIcon} size={30} />
               <span className="sb-vault-meta">
                 <span className="sb-vault-name">
                   <span>{vaultName}</span>
@@ -461,21 +448,31 @@ const WorkspaceShell: React.FC = () => {
             {vaultMenuOpen && (
               <div className="sb-popover-menu" role="menu" aria-label="Vault menu">
                 <div className="sb-popover-label">Vaults ({Math.max(1, recentVaults.length)})</div>
-                {(recentVaults.length > 0 ? recentVaults : [vault]).slice(0, 6).map((v) => (
-                  <button
-                    key={v.path}
-                    type="button"
-                    role="menuitem"
-                    className={`sb-popover-item${v.path === vault.path ? " active" : ""}`}
-                    onClick={() => {
-                      setVaultMenuOpen(false);
-                      if (v.path !== vault.path) void openVaultByPath(v.path);
-                    }}
-                  >
-                    <span className="sb-tree-label">{v.name || v.path.split("/").pop()}</span>
-                    {v.path === vault.path && <Check size={13} />}
-                  </button>
-                ))}
+                {(recentVaults.length > 0 ? recentVaults : [vault]).slice(0, 6).map((v) => {
+                  const vIcon =
+                    v.path === vault.path
+                      ? vaultIcon
+                      : ensureVaultIcon(
+                          v.path,
+                          recentVaults.map((r) => r.path).filter((p) => p !== v.path)
+                        );
+                  return (
+                    <button
+                      key={v.path}
+                      type="button"
+                      role="menuitem"
+                      className={`sb-popover-item${v.path === vault.path ? " active" : ""}`}
+                      onClick={() => {
+                        setVaultMenuOpen(false);
+                        if (v.path !== vault.path) void openVaultByPath(v.path);
+                      }}
+                    >
+                      <VaultIconBadge config={vIcon} size={18} />
+                      <span className="sb-tree-label">{v.name || v.path.split("/").pop()}</span>
+                      {v.path === vault.path && <Check size={13} />}
+                    </button>
+                  );
+                })}
                 <div className="sb-popover-sep" />
                 <button
                   type="button"
@@ -925,11 +922,12 @@ const WorkspaceShell: React.FC = () => {
                 <span className="sb-section-label">Workspace</span>
                 <button
                   type="button"
-                  className="sb-icon-btn sb-icon-btn-sm"
+                  className="sb-icon-btn sb-dialog-close"
                   aria-label="Close panel"
+                  title="Close panel"
                   onClick={() => setRightPanelOpen(false)}
                 >
-                  <X size={13} />
+                  <X size={14} />
                 </button>
               </div>
               <nav className="sb-right-nav" aria-label="Workspace views">

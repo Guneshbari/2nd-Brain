@@ -1,22 +1,12 @@
 import React, { useEffect, useState } from "react";
 import {
-  BookOpen,
   Bot,
-  Brain,
-  Code2,
-  Compass,
   Database,
   Download,
-  FileText,
-  Flame,
-  Folder,
   FolderOpen,
-  Globe,
   HardDrive,
   History,
   Info,
-  KeyRound,
-  Layers,
   LayoutGrid,
   Link2,
   Lock,
@@ -25,7 +15,6 @@ import {
   Palette,
   Plus,
   RefreshCw,
-  Rocket,
   Search,
   Settings,
   Sparkles,
@@ -35,11 +24,18 @@ import {
   User,
   Users,
   X,
-  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { ipc } from "../api/ipc";
 import { ThemeMode, useAppState } from "../state/appStore";
+import {
+  ensureVaultIcon,
+  VAULT_COLORS,
+  VAULT_ICON_OPTIONS,
+} from "../lib/vaultIcons";
+import { VaultIconBadge } from "./VaultIconBadge";
+
+export { VAULT_COLORS, VAULT_ICON_OPTIONS };
 
 interface DialogFrameProps {
   title: string;
@@ -67,11 +63,15 @@ const DialogFrame: React.FC<DialogFrameProps> = ({ title, onClose, wide = false,
           <h3 className="sb-dialog-title">{title}</h3>
           <button
             type="button"
-            className="sb-icon-btn sb-icon-btn-sm"
-            onClick={onClose}
+            className="sb-icon-btn sb-dialog-close"
+            onClick={(e) => {
+              e.stopPropagation();
+              onClose();
+            }}
             aria-label="Close"
+            title="Close"
           >
-            <X size={15} />
+            <X size={16} />
           </button>
         </div>
         <div className={wide ? "sb-dialog-body-wide" : "sb-dialog-body"}>{children}</div>
@@ -86,25 +86,6 @@ function formatBytes(bytes: number | undefined): string {
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
-
-export const VAULT_ICON_OPTIONS: Array<{ id: string; Icon: LucideIcon; label: string }> = [
-  { id: "book", Icon: BookOpen, label: "Book" },
-  { id: "brain", Icon: Brain, label: "Brain" },
-  { id: "folder", Icon: Folder, label: "Folder" },
-  { id: "file", Icon: FileText, label: "Document" },
-  { id: "key", Icon: KeyRound, label: "Key" },
-  { id: "layers", Icon: Layers, label: "Layers" },
-  { id: "sparkles", Icon: Sparkles, label: "Sparkles" },
-  { id: "rocket", Icon: Rocket, label: "Rocket" },
-  { id: "compass", Icon: Compass, label: "Compass" },
-  { id: "code", Icon: Code2, label: "Code" },
-  { id: "flame", Icon: Flame, label: "Flame" },
-  { id: "zap", Icon: Zap, label: "Zap" },
-  { id: "globe", Icon: Globe, label: "Globe" },
-  { id: "bot", Icon: Bot, label: "Bot" },
-];
-
-const VAULT_COLORS = ["#5260e6", "#059669", "#d97706", "#db2777", "#0891b2", "#7c3aed", "#3d4350"];
 
 type DashboardCategory = "All styles" | "Minimal" | "Agents OS" | "Colorful" | "Dark";
 
@@ -729,6 +710,10 @@ export const VaultSettingsDialog: React.FC = () => {
       const root = (await ipc.getVaultsRoot()) || (await ipc.pickVaultsRoot());
       if (!root) return;
       const created = await ipc.createVault(root, newVaultName.trim());
+      ensureVaultIcon(
+        created.path,
+        recentVaults.map((v) => v.path)
+      );
       setNewVaultName("");
       await openVaultByPath(created.path);
       setShowVaultSettings(false);
@@ -1061,37 +1046,46 @@ export const VaultSettingsDialog: React.FC = () => {
               />
             </div>
             <div className="sb-settings-list">
-              {filteredVaults.map((v) => (
-                <div key={v.path} className="sb-settings-row">
-                  <div style={{ minWidth: 0 }}>
-                    <div style={{ fontSize: 13, fontWeight: 600 }}>
-                      {v.name || v.path.split("/").pop()}
+              {filteredVaults.map((v) => {
+                const iconCfg = ensureVaultIcon(
+                  v.path,
+                  recentVaults.map((r) => r.path).filter((p) => p !== v.path)
+                );
+                return (
+                  <div key={v.path} className="sb-settings-row">
+                    <div style={{ display: "flex", alignItems: "center", gap: 10, minWidth: 0 }}>
+                      <VaultIconBadge config={iconCfg} size={28} />
+                      <div style={{ minWidth: 0 }}>
+                        <div style={{ fontSize: 13, fontWeight: 600 }}>
+                          {v.name || v.path.split("/").pop()}
+                        </div>
+                        <div className="sb-mono-path">{v.path}</div>
+                      </div>
                     </div>
-                    <div className="sb-mono-path">{v.path}</div>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="sb-btn"
+                        onClick={() => {
+                          void openVaultByPath(v.path);
+                          setShowVaultSettings(false);
+                        }}
+                      >
+                        Open
+                      </button>
+                      <button
+                        type="button"
+                        className="sb-icon-btn sb-dialog-close"
+                        title="Remove from recents"
+                        aria-label={`Remove ${v.name}`}
+                        onClick={() => void removeRecentVault(v.path)}
+                      >
+                        <X size={14} />
+                      </button>
+                    </div>
                   </div>
-                  <div style={{ display: "flex", gap: 6 }}>
-                    <button
-                      type="button"
-                      className="sb-btn"
-                      onClick={() => {
-                        void openVaultByPath(v.path);
-                        setShowVaultSettings(false);
-                      }}
-                    >
-                      Open
-                    </button>
-                    <button
-                      type="button"
-                      className="sb-icon-btn sb-icon-btn-sm"
-                      title="Remove from recents"
-                      aria-label={`Remove ${v.name}`}
-                      onClick={() => void removeRecentVault(v.path)}
-                    >
-                      <X size={13} />
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
             {message && <div className="sb-settings-help">{message}</div>}
           </div>

@@ -2,6 +2,8 @@ import React, { useEffect, useState } from "react";
 import { FolderOpen, Moon, Plus, Sun, Users, X } from "lucide-react";
 import { useAppState } from "../state/appStore";
 import { ipc } from "../api/ipc";
+import { ensureVaultIcon } from "../lib/vaultIcons";
+import { VaultIconBadge } from "./VaultIconBadge";
 
 function shortenPath(fullPath: string): string {
   return fullPath.replace(/^\/home\/[^/]+/, "~");
@@ -43,6 +45,10 @@ export const VaultPicker: React.FC = () => {
       const root = vaultsRoot || (await ipc.getVaultsRoot()) || (await ipc.pickVaultsRoot());
       if (!root) return;
       const created = await ipc.createVault(root, trimmed);
+      ensureVaultIcon(
+        created.path,
+        recentVaults.map((v) => v.path)
+      );
       await openVaultByPath(created.path);
     } catch (err) {
       setError(String(err));
@@ -201,35 +207,42 @@ export const VaultPicker: React.FC = () => {
               Recent Vaults
             </div>
             <ul className="sb-recent-list">
-              {recentVaults.map((v) => (
-                <li key={v.path} className="sb-home-recent-wrap">
-                  <button
-                    type="button"
-                    className="sb-home-recent-card"
-                    onClick={() => void openVaultByPath(v.path)}
-                  >
-                    <div className="sb-home-recent-info">
-                      <strong className="sb-home-recent-name">
-                        {v.name || v.path.split("/").pop()}
-                      </strong>
-                      <span className="sb-home-recent-path">{shortenPath(v.path)}</span>
-                    </div>
-                    <span className="sb-home-badge">Local</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="sb-home-recent-remove"
-                    aria-label={`Remove ${v.name || v.path} from recent vaults`}
-                    title="Remove from recent vaults"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      void removeRecentVault(v.path);
-                    }}
-                  >
-                    <X size={13} />
-                  </button>
-                </li>
-              ))}
+              {recentVaults.map((v) => {
+                const iconCfg = ensureVaultIcon(
+                  v.path,
+                  recentVaults.map((r) => r.path).filter((p) => p !== v.path)
+                );
+                return (
+                  <li key={v.path} className="sb-home-recent-wrap">
+                    <button
+                      type="button"
+                      className="sb-home-recent-card"
+                      onClick={() => void openVaultByPath(v.path)}
+                    >
+                      <VaultIconBadge config={iconCfg} size={30} />
+                      <div className="sb-home-recent-info">
+                        <strong className="sb-home-recent-name">
+                          {v.name || v.path.split("/").pop()}
+                        </strong>
+                        <span className="sb-home-recent-path">{shortenPath(v.path)}</span>
+                      </div>
+                      <span className="sb-home-badge">Local</span>
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-home-recent-remove"
+                      aria-label={`Remove ${v.name || v.path} from recent vaults`}
+                      title="Remove from recent vaults"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void removeRecentVault(v.path);
+                      }}
+                    >
+                      <X size={13} />
+                    </button>
+                  </li>
+                );
+              })}
             </ul>
           </section>
         )}
