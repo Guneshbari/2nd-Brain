@@ -10,6 +10,14 @@ export type ActiveView =
   | "agents"
   | "skills";
 
+export type ThemeMode = "system" | "light" | "dark";
+
+export interface VaultIconConfig {
+  icon: string;
+  color: string;
+  image?: string;
+}
+
 export interface AppStateContextValue {
   vault: VaultSummary | null;
   recentVaults: VaultSummary[];
@@ -22,14 +30,20 @@ export interface AppStateContextValue {
   agents: AgentInfo[];
   serverUrl: string;
   theme: "light" | "dark";
+  themeMode: ThemeMode;
   activeView: ActiveView;
+  vaultIcon: VaultIconConfig | null;
   showAuthDialog: boolean;
   showAccountSettings: boolean;
   showVaultSettings: boolean;
+  vaultSettingsTab: string;
   showShareDialog: boolean;
   statusMessage: string | null;
   openVaultByPath: (path: string) => Promise<void>;
   pickAndOpenVault: () => Promise<void>;
+  closeVault: () => Promise<void>;
+  removeRecentVault: (path: string) => Promise<void>;
+  setVaultIcon: (icon: VaultIconConfig | null) => void;
   selectFile: (entry: TreeEntry) => Promise<void>;
   closeTab: (path: string) => void;
   refreshTree: () => Promise<void>;
@@ -39,15 +53,34 @@ export interface AppStateContextValue {
   runSearch: (query: string) => Promise<void>;
   setActiveView: (view: ActiveView) => void;
   toggleTheme: () => void;
+  setThemeMode: (mode: ThemeMode) => void;
   setServerUrl: (url: string) => Promise<void>;
   setShowAuthDialog: (open: boolean) => void;
   setShowAccountSettings: (open: boolean) => void;
-  setShowVaultSettings: (open: boolean) => void;
+  setShowVaultSettings: (open: boolean, initialTab?: string) => void;
   setShowShareDialog: (open: boolean) => void;
   refreshAgents: () => Promise<void>;
 }
 
 const AppStateContext = createContext<AppStateContextValue | null>(null);
+
+function resolveTheme(mode: ThemeMode): "light" | "dark" {
+  if (mode === "light" || mode === "dark") return mode;
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+  }
+  return "dark";
+}
+
+function loadThemeMode(): ThemeMode {
+  try {
+    const saved = localStorage.getItem("cbk-theme");
+    if (saved === "light" || saved === "dark" || saved === "system") return saved;
+  } catch {
+    // ignore
+  }
+  return "dark";
+}
 
 export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [vault, setVault] = useState<VaultSummary | null>(null);
@@ -60,26 +93,56 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [searchResults, setSearchResults] = useState<NoteSearchResult[]>([]);
   const [agents, setAgents] = useState<AgentInfo[]>([]);
   const [serverUrl, setServerUrlState] = useState<string>("");
-  const [theme, setTheme] = useState<"light" | "dark">(() => {
-    try {
-      const saved = localStorage.getItem("cbk-theme");
-      if (saved === "light" || saved === "dark") return saved;
-    } catch {
-      // ignore
-    }
-    const attr = document.documentElement.getAttribute("data-theme");
-    return attr === "light" ? "light" : "dark";
-  });
+  const [themeMode, setThemeModeState] = useState<ThemeMode>(loadThemeMode);
+  const [theme, setTheme] = useState<"light" | "dark">(() => resolveTheme(loadThemeMode()));
+  const [vaultIcon, setVaultIconState] = useState<VaultIconConfig | null>(null);
 
   useEffect(() => {
-    document.documentElement.setAttribute("data-theme", theme);
-  }, [theme]);
+    const resolved = resolveTheme(themeMode);
+    setTheme(resolved);
+    document.documentElement.setAttribute("data-theme", resolved);
+    if (themeMode !== "system" || typeof window === "undefined" || !window.matchMedia) return;
+    const mq = window.matchMedia("(prefers-color-scheme: dark)");
+    const onChange = (e: MediaQueryListEvent) => {
+      const next = e.matches ? "dark" : "light";
+      setTheme(next);
+      document.documentElement.setAttribute("data-theme", next);
+    };
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, [themeMode]);
+
   const [activeView, setActiveView] = useState<ActiveView>("editor");
   const [showAuthDialog, setShowAuthDialog] = useState(false);
   const [showAccountSettings, setShowAccountSettings] = useState(false);
-  const [showVaultSettings, setShowVaultSettings] = useState(false);
+  const [showVaultSettingsState, setShowVaultSettingsState] = useState(false);
+  const [vaultSettingsTab, setVaultSettingsTab] = useState("general");
   const [showShareDialog, setShowShareDialog] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!vault?.path) {
+      setVaultIconState(null);
+      return;
+    }
+    try {
+      const raw = localStorage.getItem(`sb.vaultIcon.${vault.path}`);
+      setVaultIconState(raw ? (JSON.parse(raw) as VaultIconConfig) : null);
+    } catch {
+      setVaultIconState(null);
+    }
+  }, [vault?.path]);
+
+  const setVaultIcon = (cfg: VaultIconConfig | null) => {
+    setVaultIconState(cfg);
+    if (!vault?.path) return;
+    try {
+      if (cfg) localStorage.setItem(`sb.vaultIcon.${vault.path}`, JSON.stringify(cfg));
+      else localStorage.removeItem(`sb.vaultIcon.${vault.path}`);
+    } catch {
+      // ignore storage errors
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -113,12 +176,29 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const openVaultByPath = async (path: string) => {
     const opened = await ipc.openVault(path);
     setVault(opened);
+    setRecentVaults((prev) => [opened, ...prev.filter((v) => v.path !== opened.path)].slice(0, 12));
     const entries = await ipc.listTree(opened.epoch ?? null).catch(() => []);
     setTree(Array.isArray(entries) ? entries : []);
     setOpenTabs([]);
     setActiveFile(null);
     setNoteContent("");
+    setActiveView("editor");
     setStatusMessage(`Opened vault: ${opened.path}`);
+  };
+
+  const closeVault = async () => {
+    await ipc.clearLastVault().catch(() => {});
+    setVault(null);
+    setTree([]);
+    setOpenTabs([]);
+    setActiveFile(null);
+    setNoteContent("");
+    setStatusMessage(null);
+  };
+
+  const removeRecentVault = async (path: string) => {
+    await ipc.removeRecentVault(path).catch(() => {});
+    setRecentVaults((prev) => prev.filter((v) => v.path !== path));
   };
 
   const refreshTree = async () => {
@@ -198,15 +278,26 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setSearchResults(Array.isArray(hits) ? hits : []);
   };
 
-  const toggleTheme = () => {
-    const next = theme === "dark" ? "light" : "dark";
-    setTheme(next);
-    document.documentElement.setAttribute("data-theme", next);
+  const setThemeMode = (mode: ThemeMode) => {
+    setThemeModeState(mode);
+    const resolved = resolveTheme(mode);
+    setTheme(resolved);
+    document.documentElement.setAttribute("data-theme", resolved);
     try {
-      localStorage.setItem("cbk-theme", next);
+      localStorage.setItem("cbk-theme", mode);
     } catch {
       // ignore
     }
+  };
+
+  const toggleTheme = () => {
+    const next: ThemeMode = theme === "dark" ? "light" : "dark";
+    setThemeMode(next);
+  };
+
+  const setShowVaultSettings = (open: boolean, initialTab?: string) => {
+    if (initialTab) setVaultSettingsTab(initialTab);
+    setShowVaultSettingsState(open);
   };
 
   const setServerUrl = async (url: string) => {
@@ -233,14 +324,20 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         agents,
         serverUrl,
         theme,
+        themeMode,
         activeView,
+        vaultIcon,
         showAuthDialog,
         showAccountSettings,
-        showVaultSettings,
+        showVaultSettings: showVaultSettingsState,
+        vaultSettingsTab,
         showShareDialog,
         statusMessage,
         openVaultByPath,
         pickAndOpenVault,
+        closeVault,
+        removeRecentVault,
+        setVaultIcon,
         selectFile,
         closeTab,
         refreshTree,
@@ -250,6 +347,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         runSearch,
         setActiveView,
         toggleTheme,
+        setThemeMode,
         setServerUrl,
         setShowAuthDialog,
         setShowAccountSettings,

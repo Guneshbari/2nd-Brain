@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { FolderOpen, Moon, Plus, Sun, Users } from "lucide-react";
+import { FolderOpen, Moon, Plus, Sun, Users, X } from "lucide-react";
 import { useAppState } from "../state/appStore";
 import { ipc } from "../api/ipc";
 
@@ -12,6 +12,7 @@ export const VaultPicker: React.FC = () => {
     recentVaults,
     openVaultByPath,
     pickAndOpenVault,
+    removeRecentVault,
     theme,
     toggleTheme,
     setShowAuthDialog,
@@ -161,7 +162,7 @@ export const VaultPicker: React.FC = () => {
             </div>
             <ul className="sb-recent-list">
               {recentVaults.map((v) => (
-                <li key={v.path}>
+                <li key={v.path} className="sb-home-recent-wrap">
                   <button
                     type="button"
                     className="sb-home-recent-card"
@@ -174,6 +175,18 @@ export const VaultPicker: React.FC = () => {
                       <span className="sb-home-recent-path">{shortenPath(v.path)}</span>
                     </div>
                     <span className="sb-home-badge">Local</span>
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-home-recent-remove"
+                    aria-label={`Remove ${v.name || v.path} from recent vaults`}
+                    title="Remove from recent vaults"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      void removeRecentVault(v.path);
+                    }}
+                  >
+                    <X size={13} />
                   </button>
                 </li>
               ))}

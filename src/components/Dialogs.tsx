@@ -1,24 +1,45 @@
 import React, { useEffect, useState } from "react";
 import {
+  BookOpen,
   Bot,
+  Brain,
+  Code2,
+  Compass,
   Database,
+  Download,
+  FileText,
+  Flame,
+  Folder,
   FolderOpen,
+  Globe,
   HardDrive,
+  History,
   Info,
+  KeyRound,
+  Layers,
+  LayoutGrid,
   Link2,
+  Lock,
+  Monitor,
   Moon,
   Palette,
   Plus,
   RefreshCw,
+  Rocket,
+  Search,
   Settings,
+  Sparkles,
   Sun,
   Trash2,
+  Upload,
   User,
+  Users,
   X,
+  Zap,
   type LucideIcon,
 } from "lucide-react";
 import { ipc } from "../api/ipc";
-import { useAppState } from "../state/appStore";
+import { ThemeMode, useAppState } from "../state/appStore";
 
 interface DialogFrameProps {
   title: string;
@@ -66,10 +87,68 @@ function formatBytes(bytes: number | undefined): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+export const VAULT_ICON_OPTIONS: Array<{ id: string; Icon: LucideIcon; label: string }> = [
+  { id: "book", Icon: BookOpen, label: "Book" },
+  { id: "brain", Icon: Brain, label: "Brain" },
+  { id: "folder", Icon: Folder, label: "Folder" },
+  { id: "file", Icon: FileText, label: "Document" },
+  { id: "key", Icon: KeyRound, label: "Key" },
+  { id: "layers", Icon: Layers, label: "Layers" },
+  { id: "sparkles", Icon: Sparkles, label: "Sparkles" },
+  { id: "rocket", Icon: Rocket, label: "Rocket" },
+  { id: "compass", Icon: Compass, label: "Compass" },
+  { id: "code", Icon: Code2, label: "Code" },
+  { id: "flame", Icon: Flame, label: "Flame" },
+  { id: "zap", Icon: Zap, label: "Zap" },
+  { id: "globe", Icon: Globe, label: "Globe" },
+  { id: "bot", Icon: Bot, label: "Bot" },
+];
+
+const VAULT_COLORS = ["#5260e6", "#059669", "#d97706", "#db2777", "#0891b2", "#7c3aed", "#3d4350"];
+
+type DashboardCategory = "All styles" | "Minimal" | "Agents OS" | "Colorful" | "Dark";
+
+const BUNDLED_DASHBOARDS: Array<{
+  file: string;
+  name: string;
+  category: Exclude<DashboardCategory, "All styles">;
+}> = [
+  { file: "orbit-agentic-os.html", name: "Orbit Agents OS", category: "Agents OS" },
+  { file: "meridian-agentic-os.html", name: "Meridian Agents OS", category: "Agents OS" },
+  { file: "cosmos-agentic-os.html", name: "Cosmos Agents OS", category: "Agents OS" },
+  { file: "sales-os.html", name: "Sales OS", category: "Agents OS" },
+  { file: "marketing-os.html", name: "Marketing OS", category: "Agents OS" },
+  { file: "tabler.html", name: "Tabler", category: "Minimal" },
+  { file: "paper-dashboard.html", name: "Paper Dashboard", category: "Minimal" },
+  { file: "light-bootstrap-dashboard.html", name: "Light Bootstrap", category: "Minimal" },
+  { file: "plainadmin.html", name: "PlainAdmin", category: "Minimal" },
+  { file: "adminkit.html", name: "AdminKit", category: "Minimal" },
+  { file: "material-dashboard-v3.html", name: "Material Dashboard", category: "Colorful" },
+  { file: "argon-dashboard.html", name: "Argon", category: "Colorful" },
+  { file: "sneat-html-admin-template-free.html", name: "Sneat", category: "Colorful" },
+  { file: "materio-bootstrap-html-admin-template-free.html", name: "Materio", category: "Colorful" },
+  { file: "mazer.html", name: "Mazer", category: "Colorful" },
+  { file: "AdminLTE.html", name: "AdminLTE", category: "Colorful" },
+  { file: "black-dashboard.html", name: "Black Dashboard", category: "Dark" },
+  { file: "corona-free-dark-bootstrap-admin-template.html", name: "Corona", category: "Dark" },
+];
+
 export const AuthDialog: React.FC = () => {
-  const { showAuthDialog, setShowAuthDialog } = useAppState();
+  const { showAuthDialog, setShowAuthDialog, serverUrl, setServerUrl } = useAppState();
+  const [authTab, setAuthTab] = useState<"signin" | "signup">("signin");
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [password, setPassword] = useState("");
+  const [remember, setRemember] = useState(true);
+  const [editingServer, setEditingServer] = useState(false);
+  const [draftServer, setDraftServer] = useState(serverUrl);
   const [status, setStatus] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    setDraftServer(serverUrl);
+    setStatus(null);
+  }, [serverUrl, showAuthDialog]);
 
   if (!showAuthDialog) return null;
 
@@ -87,21 +166,145 @@ export const AuthDialog: React.FC = () => {
     }
   };
 
+  const handleFormSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!serverUrl.trim()) {
+      setStatus(
+        "No sync server is configured yet. Set a self-hosted server URL below before signing in with email/password."
+      );
+      setEditingServer(true);
+      return;
+    }
+    setStatus(
+      "Email/password authentication requires a compatible remote collaboration backend. Local-only vaults work without signing in."
+    );
+  };
+
   return (
-    <DialogFrame title="Sign In" onClose={() => setShowAuthDialog(false)}>
-      <p style={{ margin: 0, fontSize: 13, color: "var(--sb-text-dim)" }}>
-        Connect an optional sync endpoint using loopback OAuth. All notes stay local on your device by default.
-      </p>
+    <DialogFrame
+      title={authTab === "signin" ? "Welcome back" : "Create your account"}
+      onClose={() => setShowAuthDialog(false)}
+    >
+      <div className="sb-auth-tabs" role="tablist">
+        <button
+          type="button"
+          role="tab"
+          aria-selected={authTab === "signin"}
+          className={`sb-auth-tab${authTab === "signin" ? " active" : ""}`}
+          onClick={() => {
+            setAuthTab("signin");
+            setStatus(null);
+          }}
+        >
+          Sign in
+        </button>
+        <button
+          type="button"
+          role="tab"
+          aria-selected={authTab === "signup"}
+          className={`sb-auth-tab${authTab === "signup" ? " active" : ""}`}
+          onClick={() => {
+            setAuthTab("signup");
+            setStatus(null);
+          }}
+        >
+          Sign up
+        </button>
+      </div>
+
       <button
         type="button"
-        className="sb-btn sb-btn-primary"
+        className="sb-btn"
         onClick={() => void handleGoogleOauth()}
         disabled={busy}
-        style={{ width: "100%", height: 36 }}
+        style={{ width: "100%", height: 38 }}
       >
-        {busy ? "Waiting for callback..." : "Continue with Google (Loopback OAuth)"}
+        {busy ? "Waiting for callback..." : "Continue with Google"}
       </button>
-      {status && <div style={{ fontSize: 12.5, color: "var(--sb-muted)" }}>{status}</div>}
+
+      <div className="sb-auth-divider">
+        <span>or</span>
+      </div>
+
+      <form onSubmit={handleFormSubmit} className="sb-settings-stack" style={{ gap: 10 }}>
+        {authTab === "signup" && (
+          <input
+            type="text"
+            className="sb-input"
+            placeholder="Name"
+            aria-label="Name"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+          />
+        )}
+        <input
+          type="email"
+          className="sb-input"
+          placeholder="Email"
+          aria-label="Email"
+          value={email}
+          onChange={(e) => setEmail(e.target.value)}
+        />
+        <input
+          type="password"
+          className="sb-input"
+          placeholder="Password"
+          aria-label="Password"
+          value={password}
+          onChange={(e) => setPassword(e.target.value)}
+        />
+        <label className="sb-auth-remember">
+          <input
+            type="checkbox"
+            checked={remember}
+            onChange={(e) => setRemember(e.target.checked)}
+          />
+          <span>Remember me</span>
+        </label>
+        <button type="submit" className="sb-btn sb-btn-primary" style={{ width: "100%", height: 38 }}>
+          {authTab === "signin" ? "Sign in" : "Create account"}
+        </button>
+      </form>
+
+      {status && <div className="sb-settings-help" style={{ margin: 0 }}>{status}</div>}
+
+      <div className="sb-auth-footer">
+        <div style={{ fontSize: 12, color: "var(--sb-muted)" }}>
+          {serverUrl ? `Server: ${serverUrl}` : "Local-only mode (no remote server configured)"}
+        </div>
+        <button
+          type="button"
+          className="sb-home-link"
+          style={{ fontSize: 12 }}
+          onClick={() => setEditingServer((s) => !s)}
+        >
+          Use a self-hosted server
+        </button>
+      </div>
+
+      {editingServer && (
+        <div style={{ display: "flex", gap: 8 }}>
+          <input
+            type="url"
+            className="sb-input"
+            placeholder="https://notes.example.com"
+            aria-label="Self-hosted server URL"
+            value={draftServer}
+            onChange={(e) => setDraftServer(e.target.value)}
+          />
+          <button
+            type="button"
+            className="sb-btn sb-btn-primary"
+            onClick={() => {
+              void setServerUrl(draftServer.trim());
+              setEditingServer(false);
+              setStatus(draftServer.trim() ? "Server URL saved." : "Switched to local-only mode.");
+            }}
+          >
+            Save
+          </button>
+        </div>
+      )}
     </DialogFrame>
   );
 };
@@ -117,8 +320,8 @@ export const AccountSettingsDialog: React.FC = () => {
     setShowAuthDialog,
     serverUrl,
     setServerUrl,
-    theme,
-    toggleTheme,
+    themeMode,
+    setThemeMode,
     recentVaults,
     openVaultByPath,
     pickAndOpenVault,
@@ -233,12 +436,9 @@ export const AccountSettingsDialog: React.FC = () => {
             <div>
               <span className="sb-field-label">Theme</span>
               <p className="sb-settings-help">
-                Switch between Dark and Light surfaces. Your choice is saved automatically.
+                Follow your OS theme or pin Dark or Light mode.
               </p>
-              <button type="button" className="sb-btn" onClick={toggleTheme}>
-                {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-                Switch to {theme === "dark" ? "Light" : "Dark"} mode
-              </button>
+              <ThemeModeSelector mode={themeMode} onChange={setThemeMode} />
             </div>
           </div>
         )}
@@ -351,7 +551,7 @@ export const AccountSettingsDialog: React.FC = () => {
               </div>
             </div>
             <div>
-              <span className="sb-field-label">Loopback OAuth</span>
+              <span className="sb-field-label">Sign-In &amp; Sync</span>
               <button
                 type="button"
                 className="sb-btn"
@@ -386,7 +586,44 @@ export const AccountSettingsDialog: React.FC = () => {
   );
 };
 
-type VaultTab = "general" | "vaults" | "config" | "trash" | "appearance";
+const ThemeModeSelector: React.FC<{
+  mode: ThemeMode;
+  onChange: (m: ThemeMode) => void;
+}> = ({ mode, onChange }) => (
+  <div className="sb-theme-group" role="group" aria-label="Theme">
+    {(
+      [
+        { id: "system", label: "System", Icon: Monitor },
+        { id: "light", label: "Light", Icon: Sun },
+        { id: "dark", label: "Dark", Icon: Moon },
+      ] as const
+    ).map(({ id, label, Icon }) => (
+      <button
+        key={id}
+        type="button"
+        className={`sb-btn${mode === id ? " sb-btn-primary" : ""}`}
+        aria-pressed={mode === id}
+        onClick={() => onChange(id)}
+      >
+        <Icon size={13} />
+        {label}
+      </button>
+    ))}
+  </div>
+);
+
+type VaultTab =
+  | "general"
+  | "vaults"
+  | "people"
+  | "dashboards"
+  | "mcp"
+  | "skills"
+  | "history"
+  | "import-export"
+  | "appearance"
+  | "config"
+  | "trash";
 
 interface VaultStatsSummary {
   notes?: { count?: number; bytes?: number };
@@ -396,41 +633,56 @@ interface VaultStatsSummary {
   links?: number;
   brokenLinks?: number;
   index?: { sqliteBytes?: number };
-  history?: { totalBytes?: number };
 }
 
 interface TrashCopyItem {
   stamp: string;
   relPath: string;
-  size?: number;
 }
 
 export const VaultSettingsDialog: React.FC = () => {
   const {
     showVaultSettings,
+    vaultSettingsTab,
     setShowVaultSettings,
+    setShowAuthDialog,
     vault,
     recentVaults,
     openVaultByPath,
     pickAndOpenVault,
-    theme,
-    toggleTheme,
+    removeRecentVault,
+    refreshTree,
+    vaultIcon,
+    setVaultIcon,
+    themeMode,
+    setThemeMode,
+    setActiveView,
   } = useAppState();
   const [tab, setTab] = useState<VaultTab>("general");
   const [stats, setStats] = useState<VaultStatsSummary | null>(null);
+  const [vaultFilter, setVaultFilter] = useState("");
+  const [dashCategory, setDashCategory] = useState<DashboardCategory>("All styles");
   const [configText, setConfigText] = useState("");
   const [typesText, setTypesText] = useState("");
   const [trashItems, setTrashItems] = useState<TrashCopyItem[]>([]);
   const [trashPreview, setTrashPreview] = useState<string | null>(null);
   const [newVaultName, setNewVaultName] = useState("");
   const [message, setMessage] = useState<string | null>(null);
+  const [importOk, setImportOk] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
 
   const epoch = vault?.epoch ?? null;
 
   useEffect(() => {
+    if (showVaultSettings && vaultSettingsTab) {
+      setTab(vaultSettingsTab as VaultTab);
+    }
+  }, [showVaultSettings, vaultSettingsTab]);
+
+  useEffect(() => {
     if (!showVaultSettings || !vault) return;
     setMessage(null);
+    setImportOk(false);
     setConfirmDelete(false);
     setTrashPreview(null);
     if (tab === "general") {
@@ -456,12 +708,18 @@ export const VaultSettingsDialog: React.FC = () => {
 
   if (!showVaultSettings) return null;
 
-  const tabs: Array<{ id: VaultTab; label: string; Icon: LucideIcon }> = [
+  const tabs: Array<{ id: VaultTab; label: string; Icon: LucideIcon; locked?: boolean }> = [
     { id: "general", label: "General", Icon: Settings },
     { id: "vaults", label: "Vaults", Icon: HardDrive },
+    { id: "people", label: "People and access", Icon: Users, locked: true },
+    { id: "dashboards", label: "Dashboards", Icon: LayoutGrid },
+    { id: "mcp", label: "MCP", Icon: Link2, locked: true },
+    { id: "skills", label: "Agent Skills", Icon: Sparkles, locked: true },
+    { id: "history", label: "Version history", Icon: History, locked: true },
+    { id: "import-export", label: "Import and export", Icon: Download },
+    { id: "appearance", label: "Appearance", Icon: Palette },
     { id: "config", label: "Config & Types", Icon: Database },
     { id: "trash", label: "Trash", Icon: Trash2 },
-    { id: "appearance", label: "Appearance", Icon: Palette },
   ];
 
   const handleCreateVault = async (e: React.FormEvent) => {
@@ -479,10 +737,114 @@ export const VaultSettingsDialog: React.FC = () => {
     }
   };
 
+  const handleUploadIcon = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      setMessage("Please choose a valid image file.");
+      return;
+    }
+    if (file.size > 512 * 1024) {
+      setMessage("Icon image must be 512 KB or smaller.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setVaultIcon({
+          icon: vaultIcon?.icon ?? "book",
+          color: vaultIcon?.color ?? "#5260e6",
+          image: reader.result,
+        });
+        setMessage("Vault icon updated.");
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  const handleImportFiles = async () => {
+    try {
+      setImportOk(false);
+      setMessage(null);
+      const files = await ipc.pickFiles();
+      if (!files || files.length === 0) return;
+      await ipc.importPaths("", files, epoch);
+      await refreshTree();
+      setImportOk(true);
+      setMessage(`Imported ${files.length} file${files.length === 1 ? "" : "s"}.`);
+    } catch (err) {
+      setMessage(String(err));
+    }
+  };
+
+  const handleImportFolder = async () => {
+    try {
+      setImportOk(false);
+      setMessage(null);
+      const folder = await ipc.pickFolder();
+      if (!folder) return;
+      await ipc.importPaths("", [folder], epoch);
+      await refreshTree();
+      setImportOk(true);
+      setMessage("Imported folder.");
+    } catch (err) {
+      setMessage(String(err));
+    }
+  };
+
+  const handleExportVault = async () => {
+    try {
+      setImportOk(false);
+      setMessage(null);
+      const dest = await ipc.pickFolder();
+      if (!dest) return;
+      await ipc.exportPath("", dest, epoch);
+      setImportOk(true);
+      setMessage(`Exported vault to ${dest}.`);
+    } catch (err) {
+      setMessage(String(err));
+    }
+  };
+
+  const renderLockedPanel = (title: string, extraNote?: string) => (
+    <div className="sb-locked-panel">
+      <Lock size={20} style={{ opacity: 0.7 }} />
+      <strong>{title} unlocks with sync</strong>
+      <p className="sb-settings-help" style={{ textAlign: "center", maxWidth: 340 }}>
+        Turn on sync for this vault to invite people, set sharing and permissions, and connect AI
+        clients.{extraNote ? ` ${extraNote}` : ""}
+      </p>
+      <button
+        type="button"
+        className="sb-btn sb-btn-primary"
+        onClick={() => {
+          setShowVaultSettings(false);
+          setShowAuthDialog(true);
+        }}
+      >
+        Turn on sync &amp; sharing →
+      </button>
+    </div>
+  );
+
+  const filteredVaults = recentVaults.filter((v) => {
+    const q = vaultFilter.trim().toLowerCase();
+    if (!q) return true;
+    return (v.name ?? "").toLowerCase().includes(q) || v.path.toLowerCase().includes(q);
+  });
+
+  const filteredDashboards = BUNDLED_DASHBOARDS.filter(
+    (d) => dashCategory === "All styles" || d.category === dashCategory
+  );
+
   return (
-    <DialogFrame title="Vault Settings" onClose={() => setShowVaultSettings(false)} wide>
+    <DialogFrame
+      title={vault?.name || "Vault Settings"}
+      onClose={() => setShowVaultSettings(false)}
+      wide
+    >
       <nav className="sb-settings-rail" aria-label="Vault settings sections">
-        {tabs.map(({ id, label, Icon }) => (
+        {tabs.map(({ id, label, Icon, locked }) => (
           <button
             key={id}
             type="button"
@@ -490,7 +852,10 @@ export const VaultSettingsDialog: React.FC = () => {
             onClick={() => setTab(id)}
           >
             <Icon size={14} />
-            <span>{label}</span>
+            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
+              {label}
+            </span>
+            {locked && <Lock size={11} style={{ opacity: 0.45, flexShrink: 0 }} />}
           </button>
         ))}
       </nav>
@@ -499,9 +864,85 @@ export const VaultSettingsDialog: React.FC = () => {
         {tab === "general" && (
           <div className="sb-settings-stack">
             <div>
-              <span className="sb-field-label">Vault Location</span>
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 8 }}>
+                <span className="sb-field-label" style={{ margin: 0 }}>
+                  Vault icon
+                </span>
+                <label className="sb-btn" style={{ height: 28, fontSize: 12, cursor: "pointer" }}>
+                  <Upload size={12} /> Upload image
+                  <input
+                    type="file"
+                    accept="image/*"
+                    style={{ display: "none" }}
+                    onChange={handleUploadIcon}
+                  />
+                </label>
+              </div>
+              <div className="sb-icon-grid">
+                {VAULT_ICON_OPTIONS.map(({ id, Icon, label }) => {
+                  const selected = !vaultIcon?.image && (vaultIcon?.icon ?? "book") === id;
+                  return (
+                    <button
+                      key={id}
+                      type="button"
+                      className={`sb-icon-pick${selected ? " active" : ""}`}
+                      aria-label={label}
+                      title={label}
+                      onClick={() =>
+                        setVaultIcon({
+                          icon: id,
+                          color: vaultIcon?.color ?? "#5260e6",
+                        })
+                      }
+                    >
+                      <Icon size={15} />
+                    </button>
+                  );
+                })}
+              </div>
+              <div style={{ display: "flex", gap: 6, marginTop: 8 }}>
+                {VAULT_COLORS.map((color) => (
+                  <button
+                    key={color}
+                    type="button"
+                    aria-label={`Color ${color}`}
+                    className={`sb-color-dot${(vaultIcon?.color ?? "#5260e6") === color ? " active" : ""}`}
+                    style={{ background: color }}
+                    onClick={() =>
+                      setVaultIcon({
+                        icon: vaultIcon?.icon ?? "book",
+                        color,
+                      })
+                    }
+                  />
+                ))}
+              </div>
+            </div>
+
+            <div className="sb-settings-row">
+              <div style={{ minWidth: 0 }}>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Turn on sync &amp; sharing</div>
+                <div className="sb-settings-help" style={{ margin: "2px 0 0" }}>
+                  Sign in to sync this vault across devices and invite teammates.
+                </div>
+              </div>
+              <button
+                type="button"
+                className="sb-btn sb-btn-primary"
+                onClick={() => {
+                  setShowVaultSettings(false);
+                  setShowAuthDialog(true);
+                }}
+              >
+                Sign in to turn on
+              </button>
+            </div>
+
+            <div>
+              <span className="sb-field-label">Folder on disk</span>
               <div className="sb-mono-box">{vault?.path || "None"}</div>
             </div>
+
             <div className="sb-stats-grid">
               <div className="sb-stat-card">
                 <span>Notes</span>
@@ -528,6 +969,7 @@ export const VaultSettingsDialog: React.FC = () => {
                 <strong>{formatBytes(stats?.index?.sqliteBytes)}</strong>
               </div>
             </div>
+
             <div style={{ display: "flex", flexWrap: "wrap", gap: 8 }}>
               <button
                 type="button"
@@ -585,29 +1027,41 @@ export const VaultSettingsDialog: React.FC = () => {
 
         {tab === "vaults" && (
           <div className="sb-settings-stack">
-            <form onSubmit={(e) => void handleCreateVault(e)} style={{ display: "flex", gap: 8 }}>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              <button
+                type="button"
+                className="sb-btn"
+                onClick={() => {
+                  setShowVaultSettings(false);
+                  void pickAndOpenVault();
+                }}
+              >
+                <FolderOpen size={13} /> Open folder
+              </button>
+              <form onSubmit={(e) => void handleCreateVault(e)} style={{ display: "flex", gap: 6, flex: 1, minWidth: 200 }}>
+                <input
+                  className="sb-input"
+                  placeholder="New vault name..."
+                  value={newVaultName}
+                  onChange={(e) => setNewVaultName(e.target.value)}
+                />
+                <button type="submit" className="sb-btn sb-btn-primary">
+                  <Plus size={13} /> New vault
+                </button>
+              </form>
+            </div>
+            <div className="sb-search-input-wrap">
+              <Search size={14} className="sb-search-input-icon" />
               <input
                 className="sb-input"
-                placeholder="New vault name..."
-                value={newVaultName}
-                onChange={(e) => setNewVaultName(e.target.value)}
+                placeholder="Filter local vaults..."
+                value={vaultFilter}
+                onChange={(e) => setVaultFilter(e.target.value)}
+                style={{ paddingLeft: 34 }}
               />
-              <button type="submit" className="sb-btn sb-btn-primary">
-                <Plus size={13} /> Create
-              </button>
-            </form>
-            <button
-              type="button"
-              className="sb-btn"
-              onClick={() => {
-                setShowVaultSettings(false);
-                void pickAndOpenVault();
-              }}
-            >
-              <FolderOpen size={13} /> Open another vault folder
-            </button>
+            </div>
             <div className="sb-settings-list">
-              {recentVaults.map((v) => (
+              {filteredVaults.map((v) => (
                 <div key={v.path} className="sb-settings-row">
                   <div style={{ minWidth: 0 }}>
                     <div style={{ fontSize: 13, fontWeight: 600 }}>
@@ -630,7 +1084,8 @@ export const VaultSettingsDialog: React.FC = () => {
                       type="button"
                       className="sb-icon-btn sb-icon-btn-sm"
                       title="Remove from recents"
-                      onClick={() => void ipc.removeRecentVault(v.path)}
+                      aria-label={`Remove ${v.name}`}
+                      onClick={() => void removeRecentVault(v.path)}
                     >
                       <X size={13} />
                     </button>
@@ -639,6 +1094,124 @@ export const VaultSettingsDialog: React.FC = () => {
               ))}
             </div>
             {message && <div className="sb-settings-help">{message}</div>}
+          </div>
+        )}
+
+        {tab === "people" && renderLockedPanel("People and access")}
+
+        {tab === "dashboards" && (
+          <div className="sb-settings-stack">
+            <p className="sb-settings-help" style={{ margin: 0 }}>
+              Choose a bundled dashboard template. Open any template to preview it live.
+            </p>
+            <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
+              {(["All styles", "Minimal", "Agents OS", "Colorful", "Dark"] as const).map((cat) => (
+                <button
+                  key={cat}
+                  type="button"
+                  className={`sb-btn${dashCategory === cat ? " sb-btn-primary" : ""}`}
+                  style={{ height: 28, padding: "0 12px", fontSize: 12 }}
+                  onClick={() => setDashCategory(cat)}
+                >
+                  {cat}
+                </button>
+              ))}
+            </div>
+            <div className="sb-dash-grid">
+              {filteredDashboards.map((d) => (
+                <div key={d.file} className="sb-dash-card">
+                  <div>
+                    <strong style={{ fontSize: 13 }}>{d.name}</strong>
+                    <div style={{ fontSize: 11.5, color: "var(--sb-muted)" }}>{d.category}</div>
+                  </div>
+                  <button
+                    type="button"
+                    className="sb-btn"
+                    style={{ height: 28, fontSize: 12 }}
+                    onClick={() => {
+                      window.open(`/dashboard-templates/${d.file}`, "_blank", "noopener");
+                    }}
+                  >
+                    Preview
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {tab === "mcp" && renderLockedPanel("MCP")}
+
+        {tab === "skills" &&
+          renderLockedPanel(
+            "Agent Skills",
+            "Local skill directories remain inspectable from the Workspace Panel → Skills view."
+          )}
+
+        {tab === "history" && renderLockedPanel("Versioning")}
+
+        {tab === "import-export" && (
+          <div className="sb-settings-stack">
+            <div className="sb-settings-row">
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Import files</div>
+                <div className="sb-settings-help" style={{ margin: "2px 0 0" }}>
+                  Markdown and text become notes; anything else is kept as is.
+                </div>
+              </div>
+              <button type="button" className="sb-btn" onClick={() => void handleImportFiles()}>
+                Choose files...
+              </button>
+            </div>
+            <div className="sb-settings-row">
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Import a folder</div>
+                <div className="sb-settings-help" style={{ margin: "2px 0 0" }}>
+                  Keeps its folder structure. Existing names are never overwritten.
+                </div>
+              </div>
+              <button type="button" className="sb-btn" onClick={() => void handleImportFolder()}>
+                Choose folder...
+              </button>
+            </div>
+            <div className="sb-settings-row">
+              <div>
+                <div style={{ fontSize: 13, fontWeight: 600 }}>Export this vault</div>
+                <div className="sb-settings-help" style={{ margin: "2px 0 0" }}>
+                  Saves a copy of every note and file to a folder on your computer.
+                </div>
+              </div>
+              <button type="button" className="sb-btn" onClick={() => void handleExportVault()}>
+                Export...
+              </button>
+            </div>
+            {message && (
+              <div className={importOk ? "sb-success-banner" : "sb-error-banner"}>{message}</div>
+            )}
+          </div>
+        )}
+
+        {tab === "appearance" && (
+          <div className="sb-settings-stack">
+            <div>
+              <span className="sb-field-label">Theme</span>
+              <p className="sb-settings-help">
+                Switch between System, Light, and Dark appearance modes.
+              </p>
+              <ThemeModeSelector mode={themeMode} onChange={setThemeMode} />
+            </div>
+            <div>
+              <button
+                type="button"
+                className="sb-btn"
+                onClick={() => {
+                  setShowVaultSettings(false);
+                  setActiveView("skills");
+                }}
+              >
+                <Sparkles size={13} /> Open local Skills view
+              </button>
+            </div>
           </div>
         )}
 
@@ -760,19 +1333,6 @@ export const VaultSettingsDialog: React.FC = () => {
               </pre>
             )}
             {message && <div className="sb-settings-help">{message}</div>}
-          </div>
-        )}
-
-        {tab === "appearance" && (
-          <div className="sb-settings-stack">
-            <div>
-              <span className="sb-field-label">Appearance</span>
-              <p className="sb-settings-help">Toggle between Dark and Light modes.</p>
-              <button type="button" className="sb-btn" onClick={toggleTheme}>
-                {theme === "dark" ? <Sun size={14} /> : <Moon size={14} />}
-                Switch to {theme === "dark" ? "Light" : "Dark"} mode
-              </button>
-            </div>
           </div>
         )}
       </div>

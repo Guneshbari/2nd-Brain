@@ -2,10 +2,12 @@ import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
   ArrowUpDown,
   Bot,
+  Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
+  Clock,
   FilePlus,
   FileText,
   Folder,
@@ -98,7 +100,7 @@ interface TreeNode {
   children: TreeNode[];
 }
 
-function buildNestedTree(entries: TreeEntry[], sortAsc: boolean): TreeNode[] {
+function buildNestedTree(entries: TreeEntry[], sortMode: "recent" | "az" | "za"): TreeNode[] {
   const root: TreeNode = { name: "", path: "", isDir: true, children: [] };
   const dirMap = new Map<string, TreeNode>();
   dirMap.set("", root);
@@ -145,7 +147,7 @@ function buildNestedTree(entries: TreeEntry[], sortAsc: boolean): TreeNode[] {
     nodes.sort((a, b) => {
       if (a.isDir !== b.isDir) return a.isDir ? -1 : 1;
       const cmp = a.name.localeCompare(b.name, undefined, { sensitivity: "base" });
-      return sortAsc ? cmp : -cmp;
+      return sortMode === "za" ? -cmp : cmp;
     });
     for (const n of nodes) {
       if (n.isDir) sortNodes(n.children);
@@ -219,6 +221,7 @@ const SkillsView: React.FC = () => {
 const WorkspaceShell: React.FC = () => {
   const {
     vault,
+    recentVaults,
     tree,
     openTabs,
     activeFile,
@@ -229,7 +232,9 @@ const WorkspaceShell: React.FC = () => {
     refreshTree,
     createNoteInVault,
     createFolderInVault,
-    pickAndOpenVault,
+    openVaultByPath,
+    closeVault,
+    vaultIcon,
     serverUrl,
     theme,
     toggleTheme,
@@ -242,10 +247,13 @@ const WorkspaceShell: React.FC = () => {
 
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [rightPanelOpen, setRightPanelOpen] = useState(false);
+  const [vaultMenuOpen, setVaultMenuOpen] = useState(false);
+  const [sortMenuOpen, setSortMenuOpen] = useState(false);
+  const [activityOpen, setActivityOpen] = useState(false);
   const [focusMode, setFocusMode] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [expanded, setExpanded] = useState<Record<string, boolean>>({});
-  const [sortAsc, setSortAsc] = useState(true);
+  const [sortMode, setSortMode] = useState<"recent" | "az" | "za">("az");
   const [selectMode, setSelectMode] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [creating, setCreating] = useState<"note" | "folder" | null>(null);
@@ -294,7 +302,7 @@ const WorkspaceShell: React.FC = () => {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, []);
 
-  const nestedTree = useMemo(() => buildNestedTree(tree, sortAsc), [tree, sortAsc]);
+  const nestedTree = useMemo(() => buildNestedTree(tree, sortMode), [tree, sortMode]);
 
   const toggleFolder = (path: string) => {
     setExpanded((prev) => ({ ...prev, [path]: !prev[path] }));
@@ -416,24 +424,121 @@ const WorkspaceShell: React.FC = () => {
     <div className="sb-shell">
       {showSidebar && (
         <aside className="sb-sidebar" aria-label="Workspace sidebar">
-          <button
-            type="button"
-            className="sb-vault-header"
-            onClick={() => void pickAndOpenVault()}
-            title="Switch Vault"
-            aria-label="Switch Vault"
-          >
-            <span className="sb-vault-badge">
-              <img src="/brand/2nd-brain-mark.svg" alt="" width={28} height={28} />
-            </span>
-            <span className="sb-vault-meta">
-              <span className="sb-vault-name">
-                <span>{vaultName}</span>
-                <ChevronDown size={13} style={{ opacity: 0.55 }} />
+          <div className="sb-vault-menu-anchor">
+            <button
+              type="button"
+              className="sb-vault-header"
+              onClick={() => setVaultMenuOpen((o) => !o)}
+              title="Vault menu"
+              aria-label="Vault menu"
+              aria-expanded={vaultMenuOpen}
+            >
+              <span
+                className="sb-vault-badge"
+                style={vaultIcon?.color && !vaultIcon.image ? { background: vaultIcon.color } : undefined}
+              >
+                {vaultIcon?.image ? (
+                  <img
+                    src={vaultIcon.image}
+                    alt=""
+                    width={28}
+                    height={28}
+                    style={{ width: 28, height: 28, borderRadius: 7, objectFit: "cover" }}
+                  />
+                ) : (
+                  <img src="/brand/2nd-brain-mark.svg" alt="" width={28} height={28} />
+                )}
               </span>
-              <span className="sb-vault-path">{shortenVaultPath(vault.path)}</span>
-            </span>
-          </button>
+              <span className="sb-vault-meta">
+                <span className="sb-vault-name">
+                  <span>{vaultName}</span>
+                  <ChevronDown size={13} style={{ opacity: 0.55 }} />
+                </span>
+                <span className="sb-vault-path">{shortenVaultPath(vault.path)}</span>
+              </span>
+            </button>
+
+            {vaultMenuOpen && (
+              <div className="sb-popover-menu" role="menu" aria-label="Vault menu">
+                <div className="sb-popover-label">Vaults ({Math.max(1, recentVaults.length)})</div>
+                {(recentVaults.length > 0 ? recentVaults : [vault]).slice(0, 6).map((v) => (
+                  <button
+                    key={v.path}
+                    type="button"
+                    role="menuitem"
+                    className={`sb-popover-item${v.path === vault.path ? " active" : ""}`}
+                    onClick={() => {
+                      setVaultMenuOpen(false);
+                      if (v.path !== vault.path) void openVaultByPath(v.path);
+                    }}
+                  >
+                    <span className="sb-tree-label">{v.name || v.path.split("/").pop()}</span>
+                    {v.path === vault.path && <Check size={13} />}
+                  </button>
+                ))}
+                <div className="sb-popover-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-popover-item"
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    setShowVaultSettings(true, "vaults");
+                  }}
+                >
+                  <Plus size={13} /> New vault
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-popover-item"
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    setShowVaultSettings(true, "vaults");
+                  }}
+                >
+                  <FolderOpen size={13} /> Manage vaults
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-popover-item"
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    setShowVaultSettings(true, "general");
+                  }}
+                >
+                  <Settings size={13} /> Settings
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-popover-item"
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    setShowAuthDialog(true);
+                  }}
+                >
+                  <Home size={13} /> Home
+                  <span style={{ marginLeft: "auto", fontSize: 10.5, color: "var(--sb-muted)" }}>
+                    Turn on sync
+                  </span>
+                </button>
+                <div className="sb-popover-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-popover-item"
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    void closeVault();
+                  }}
+                >
+                  <X size={13} /> Close vault
+                </button>
+              </div>
+            )}
+          </div>
 
           <div className="sb-home-section">
             <span className="sb-section-label">Home</span>
@@ -535,16 +640,44 @@ const WorkspaceShell: React.FC = () => {
               >
                 <ChevronsDownUp size={13} />
               </button>
-              <button
-                type="button"
-                className="sb-icon-btn sb-icon-btn-sm"
-                title={sortAsc ? "Sort Z–A" : "Sort A–Z"}
-                aria-label={sortAsc ? "Sort Z–A" : "Sort A–Z"}
-                aria-pressed={!sortAsc}
-                onClick={() => setSortAsc((s) => !s)}
-              >
-                <ArrowUpDown size={13} />
-              </button>
+              <div style={{ position: "relative" }}>
+                <button
+                  type="button"
+                  className={`sb-icon-btn sb-icon-btn-sm${sortMenuOpen ? " active" : ""}`}
+                  title="Sort notes"
+                  aria-label="Sort notes"
+                  aria-expanded={sortMenuOpen}
+                  onClick={() => setSortMenuOpen((s) => !s)}
+                >
+                  <ArrowUpDown size={13} />
+                </button>
+                {sortMenuOpen && (
+                  <div className="sb-popover-menu sb-popover-right" role="menu" aria-label="Sort notes by">
+                    <div className="sb-popover-label">Sort notes by</div>
+                    {(
+                      [
+                        { id: "recent", label: "Recently modified" },
+                        { id: "az", label: "Names (A–Z)" },
+                        { id: "za", label: "Names (Z–A)" },
+                      ] as const
+                    ).map((opt) => (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        role="menuitem"
+                        className={`sb-popover-item${sortMode === opt.id ? " active" : ""}`}
+                        onClick={() => {
+                          setSortMode(opt.id);
+                          setSortMenuOpen(false);
+                        }}
+                      >
+                        <span style={{ flex: 1 }}>{opt.label}</span>
+                        {sortMode === opt.id && <Check size={13} />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
               <button
                 type="button"
                 className={`sb-icon-btn sb-icon-btn-sm${selectMode ? " active" : ""}`}
@@ -715,11 +848,24 @@ const WorkspaceShell: React.FC = () => {
             })}
           </div>
 
-          <div className="sb-topbar-pill">
+          <div className="sb-topbar-pill" style={{ position: "relative" }}>
+            <button
+              type="button"
+              className={`sb-icon-btn sb-icon-btn-sm${activityOpen ? " active" : ""}`}
+              onClick={() => setActivityOpen((o) => !o)}
+              title="Activity"
+              aria-label="Activity"
+              aria-expanded={activityOpen}
+            >
+              <Clock size={14} />
+            </button>
             <button
               type="button"
               className={`sb-icon-btn sb-icon-btn-sm${activeView === "graph" ? " active" : ""}`}
-              onClick={() => setActiveView(activeView === "graph" ? "editor" : "graph")}
+              onClick={() => {
+                setActivityOpen(false);
+                setActiveView(activeView === "graph" ? "editor" : "graph");
+              }}
               title="Knowledge Graph"
               aria-label="Knowledge Graph"
               aria-pressed={activeView === "graph"}
@@ -729,13 +875,26 @@ const WorkspaceShell: React.FC = () => {
             <button
               type="button"
               className={`sb-icon-btn sb-icon-btn-sm${rightPanelOpen ? " active" : ""}`}
-              onClick={() => setRightPanelOpen((o) => !o)}
+              onClick={() => {
+                setActivityOpen(false);
+                setRightPanelOpen((o) => !o);
+              }}
               title="Workspace Panel"
               aria-label="Workspace Panel"
               aria-pressed={rightPanelOpen}
             >
               <PanelRight size={14} />
             </button>
+            {activityOpen && (
+              <div className="sb-popover-menu sb-popover-activity" role="dialog" aria-label="Activity">
+                <strong style={{ fontSize: 12.5, display: "block", marginBottom: 4 }}>
+                  No activity yet
+                </strong>
+                <span style={{ fontSize: 12, color: "var(--sb-muted)", lineHeight: 1.45 }}>
+                  Changes sync when you create, delete, or rename notes and folders, or edit notes together.
+                </span>
+              </div>
+            )}
           </div>
         </header>
 
