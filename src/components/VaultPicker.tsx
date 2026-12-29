@@ -1,11 +1,24 @@
 import React, { useState } from "react";
-import { FolderOpen, Moon, Plus, Sun } from "lucide-react";
+import { FolderOpen, Moon, Plus, Sun, Users } from "lucide-react";
 import { useAppState } from "../state/appStore";
 import { ipc } from "../api/ipc";
 
+function shortenPath(fullPath: string): string {
+  return fullPath.replace(/^\/home\/[^/]+/, "~");
+}
+
 export const VaultPicker: React.FC = () => {
-  const { recentVaults, openVaultByPath, pickAndOpenVault, theme, toggleTheme } = useAppState();
+  const {
+    recentVaults,
+    openVaultByPath,
+    pickAndOpenVault,
+    theme,
+    toggleTheme,
+    setShowAuthDialog,
+  } = useAppState();
+  const [mode, setMode] = useState<"idle" | "create" | "path">("idle");
   const [newVaultName, setNewVaultName] = useState("");
+  const [manualPath, setManualPath] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   const handleCreate = async (e: React.FormEvent) => {
@@ -22,8 +35,22 @@ export const VaultPicker: React.FC = () => {
     }
   };
 
+  const handleOpenByPath = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!manualPath.trim()) return;
+    try {
+      setError(null);
+      await openVaultByPath(manualPath.trim());
+    } catch (err) {
+      setError(String(err));
+    }
+  };
+
   return (
-    <div className="sb-picker-screen">
+    <div className="sb-home-screen">
+      <div className="sb-home-bands" aria-hidden="true" />
+      <div className="sb-home-glow" aria-hidden="true" />
+
       <button
         type="button"
         className="sb-btn sb-picker-theme-btn"
@@ -35,50 +62,100 @@ export const VaultPicker: React.FC = () => {
         <span>{theme === "dark" ? "Light" : "Dark"}</span>
       </button>
 
-      <div className="sb-picker-panel">
-        <div className="sb-picker-brand">
+      <main className="sb-home-stage">
+        <div className="sb-home-logo-wrap">
           <img
             src="/brand/2nd-brain-mark.svg"
             alt="2nd Brain"
-            width={44}
-            height={44}
-            style={{ borderRadius: 11, border: "1px solid var(--sb-border-strong)", flexShrink: 0 }}
+            width={62}
+            height={62}
+            className="sb-home-logo"
           />
-          <div>
-            <h1 className="sb-picker-title">2nd Brain</h1>
-            <p className="sb-picker-subtitle">Open a local vault or create a new workspace</p>
-          </div>
         </div>
 
-        <button
-          className="sb-btn sb-btn-primary"
-          type="button"
-          onClick={() => void pickAndOpenVault()}
-          style={{ width: "100%", height: 38, marginBottom: 14 }}
-        >
-          <FolderOpen size={15} />
-          Open Vault Folder
-        </button>
+        <h1 className="sb-home-headline">
+          <span>2nd Brain</span>
+        </h1>
+        <p className="sb-home-tagline">A shared brain for your notes and agents.</p>
 
-        <form onSubmit={(e) => void handleCreate(e)} style={{ marginBottom: 8 }}>
-          <div className="sb-picker-create-row">
+        <div className="sb-home-actions">
+          <button
+            type="button"
+            className="sb-home-pill is-primary"
+            onClick={() => {
+              setError(null);
+              setMode((m) => (m === "create" ? "idle" : "create"));
+            }}
+          >
+            <Plus size={15} />
+            New vault
+          </button>
+          <button
+            type="button"
+            className="sb-home-pill"
+            onClick={() => {
+              setError(null);
+              void pickAndOpenVault();
+            }}
+          >
+            <FolderOpen size={15} />
+            Open existing
+          </button>
+          <button
+            type="button"
+            className="sb-home-pill"
+            onClick={() => {
+              setError(null);
+              setShowAuthDialog(true);
+            }}
+          >
+            <Users size={15} />
+            Join a team
+          </button>
+        </div>
+
+        {mode === "create" && (
+          <form className="sb-home-inline-form" onSubmit={(e) => void handleCreate(e)}>
             <input
               type="text"
               className="sb-input"
-              placeholder="New vault name..."
+              placeholder="New vault name…"
+              aria-label="New vault name"
               value={newVaultName}
               onChange={(e) => setNewVaultName(e.target.value)}
+              autoFocus
             />
-            <button type="submit" className="sb-btn" style={{ height: 34, flexShrink: 0 }}>
-              <Plus size={14} /> Create
+            <button type="submit" className="sb-btn sb-btn-primary" style={{ height: 34 }}>
+              Create
             </button>
-          </div>
-        </form>
+          </form>
+        )}
 
-        {error && <div className="sb-error-banner">{error}</div>}
+        {mode === "path" && (
+          <form className="sb-home-inline-form" onSubmit={(e) => void handleOpenByPath(e)}>
+            <input
+              type="text"
+              className="sb-input"
+              placeholder="/path/to/vault"
+              aria-label="Vault folder path"
+              value={manualPath}
+              onChange={(e) => setManualPath(e.target.value)}
+              autoFocus
+            />
+            <button type="submit" className="sb-btn sb-btn-primary" style={{ height: 34 }}>
+              Open
+            </button>
+          </form>
+        )}
+
+        {error && (
+          <div className="sb-error-banner" style={{ width: "100%", maxWidth: 460 }}>
+            {error}
+          </div>
+        )}
 
         {recentVaults.length > 0 && (
-          <div style={{ marginTop: 22 }}>
+          <section className="sb-home-recents" aria-label="Recent vaults">
             <div className="sb-section-label" style={{ marginBottom: 8 }}>
               Recent Vaults
             </div>
@@ -87,30 +164,50 @@ export const VaultPicker: React.FC = () => {
                 <li key={v.path}>
                   <button
                     type="button"
-                    className="sb-recent-item"
+                    className="sb-home-recent-card"
                     onClick={() => void openVaultByPath(v.path)}
                   >
-                    <strong style={{ fontSize: 13.5, fontWeight: 600, color: "var(--sb-text)" }}>
-                      {v.name || v.path.split("/").pop()}
-                    </strong>
-                    <span
-                      style={{
-                        fontSize: 11.5,
-                        color: "var(--sb-muted)",
-                        overflow: "hidden",
-                        textOverflow: "ellipsis",
-                        whiteSpace: "nowrap",
-                      }}
-                    >
-                      {v.path}
-                    </span>
+                    <div className="sb-home-recent-info">
+                      <strong className="sb-home-recent-name">
+                        {v.name || v.path.split("/").pop()}
+                      </strong>
+                      <span className="sb-home-recent-path">{shortenPath(v.path)}</span>
+                    </div>
+                    <span className="sb-home-badge">Local</span>
                   </button>
                 </li>
               ))}
             </ul>
-          </div>
+          </section>
         )}
-      </div>
+
+        <footer className="sb-home-footer">
+          <p>
+            A vault is any folder of <code>.md</code> files.{" "}
+            <button
+              type="button"
+              className="sb-home-link"
+              onClick={() => {
+                setError(null);
+                setMode((m) => (m === "path" ? "idle" : "path"));
+              }}
+            >
+              Open by path
+            </button>
+          </p>
+          <p>
+            Have an account?{" "}
+            <button
+              type="button"
+              className="sb-home-link"
+              onClick={() => setShowAuthDialog(true)}
+            >
+              Sign in
+            </button>{" "}
+            to sync and collaborate.
+          </p>
+        </footer>
+      </main>
     </div>
   );
 };

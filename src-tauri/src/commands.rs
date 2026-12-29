@@ -126,6 +126,7 @@ pub fn get_last_vault(state: State<'_, AppState>) -> Result<Option<String>, Stri
 pub fn clear_last_vault(state: State<'_, AppState>) -> Result<(), String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     guard.last_vault = None;
+    guard.persist();
     Ok(())
 }
 
@@ -139,6 +140,10 @@ pub fn get_recent_vaults(state: State<'_, AppState>) -> Result<Vec<VaultSummary>
 pub fn remove_recent_vault(state: State<'_, AppState>, path: String) -> Result<(), String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     guard.recent_vaults.retain(|v| v.path != path);
+    if guard.last_vault.as_deref() == Some(path.as_str()) {
+        guard.last_vault = None;
+    }
+    guard.persist();
     Ok(())
 }
 
@@ -243,6 +248,7 @@ pub fn open_vault(
     guard.last_vault = Some(path.clone());
     guard.recent_vaults.retain(|v| v.path != path);
     guard.recent_vaults.insert(0, summary.clone());
+    guard.persist();
     drop(guard);
 
     log::info!(
