@@ -52,13 +52,13 @@
   --sb-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
 
   /* Type scale */
-  --sb-text-xs: 11px;
-  --sb-text-sm: 12.5px;
-  --sb-text-base: 13.5px;
-  --sb-text-md: 15px;
-  --sb-text-lg: 18px;
-  --sb-text-xl: 22px;
-  --sb-text-title: 34px;
+  --sb-text-xs: 12.5px;
+  --sb-text-sm: 14px;
+  --sb-text-base: 15px;
+  --sb-text-md: 16.5px;
+  --sb-text-lg: 20px;
+  --sb-text-xl: 25px;
+  --sb-text-title: 38px;
 
   /* Spacing scale */
   --sb-sp-1: 4px;
@@ -89,9 +89,9 @@
   --sb-normal: 180ms;
 
   /* Layout dimensions */
-  --sb-sidebar-w: 252px;
-  --sb-topbar-h: 44px;
-  --sb-editor-max: 760px;
+  --sb-sidebar-w: 272px;
+  --sb-topbar-h: 48px;
+  --sb-editor-max: 780px;
 
   /* Backward-compat alias for legacy token references */
   --sb-bg: var(--sb-sidebar);
@@ -218,8 +218,8 @@ select:focus-visible,
   align-items: center;
   justify-content: center;
   gap: 6px;
-  height: 32px;
-  padding: 0 12px;
+  height: 34px;
+  padding: 0 13px;
   border-radius: var(--sb-r-md);
   border: 1px solid var(--sb-border-strong);
   background: var(--sb-surface);
@@ -274,8 +274,8 @@ select:focus-visible,
 input.sb-input,
 .sb-input {
   width: 100%;
-  height: 34px;
-  padding: 0 11px;
+  height: 36px;
+  padding: 0 12px;
   border-radius: var(--sb-r-md);
   border: 1px solid var(--sb-border-strong);
   background: var(--sb-surface);
@@ -414,7 +414,7 @@ input.sb-input,
   display: flex;
   align-items: center;
   gap: 4px;
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--sb-text);
   white-space: nowrap;
@@ -475,8 +475,8 @@ input.sb-input,
 
 .sb-nav-item {
   width: 100%;
-  height: 30px;
-  padding: 0 8px;
+  height: 34px;
+  padding: 0 9px;
   border-radius: var(--sb-r-sm);
   border: none;
   background: transparent;
@@ -503,9 +503,9 @@ input.sb-input,
 }
 
 .sb-section-label {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.055em;
   color: var(--sb-muted);
   text-transform: uppercase;
 }
@@ -527,15 +527,15 @@ input.sb-input,
 .sb-tree-row {
   display: flex;
   align-items: center;
-  gap: 7px;
+  gap: 8px;
   width: 100%;
-  height: 28px;
+  height: 31px;
   padding: 0 8px;
   border-radius: var(--sb-r-sm);
   border: none;
   background: transparent;
   color: var(--sb-text-dim);
-  font-size: 13px;
+  font-size: 14.5px;
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
@@ -663,8 +663,8 @@ input.sb-input,
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  height: 30px;
-  max-width: 196px;
+  height: 32px;
+  max-width: 210px;
   padding: 0 8px 0 10px;
   border-radius: var(--sb-r-sm);
   border: 1px solid transparent;
@@ -934,7 +934,7 @@ input.sb-input,
 
 .sb-cm-host .cm-content {
   font-family: var(--sb-font) !important;
-  font-size: 15.5px !important;
+  font-size: 17px !important;
   line-height: 1.72 !important;
   padding: 0 !important;
   caret-color: var(--sb-accent);
@@ -1357,7 +1357,7 @@ input.sb-input,
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  font-size: 15px;
+  font-size: 16.5px;
   font-weight: 600;
   color: var(--sb-text);
 }
@@ -2020,12 +2020,12 @@ input.sb-input,
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 8px 10px;
+  padding: 9px 10px;
   border: 0;
   border-radius: var(--sb-r-md);
   background: transparent;
   color: var(--sb-text-dim);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   text-align: left;
@@ -2350,13 +2350,13 @@ input.sb-input,
   align-items: center;
   gap: 8px;
   width: 100%;
-  height: 36px;
+  height: 38px;
   padding: 0 12px;
   border-radius: var(--sb-r-md);
   border: 1px dashed var(--sb-border-strong);
   background: transparent;
   color: var(--sb-text-dim);
-  font-size: 13px;
+  font-size: 14.5px;
   font-weight: 500;
   cursor: pointer;
   transition: background var(--sb-fast) var(--sb-ease),
@@ -2438,7 +2438,7 @@ input.sb-input,
   align-items: center;
   gap: 7px;
   min-width: 0;
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--sb-text-dim);
   white-space: nowrap;
   overflow: hidden;
@@ -2447,13 +2447,13 @@ input.sb-input,
 
 .sb-sync-btn {
   flex: none;
-  height: 26px;
-  padding: 0 10px;
+  height: 28px;
+  padding: 0 11px;
   border: 0;
   border-radius: 6px;
   background: var(--sb-accent);
   color: #ffffff;
-  font-size: 11.5px;
+  font-size: 13px;
   font-weight: 600;
   cursor: pointer;
   transition: background var(--sb-fast) var(--sb-ease);
@@ -2643,7 +2643,7 @@ input.sb-input,
 
 .sb-home-tagline {
   margin: 12px 0 28px;
-  font-size: 14.5px;
+  font-size: 16px;
   color: var(--sb-text-dim);
 }
 
@@ -2661,13 +2661,13 @@ input.sb-input,
   align-items: center;
   justify-content: center;
   gap: 7px;
-  height: 40px;
-  padding: 0 20px;
+  height: 42px;
+  padding: 0 22px;
   border-radius: 999px;
   border: 1px solid var(--sb-border-strong);
   background: rgba(255, 255, 255, 0.04);
   color: var(--sb-text);
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 600;
   cursor: pointer;
   transition: transform var(--sb-fast) var(--sb-ease),
@@ -2778,13 +2778,13 @@ input.sb-input,
 }
 
 .sb-home-recent-name {
-  font-size: 13.5px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--sb-text);
 }
 
 .sb-home-recent-path {
-  font-size: 11.5px;
+  font-size: 13px;
   color: var(--sb-muted);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2793,9 +2793,9 @@ input.sb-input,
 
 .sb-home-badge {
   flex: none;
-  padding: 2px 9px;
+  padding: 3px 10px;
   border-radius: 999px;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 600;
   background: #eef0f4;
   color: #111318;
@@ -2811,7 +2811,7 @@ input.sb-input,
   display: flex;
   flex-direction: column;
   gap: 6px;
-  font-size: 12.5px;
+  font-size: 14px;
   color: var(--sb-muted);
 }
 
@@ -2937,9 +2937,9 @@ input.sb-input,
 }
 
 .sb-popover-label {
-  font-size: 10.5px;
+  font-size: 12px;
   font-weight: 600;
-  letter-spacing: 0.06em;
+  letter-spacing: 0.055em;
   text-transform: uppercase;
   color: var(--sb-muted);
   padding: 4px 8px 6px;
@@ -2950,12 +2950,12 @@ input.sb-input,
   align-items: center;
   gap: 8px;
   width: 100%;
-  padding: 7px 8px;
+  padding: 8px 9px;
   border: 0;
   border-radius: 7px;
   background: transparent;
   color: var(--sb-text-dim);
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 500;
   cursor: pointer;
   text-align: left;

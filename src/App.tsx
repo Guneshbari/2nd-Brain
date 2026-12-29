@@ -289,20 +289,169 @@ const WorkspaceShell: React.FC = () => {
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "k") {
+      const mod = e.ctrlKey || e.metaKey;
+      const key = e.key.toLowerCase();
+      const target = e.target as HTMLElement | null;
+      const isEditing =
+        Boolean(target) &&
+        (target!.tagName === "INPUT" ||
+          target!.tagName === "TEXTAREA" ||
+          target!.tagName === "SELECT" ||
+          target!.isContentEditable);
+
+      if (e.key === "Escape") {
+        if (vaultMenuOpen || sortMenuOpen || activityOpen || pickingHome || creating) {
+          e.preventDefault();
+          setVaultMenuOpen(false);
+          setSortMenuOpen(false);
+          setActivityOpen(false);
+          setPickingHome(false);
+          setCreating(null);
+          return;
+        }
+        if (focusMode && !paletteOpen) {
+          e.preventDefault();
+          setFocusMode(false);
+        }
+        return;
+      }
+
+      if (!mod) return;
+
+      // App-scoped shortcuts chosen to avoid OS/window-manager conflicts
+      if ((key === "k" || key === "p") && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         setPaletteOpen((open) => !open);
-      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "n") {
+      } else if (key === "n" && !e.shiftKey && !e.altKey) {
         e.preventDefault();
         setSidebarOpen(true);
         setFocusMode(false);
         setCreating("note");
         setNewName("");
+      } else if (key === "n" && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setSidebarOpen(true);
+        setFocusMode(false);
+        setCreating("folder");
+        setNewName("");
+      } else if (e.key === "\\" && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        if (focusMode) setFocusMode(false);
+        setSidebarOpen((o) => !o);
+      } else if (key === "e" && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setRightPanelOpen((o) => !o);
+      } else if (key === "f" && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setActiveView("search");
+      } else if (key === "g" && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setActiveView(activeView === "graph" ? "editor" : "graph");
+      } else if (key === "l" && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        toggleTheme();
+      } else if (e.key === "," && !e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setShowVaultSettings(true, "general");
+      } else if ((e.key === "," || e.key === "<") && e.shiftKey && !e.altKey) {
+        e.preventDefault();
+        setShowAccountSettings(true);
+      } else if (key === "w" && !e.shiftKey && !e.altKey && openTabs.length > 0 && activeFile) {
+        e.preventDefault();
+        closeTab(activeFile.path);
+      } else if ((e.key === "PageDown" || e.key === "PageUp") && !e.shiftKey && !e.altKey && openTabs.length > 1) {
+        e.preventDefault();
+        const curIdx = openTabs.findIndex((t) => t.path === activeFile?.path);
+        const delta = e.key === "PageDown" ? 1 : -1;
+        const nextIdx = (curIdx + delta + openTabs.length) % openTabs.length;
+        void selectFile(openTabs[nextIdx]);
+      } else if (isEditing && key === "b") {
+        // Leave text-editing shortcuts intact inside inputs/CodeMirror.
+        return;
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [
+    activeFile,
+    activeView,
+    activityOpen,
+    closeTab,
+    creating,
+    focusMode,
+    openTabs,
+    paletteOpen,
+    pickingHome,
+    selectFile,
+    setActiveView,
+    setShowAccountSettings,
+    setShowVaultSettings,
+    sortMenuOpen,
+    toggleTheme,
+    vaultMenuOpen,
+  ]);
+
+  useEffect(() => {
+    if (!vaultMenuOpen && !sortMenuOpen && !activityOpen) return;
+    const onPointerDown = (e: PointerEvent) => {
+      const el = e.target as HTMLElement | null;
+      if (
+        el?.closest(".sb-popover-menu") ||
+        el?.closest(".sb-vault-header") ||
+        el?.closest("[aria-label='Sort notes']") ||
+        el?.closest("[aria-label='Activity']")
+      ) {
+        return;
+      }
+      setVaultMenuOpen(false);
+      setSortMenuOpen(false);
+      setActivityOpen(false);
+    };
+    window.addEventListener("pointerdown", onPointerDown);
+    return () => window.removeEventListener("pointerdown", onPointerDown);
+  }, [vaultMenuOpen, sortMenuOpen, activityOpen]);
+
+  const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const items = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>("button:not(:disabled)")
+    );
+    if (items.length === 0) return;
+    const cur = items.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      items[(cur + 1) % items.length].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      items[(cur - 1 + items.length) % items.length].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      items[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      items[items.length - 1].focus();
+    }
+  };
+
+  const handleTreeKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    const rows = Array.from(
+      e.currentTarget.querySelectorAll<HTMLButtonElement>("button.sb-tree-row")
+    );
+    if (rows.length === 0) return;
+    const cur = rows.indexOf(document.activeElement as HTMLButtonElement);
+    if (e.key === "ArrowDown") {
+      e.preventDefault();
+      rows[Math.min(cur + 1, rows.length - 1)].focus();
+    } else if (e.key === "ArrowUp") {
+      e.preventDefault();
+      rows[Math.max(cur - 1, 0)].focus();
+    } else if (e.key === "Home") {
+      e.preventDefault();
+      rows[0].focus();
+    } else if (e.key === "End") {
+      e.preventDefault();
+      rows[rows.length - 1].focus();
+    }
+  };
 
   const nestedTree = useMemo(() => buildNestedTree(tree, sortMode), [tree, sortMode]);
 
@@ -446,7 +595,12 @@ const WorkspaceShell: React.FC = () => {
             </button>
 
             {vaultMenuOpen && (
-              <div className="sb-popover-menu" role="menu" aria-label="Vault menu">
+              <div
+                className="sb-popover-menu"
+                role="menu"
+                aria-label="Vault menu"
+                onKeyDown={handleMenuKeyDown}
+              >
                 <div className="sb-popover-label">Vaults ({Math.max(1, recentVaults.length)})</div>
                 {(recentVaults.length > 0 ? recentVaults : [vault]).slice(0, 6).map((v) => {
                   const vIcon =
@@ -507,20 +661,6 @@ const WorkspaceShell: React.FC = () => {
                 >
                   <Settings size={13} /> Settings
                 </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  className="sb-popover-item"
-                  onClick={() => {
-                    setVaultMenuOpen(false);
-                    setShowAuthDialog(true);
-                  }}
-                >
-                  <Home size={13} /> Home
-                  <span style={{ marginLeft: "auto", fontSize: 10.5, color: "var(--sb-muted)" }}>
-                    Turn on sync
-                  </span>
-                </button>
                 <div className="sb-popover-sep" />
                 <button
                   type="button"
@@ -531,7 +671,7 @@ const WorkspaceShell: React.FC = () => {
                     void closeVault();
                   }}
                 >
-                  <X size={13} /> Close vault
+                  <Home size={14} /> Home
                 </button>
               </div>
             )}
@@ -649,7 +789,12 @@ const WorkspaceShell: React.FC = () => {
                   <ArrowUpDown size={13} />
                 </button>
                 {sortMenuOpen && (
-                  <div className="sb-popover-menu sb-popover-right" role="menu" aria-label="Sort notes by">
+                  <div
+                    className="sb-popover-menu sb-popover-right"
+                    role="menu"
+                    aria-label="Sort notes by"
+                    onKeyDown={handleMenuKeyDown}
+                  >
                     <div className="sb-popover-label">Sort notes by</div>
                     {(
                       [
@@ -721,7 +866,9 @@ const WorkspaceShell: React.FC = () => {
             </form>
           )}
 
-          <div className="sb-tree">{renderNodes(nestedTree, 0)}</div>
+          <div className="sb-tree" onKeyDown={handleTreeKeyDown}>
+            {renderNodes(nestedTree, 0)}
+          </div>
 
           <div className="sb-sidebar-footer">
             <div className="sb-sync-card">
@@ -751,7 +898,7 @@ const WorkspaceShell: React.FC = () => {
               <span style={{ minWidth: 0, flex: 1 }}>
                 <div
                   style={{
-                    fontSize: 12.5,
+                    fontSize: 14,
                     fontWeight: 600,
                     color: "var(--sb-text)",
                     overflow: "hidden",
@@ -761,7 +908,7 @@ const WorkspaceShell: React.FC = () => {
                 >
                   {vaultName}
                 </div>
-                <div style={{ fontSize: 11, color: "var(--sb-muted)" }}>
+                <div style={{ fontSize: 12.5, color: "var(--sb-muted)" }}>
                   {isSynced ? "Connected · synced" : "Local · not synced"}
                 </div>
               </span>
@@ -779,11 +926,11 @@ const WorkspaceShell: React.FC = () => {
               if (focusMode) setFocusMode(false);
               setSidebarOpen((o) => !o);
             }}
-            title="Toggle Sidebar"
+            title="Toggle Sidebar (Ctrl+\)"
             aria-label="Toggle Sidebar"
             aria-pressed={sidebarOpen}
           >
-            <PanelLeft size={15} />
+            <PanelLeft size={16} />
           </button>
 
           <button
@@ -793,7 +940,7 @@ const WorkspaceShell: React.FC = () => {
             title="Search / Quick Jump (Ctrl+K)"
             aria-label="Search and Command Palette"
           >
-            <Search size={15} />
+            <Search size={16} />
           </button>
 
           <button
@@ -808,10 +955,25 @@ const WorkspaceShell: React.FC = () => {
             title="New Note (Ctrl+N)"
             aria-label="New Note"
           >
-            <Plus size={15} />
+            <Plus size={16} />
           </button>
 
-          <div className="sb-tabs" role="tablist" aria-label="Open documents">
+          <div
+            className="sb-tabs"
+            role="tablist"
+            aria-label="Open documents"
+            onKeyDown={(e) => {
+              if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") return;
+              const tabs = Array.from(e.currentTarget.querySelectorAll<HTMLElement>("[role='tab']"));
+              if (tabs.length < 2) return;
+              const idx = tabs.indexOf(document.activeElement as HTMLElement);
+              if (idx === -1) return;
+              e.preventDefault();
+              const next = (idx + (e.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
+              tabs[next].focus();
+              void selectFile(openTabs[next]);
+            }}
+          >
             {openTabs.map((tab) => {
               const isTabActive = activeFile?.path === tab.path && activeView === "editor";
               return (
@@ -821,9 +983,12 @@ const WorkspaceShell: React.FC = () => {
                   onClick={() => void selectFile(tab)}
                   role="tab"
                   aria-selected={isTabActive}
-                  tabIndex={0}
+                  tabIndex={isTabActive ? 0 : -1}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") void selectFile(tab);
+                    if (e.key === "Enter" || e.key === " ") {
+                      e.preventDefault();
+                      void selectFile(tab);
+                    }
                   }}
                 >
                   <FileText size={12} style={{ opacity: 0.65, flexShrink: 0 }} />
@@ -863,11 +1028,11 @@ const WorkspaceShell: React.FC = () => {
                 setActivityOpen(false);
                 setActiveView(activeView === "graph" ? "editor" : "graph");
               }}
-              title="Knowledge Graph"
+              title="Knowledge Graph (Ctrl+Shift+G)"
               aria-label="Knowledge Graph"
               aria-pressed={activeView === "graph"}
             >
-              <Network size={14} />
+              <Network size={15} />
             </button>
             <button
               type="button"
@@ -876,11 +1041,11 @@ const WorkspaceShell: React.FC = () => {
                 setActivityOpen(false);
                 setRightPanelOpen((o) => !o);
               }}
-              title="Workspace Panel"
+              title="Workspace Panel (Ctrl+Shift+E)"
               aria-label="Workspace Panel"
               aria-pressed={rightPanelOpen}
             >
-              <PanelRight size={14} />
+              <PanelRight size={15} />
             </button>
             {activityOpen && (
               <div className="sb-popover-menu sb-popover-activity" role="dialog" aria-label="Activity">

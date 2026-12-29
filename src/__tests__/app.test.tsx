@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest";
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 
 const invokeMock = vi.fn();
 
@@ -48,5 +48,44 @@ describe("2nd Brain Frontend & Typed IPC", () => {
 
     await ipc.googleOauthListen();
     expect(invokeMock).toHaveBeenCalledWith("google_oauth_listen", undefined);
+  });
+
+  it("uses a single Home menu item to close the vault and supports safe shortcuts", async () => {
+    invokeMock.mockImplementation(async (cmd: string) => {
+      if (cmd === "get_recent_vaults") return [{ path: "/tmp/demo-vault", name: "Demo Vault" }];
+      if (cmd === "get_server_url") return null;
+      if (cmd === "get_last_vault") return "/tmp/demo-vault";
+      if (cmd === "open_vault") return { path: "/tmp/demo-vault", name: "Demo Vault", epoch: 1 };
+      if (cmd === "list_tree") return [];
+      if (cmd === "clear_last_vault") return null;
+      return null;
+    });
+
+    render(<App />);
+    await screen.findByRole("button", { name: "Vault menu" });
+
+    // Toggle sidebar with Ctrl+\
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    expect(screen.queryByRole("button", { name: "Vault menu" })).toBeNull();
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    const freshMenuBtn = await screen.findByRole("button", { name: "Vault menu" });
+
+    // Open Command Palette with Ctrl+P and close with Close button
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+    expect(await screen.findByRole("dialog", { name: "Command palette" })).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Close" }));
+    expect(screen.queryByRole("dialog", { name: "Command palette" })).toBeNull();
+
+    // Vault dropdown has a single Home item (no duplicate Close vault)
+    fireEvent.click(freshMenuBtn);
+    expect(await screen.findByRole("menuitem", { name: "Home" })).toBeTruthy();
+    expect(screen.queryByRole("menuitem", { name: "Close vault" })).toBeNull();
+
+    // Clicking Home closes the vault and returns to Home screen
+    fireEvent.click(screen.getByRole("menuitem", { name: "Home" }));
+    await waitFor(() => {
+      expect(invokeMock).toHaveBeenCalledWith("clear_last_vault", undefined);
+      expect(screen.getByText("2nd Brain")).toBeTruthy();
+    });
   });
 });

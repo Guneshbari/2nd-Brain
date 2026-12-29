@@ -73,7 +73,8 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "act-new-note",
         group: "Actions",
         label: "New Note",
-        icon: <FilePlus size={14} />,
+        hint: "Ctrl+N",
+        icon: <FilePlus size={15} />,
         run: onNewNote,
       },
       {
@@ -81,42 +82,45 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         group: "Actions",
         label: "Toggle Focus Mode",
         hint: "Editor",
-        icon: <Maximize2 size={14} />,
+        icon: <Maximize2 size={15} />,
         run: onToggleFocusMode,
       },
       {
         id: "act-theme",
         group: "Actions",
         label: "Toggle Light / Dark Theme",
-        icon: <Sun size={14} />,
+        hint: "Ctrl+Shift+L",
+        icon: <Sun size={15} />,
         run: toggleTheme,
       },
       {
         id: "act-open-vault",
         group: "Actions",
         label: "Switch Vault Folder",
-        icon: <FolderOpen size={14} />,
+        icon: <FolderOpen size={15} />,
         run: () => void pickAndOpenVault(),
       },
       {
         id: "act-vault-settings",
         group: "Actions",
         label: "Vault Settings",
-        icon: <Sliders size={14} />,
+        hint: "Ctrl+,",
+        icon: <Sliders size={15} />,
         run: () => setShowVaultSettings(true),
       },
       {
         id: "act-account-settings",
         group: "Actions",
         label: "Account & App Settings",
-        icon: <Settings size={14} />,
+        hint: "Ctrl+Shift+,",
+        icon: <Settings size={15} />,
         run: () => setShowAccountSettings(true),
       },
       {
         id: "act-share",
         group: "Actions",
         label: "Share Document",
-        icon: <Share2 size={14} />,
+        icon: <Share2 size={15} />,
         run: () => setShowShareDialog(true),
       },
     ];
@@ -126,14 +130,16 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         id: "view-search",
         group: "Views",
         label: "Full-Text Search",
-        icon: <Search size={14} />,
+        hint: "Ctrl+Shift+F",
+        icon: <Search size={15} />,
         run: () => setActiveView("search"),
       },
       {
         id: "view-graph",
         group: "Views",
         label: "Knowledge Graph",
-        icon: <Network size={14} />,
+        hint: "Ctrl+Shift+G",
+        icon: <Network size={15} />,
         run: () => setActiveView("graph"),
       },
       {
@@ -235,6 +241,12 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
                 setActiveIdx((i) => Math.max(i - 1, 0));
+              } else if (e.key === "Home") {
+                e.preventDefault();
+                setActiveIdx(0);
+              } else if (e.key === "End") {
+                e.preventDefault();
+                setActiveIdx(Math.max(0, items.length - 1));
               } else if (e.key === "Enter") {
                 e.preventDefault();
                 execute(items[activeIdx]);
@@ -282,7 +294,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       {item.hint && (
                         <span
                           style={{
-                            fontSize: 11,
+                            fontSize: 12.5,
                             color: "var(--sb-muted)",
                             maxWidth: 180,
                             overflow: "hidden",
