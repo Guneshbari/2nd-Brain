@@ -3555,6 +3555,75 @@ input.sb-input,
   color: var(--sb-text);
 }
 
+.sb-update-card {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 11px 12px;
+  border-radius: var(--sb-r-md);
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  color: var(--sb-text);
+}
+
+.sb-update-card.is-warning {
+  border-color: rgba(251, 191, 36, 0.45);
+}
+
+.sb-update-card.is-warning svg {
+  color: var(--sb-warning);
+}
+
+.sb-update-card.is-success {
+  border-color: rgba(52, 211, 153, 0.4);
+}
+
+.sb-update-card.is-success svg {
+  color: var(--sb-success);
+}
+
+.sb-update-card.is-info svg {
+  color: var(--sb-accent-text);
+}
+
+.sb-update-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--sb-text-sm);
+}
+
+.sb-update-card-head strong {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sb-update-card p {
+  margin: 0;
+  font-size: var(--sb-text-xs);
+  color: var(--sb-text-dim);
+  line-height: 1.45;
+}
+
+.sb-update-time {
+  font-size: 12px;
+  color: var(--sb-muted);
+  flex-shrink: 0;
+}
+
+@keyframes sb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.sb-spin {
+  animation: sb-spin 0.8s linear infinite;
+}
+
 .sb-activity-item-meta {
   min-width: 0;
   flex: 1;

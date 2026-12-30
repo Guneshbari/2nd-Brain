@@ -1181,10 +1181,13 @@ const WorkspaceShell: React.FC = () => {
           {rightPanelOpen && (
             <ActivitySidebar
               epoch={vault.epoch ?? null}
+              vaultPath={vault.path}
               onClose={() => setRightPanelOpen(false)}
               onOpenTrash={() => {
                 setShowVaultSettings(true, "trash");
               }}
+              onOpenGraph={() => setActiveView("graph")}
+              onOpenDashboards={() => setShowVaultSettings(true, "dashboards")}
               onRestored={refreshTree}
             />
           )}

@@ -31,6 +31,7 @@ import {
   VAULT_ICON_OPTIONS,
 } from "../lib/vaultIcons";
 import { VaultIconBadge } from "./VaultIconBadge";
+import { recordWorkspaceUpdate } from "../lib/workspaceUpdates";
 
 export { VAULT_COLORS, VAULT_ICON_OPTIONS };
 
@@ -1297,6 +1298,14 @@ export const VaultSettingsDialog: React.FC = () => {
                             );
                             setTrashPreview(null);
                             await refreshTree();
+                            recordWorkspaceUpdate(
+                              {
+                                kind: "success",
+                                title: "Note restored",
+                                detail: `Restored "${restored}" from Trash.`,
+                              },
+                              vault?.path
+                            );
                             setImportOk(true);
                             setMessage(`Restored to "${restored}".`);
                           } catch (err) {

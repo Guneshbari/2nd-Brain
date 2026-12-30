@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { ipc } from "../api/ipc";
 import { seedSampleDashboardData } from "../lib/sampleDashboardData";
+import { recordWorkspaceUpdate } from "../lib/workspaceUpdates";
 import { useAppState } from "../state/appStore";
 
 export type DashboardCategory = "All styles" | "Minimal" | "Workspace OS" | "Colorful" | "Dark";
@@ -515,6 +516,17 @@ export const BuiltInDashboardView: React.FC = () => {
       await refreshTree();
       await loadStats();
       setUseSamplePreview(false);
+      recordWorkspaceUpdate(
+        {
+          kind: "success",
+          title: "Sample data generated",
+          detail:
+            created > 0
+              ? `Added ${created} linked sample notes under "Sample Data/".`
+              : 'Sample notes were already present under "Sample Data/".',
+        },
+        vault.path
+      );
       setNotice(
         created > 0
           ? `Added ${created} linked sample notes under "Sample Data/".`
