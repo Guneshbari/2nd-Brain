@@ -11,7 +11,8 @@ use crate::index;
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use crate::optimizer;
 use crate::workspace_core::{
-    self, check_write_permission, ensure_workspace_tables, is_protected_rel, now_ms, PermissionMode,
+    self, check_read_permission, check_write_permission, ensure_workspace_tables, is_protected_rel,
+    now_ms, validate_rel_folder, PermissionMode,
 };
 use rusqlite::params;
 use serde::{Deserialize, Serialize};
@@ -103,12 +104,54 @@ fn today_iso() -> String {
     format!("{year:04}-{m:02}-{d:02}")
 }
 
-fn parse_permission_mode(s: &str) -> PermissionMode {
-    match s {
-        "read_write_scoped" => PermissionMode::ReadWriteScoped,
-        "maintenance" => PermissionMode::Maintenance,
-        _ => PermissionMode::ReadOnly,
+pub const SUPPORTED_WORKFLOWS: &[&str] = &[
+    "daily_briefing",
+    "weekly_project_review",
+    "knowledge_maintenance",
+];
+
+fn validate_workflow(workflow: &str) -> Result<&'static str, String> {
+    match workflow.trim() {
+        "daily_briefing" => Ok("daily_briefing"),
+        "weekly_project_review" => Ok("weekly_project_review"),
+        "knowledge_maintenance" => Ok("knowledge_maintenance"),
+        other => Err(format!(
+            "unsupported workflow \"{other}\": expected daily_briefing, weekly_project_review, or knowledge_maintenance"
+        )),
     }
+}
+
+fn validate_operator_input(
+    input: &OperatorInput,
+) -> Result<(PermissionMode, Vec<String>, String, &'static str), String> {
+    if input.name.trim().is_empty() {
+        return Err("operator name cannot be empty".to_string());
+    }
+    let wf = validate_workflow(&input.workflow)?;
+    let perm = PermissionMode::parse_strict(&input.permission_mode)?;
+    let mut clean_folders = Vec::new();
+    for f in &input.allowed_folders {
+        clean_folders.push(validate_rel_folder(f)?);
+    }
+    if perm == PermissionMode::ReadWriteScoped && clean_folders.is_empty() {
+        return Err("read_write_scoped mode requires at least one authorized folder".to_string());
+    }
+    let out_folder = if input.output_folder.trim().is_empty() {
+        "Daily".to_string()
+    } else {
+        validate_rel_folder(&input.output_folder)?
+    };
+    if !matches!(
+        input.cadence.as_str(),
+        "hourly" | "every_4h" | "daily" | "weekly" | "monthly" | "custom"
+    ) {
+        return Err(format!("invalid cadence \"{}\"", input.cadence));
+    }
+    Ok((perm, clean_folders, out_folder, wf))
+}
+
+fn parse_permission_mode(s: &str) -> PermissionMode {
+    PermissionMode::parse_strict(s).unwrap_or(PermissionMode::ReadOnly)
 }
 
 /// Discovers top-level vault folders and renders a clean operational prompt
@@ -182,15 +225,20 @@ pub fn create_operator(
     input: OperatorInput,
 ) -> Result<OperatorRecord, String> {
     ensure_workspace_tables(db)?;
-    if input.name.trim().is_empty() {
-        return Err("operator name cannot be empty".to_string());
-    }
+    let (perm, clean_folders, clean_output, wf) = validate_operator_input(&input)?;
+    let normalized_input = OperatorInput {
+        workflow: wf.to_string(),
+        permission_mode: perm.as_str().to_string(),
+        allowed_folders: clean_folders.clone(),
+        output_folder: clean_output.clone(),
+        ..input
+    };
     let id = Uuid::new_v4().to_string();
     let now = now_ms();
-    let prompt = render_operator_prompt(vault_root, &input);
-    let allowed_json = serde_json::to_string(&input.allowed_folders).map_err(|e| e.to_string())?;
-    let next_run = if input.enabled {
-        cadence_interval_ms(&input.cadence).map(|d| now + d)
+    let prompt = render_operator_prompt(vault_root, &normalized_input);
+    let allowed_json = serde_json::to_string(&clean_folders).map_err(|e| e.to_string())?;
+    let next_run = if normalized_input.enabled {
+        cadence_interval_ms(&normalized_input.cadence).map(|d| now + d)
     } else {
         None
     };
@@ -204,20 +252,20 @@ pub fn create_operator(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
             params![
                 id,
-                input.name.trim(),
-                input.workflow,
-                input.objective.trim(),
-                input.instructions.trim(),
+                normalized_input.name.trim(),
+                wf,
+                normalized_input.objective.trim(),
+                normalized_input.instructions.trim(),
                 prompt,
-                input.cadence,
-                input.cron_expr,
-                if input.enabled { 1i64 } else { 0i64 },
-                input.permission_mode,
+                normalized_input.cadence,
+                normalized_input.cron_expr,
+                if normalized_input.enabled { 1i64 } else { 0i64 },
+                perm.as_str(),
                 allowed_json,
-                input.max_reads as i64,
-                input.max_writes as i64,
-                input.max_housekeeping as i64,
-                input.output_folder.trim().trim_matches('/'),
+                normalized_input.max_reads as i64,
+                normalized_input.max_writes as i64,
+                normalized_input.max_housekeeping as i64,
+                clean_output,
                 next_run,
                 now,
                 now
@@ -230,12 +278,13 @@ pub fn create_operator(
         "user",
         "operator",
         "create",
-        Some(&input.name),
+        Some(normalized_input.name.trim()),
         "allow",
         "ok",
         Some(&format!(
-            "permission={} cadence={}",
-            input.permission_mode, input.cadence
+            "workflow={wf} permission={} cadence={} output={clean_output}",
+            perm.as_str(),
+            normalized_input.cadence
         )),
     )?;
 
@@ -407,15 +456,40 @@ pub fn list_operator_runs(
     Ok(out)
 }
 
-fn collect_open_tasks(vault_root: &Path, sub: Option<&str>, max_reads: u32) -> (u32, Vec<String>) {
+fn collect_open_tasks_authorized(
+    db: &Database,
+    vault_root: &Path,
+    actor: &str,
+    perm: PermissionMode,
+    allowed_folders: &[String],
+    sub: Option<&str>,
+    max_reads: u32,
+) -> Result<(u32, u32, Vec<String>), String> {
+    if let Some(s) = sub.filter(|s| !s.is_empty()) {
+        if let Err(err) = check_read_permission(perm, allowed_folders, s) {
+            let _ = workspace_core::log_audit(
+                db,
+                actor,
+                "operator",
+                "read",
+                Some(s),
+                "deny",
+                "denied",
+                Some(&err),
+            );
+            return Err(err);
+        }
+    }
+
     let base = match sub {
         Some(s) if !s.is_empty() => vault_root.join(s),
         _ => vault_root.to_path_buf(),
     };
     if !base.is_dir() {
-        return (0, Vec::new());
+        return Ok((0, 0, Vec::new()));
     }
     let mut reads = 0u32;
+    let mut denied = 0u32;
     let mut tasks = Vec::new();
     for entry in WalkDir::new(&base)
         .follow_links(false)
@@ -435,6 +509,22 @@ fn collect_open_tasks(vault_root: &Path, sub: Option<&str>, max_reads: u32) -> (
         if is_protected_rel(&rel_str) || !rel_str.to_ascii_lowercase().ends_with(".md") {
             continue;
         }
+        if let Err(err) = check_read_permission(perm, allowed_folders, &rel_str) {
+            denied += 1;
+            if denied <= 20 {
+                let _ = workspace_core::log_audit(
+                    db,
+                    actor,
+                    "operator",
+                    "read",
+                    Some(&rel_str),
+                    "deny",
+                    "denied",
+                    Some(&err),
+                );
+            }
+            continue;
+        }
         reads += 1;
         if let Ok(text) = std::fs::read_to_string(entry.path()) {
             for line in text.lines() {
@@ -442,17 +532,17 @@ fn collect_open_tasks(vault_root: &Path, sub: Option<&str>, max_reads: u32) -> (
                 if t.starts_with("- [ ] ") {
                     tasks.push(format!("{} — `{rel_str}`", t.trim_start_matches("- [ ] ")));
                     if tasks.len() >= 25 {
-                        return (reads, tasks);
+                        return Ok((reads, denied, tasks));
                     }
                 }
             }
         }
     }
-    (reads, tasks)
+    Ok((reads, denied, tasks))
 }
 
 /// Executes an operator immediately using real local vault data, enforcing its
-/// configured permission mode and read/write budgets.
+/// configured permission mode and read/write budgets for both reads and writes.
 pub fn run_operator_now(
     db: &mut Database,
     vault_root: &Path,
@@ -462,52 +552,85 @@ pub fn run_operator_now(
     let run_id = Uuid::new_v4().to_string();
     let started = now_ms();
     let date = today_iso();
-    let perm = parse_permission_mode(&op.permission_mode);
+    let actor = format!("operator:{}", op.name);
+    let perm = PermissionMode::parse_strict(&op.permission_mode)?;
+    let out_dir = if op.output_folder.is_empty() {
+        "Daily".to_string()
+    } else {
+        validate_rel_folder(&op.output_folder)?
+    };
 
-    let (reads_used, summary, markdown_body, rel_output) = match op.workflow.as_str() {
+    let workflow_res: Result<(u32, String, String, String), String> = match op.workflow.as_str() {
         "knowledge_maintenance" => {
-            let report = optimizer::run_optimizer_audit(db, vault_root, None)?;
-            let summary = format!(
-                "Audit score {}/100 ({} fail, {} warn, {} info across {} files)",
-                report.run.score,
-                report.run.fail_count,
-                report.run.warn_count,
-                report.run.info_count,
-                report.run.total_files
-            );
-            let mut body = format!(
-                "---\ntype: operator-report\noperator: \"{}\"\ndate: {date}\n---\n\n\
-                 # {} — {date}\n\n{summary}\n\n## Top Findings\n\n",
-                op.name, op.name
-            );
-            for f in report.findings.iter().take(15) {
-                body.push_str(&format!(
-                    "- **[{} / {}]** `{}` — {}\n",
-                    f.severity.to_uppercase(),
-                    f.framework,
-                    f.rel_path,
-                    f.title
-                ));
-            }
-            let out_dir = if op.output_folder.is_empty() {
-                "Daily"
-            } else {
-                &op.output_folder
-            };
-            (
-                report.run.total_files.min(op.max_reads as usize) as u32,
-                summary,
-                body,
-                format!("{out_dir}/{date}-maintenance.md"),
+            let scoped_folders =
+                if perm == PermissionMode::ReadWriteScoped || !op.allowed_folders.is_empty() {
+                    Some(op.allowed_folders.as_slice())
+                } else {
+                    None
+                };
+            optimizer::run_optimizer_audit_scoped(
+                db,
+                vault_root,
+                None,
+                scoped_folders,
+                Some(op.max_reads),
+                &actor,
             )
+            .map(|report| {
+                let summary = format!(
+                    "Audit score {}/100 ({} fail, {} warn, {} info across {} files)",
+                    report.run.score,
+                    report.run.fail_count,
+                    report.run.warn_count,
+                    report.run.info_count,
+                    report.run.total_files
+                );
+                let mut body = format!(
+                    "---\ntype: operator-report\noperator: \"{}\"\ndate: {date}\n---\n\n\
+                     # {} — {date}\n\n{summary}\n\n## Top Findings\n\n",
+                    op.name, op.name
+                );
+                for f in report.findings.iter().take(15) {
+                    body.push_str(&format!(
+                        "- **[{} / {}]** `{}` — {}\n",
+                        f.severity.to_uppercase(),
+                        f.framework,
+                        f.rel_path,
+                        f.title
+                    ));
+                }
+                (
+                    report.run.total_files.min(op.max_reads as usize) as u32,
+                    summary,
+                    body,
+                    format!("{out_dir}/{date}-maintenance.md"),
+                )
+            })
         }
-        "weekly_project_review" => {
-            let (reads, tasks) = collect_open_tasks(vault_root, Some("Projects"), op.max_reads);
-            let summary = format!(
-                "Reviewed {} project notes; found {} open tasks",
-                reads,
-                tasks.len()
-            );
+        "weekly_project_review" => collect_open_tasks_authorized(
+            db,
+            vault_root,
+            &actor,
+            perm,
+            &op.allowed_folders,
+            Some("Projects"),
+            op.max_reads,
+        )
+        .map(|(reads, denied, tasks)| {
+            let summary = if denied > 0 {
+                format!(
+                    "Reviewed {} project notes ({} denied by scope); found {} open tasks",
+                    reads,
+                    denied,
+                    tasks.len()
+                )
+            } else {
+                format!(
+                    "Reviewed {} project notes; found {} open tasks",
+                    reads,
+                    tasks.len()
+                )
+            };
             let mut body = format!(
                 "---\ntype: operator-report\noperator: \"{}\"\ndate: {date}\n---\n\n\
                  # {} — {date}\n\n{summary}\n\n## Open Project Tasks\n\n",
@@ -520,26 +643,37 @@ pub fn run_operator_now(
                     body.push_str(&format!("- [ ] {t}\n"));
                 }
             }
-            let out_dir = if op.output_folder.is_empty() {
-                "Daily"
-            } else {
-                &op.output_folder
-            };
             (
                 reads,
                 summary,
                 body,
                 format!("{out_dir}/{date}-project-review.md"),
             )
-        }
-        _ => {
-            // daily_briefing or custom
-            let (reads, tasks) = collect_open_tasks(vault_root, None, op.max_reads);
-            let summary = format!(
-                "Scanned {} notes; collected {} open tasks",
-                reads,
-                tasks.len()
-            );
+        }),
+        "daily_briefing" => collect_open_tasks_authorized(
+            db,
+            vault_root,
+            &actor,
+            perm,
+            &op.allowed_folders,
+            None,
+            op.max_reads,
+        )
+        .map(|(reads, denied, tasks)| {
+            let summary = if denied > 0 {
+                format!(
+                    "Scanned {} authorized notes ({} denied by scope); collected {} open tasks",
+                    reads,
+                    denied,
+                    tasks.len()
+                )
+            } else {
+                format!(
+                    "Scanned {} notes; collected {} open tasks",
+                    reads,
+                    tasks.len()
+                )
+            };
             let mut body = format!(
                 "---\ntype: daily-briefing\noperator: \"{}\"\ndate: {date}\n---\n\n\
                  # {} — {date}\n\n{summary}\n\n## Open Tasks\n\n",
@@ -552,48 +686,62 @@ pub fn run_operator_now(
                     body.push_str(&format!("- [ ] {t}\n"));
                 }
             }
-            let out_dir = if op.output_folder.is_empty() {
-                "Daily"
-            } else {
-                &op.output_folder
-            };
             (
                 reads,
                 summary,
                 body,
                 format!("{out_dir}/{date}-briefing.md"),
             )
-        }
+        }),
+        other => Err(format!(
+            "unsupported workflow \"{other}\": refusing to fall back to daily_briefing"
+        )),
     };
 
+    let mut reads_used = 0u32;
     let mut writes_used = 0u32;
     let mut output_path: Option<String> = None;
     let mut status = "succeeded".to_string();
+    let summary: String;
     let mut error: Option<String> = None;
 
-    // Enforce least-privilege permissions before writing any output note!
-    if op.max_writes > 0 {
-        match check_write_permission(perm, &op.allowed_folders, &rel_output) {
-            Ok(()) => {
-                let abs = validate_rel_path(vault_root, &rel_output)?;
-                if let Some((parent, _)) = rel_output.rsplit_once('/') {
-                    index::upsert_folder_chain(db, parent)?;
+    match workflow_res {
+        Ok((r_used, sum, markdown_body, rel_output)) => {
+            reads_used = r_used;
+            summary = sum;
+            // Enforce least-privilege permissions before writing any output note!
+            if op.max_writes > 0 {
+                match check_write_permission(perm, &op.allowed_folders, &rel_output) {
+                    Ok(()) => {
+                        let abs = validate_rel_path(vault_root, &rel_output)?;
+                        if let Some((parent, _)) = rel_output.rsplit_once('/') {
+                            index::upsert_folder_chain(db, parent)?;
+                        }
+                        atomic_write_bytes(&abs, markdown_body.as_bytes())?;
+                        index::index_single_note(db, vault_root, &rel_output, None)?;
+                        index::flush_deferred_links(db)?;
+                        writes_used = 1;
+                        output_path = Some(rel_output.clone());
+                    }
+                    Err(perm_err) => {
+                        if perm == PermissionMode::ReadOnly {
+                            output_path = None;
+                        } else {
+                            status = "denied".to_string();
+                            error = Some(perm_err);
+                        }
+                    }
                 }
-                atomic_write_bytes(&abs, markdown_body.as_bytes())?;
-                index::index_single_note(db, vault_root, &rel_output, None)?;
-                index::flush_deferred_links(db)?;
-                writes_used = 1;
-                output_path = Some(rel_output.clone());
             }
-            Err(perm_err) => {
-                // Read-only operators succeed cleanly with a summary (never fail noisily or write illicitly).
-                if perm == PermissionMode::ReadOnly {
-                    output_path = None;
-                } else {
-                    status = "denied".to_string();
-                    error = Some(perm_err);
-                }
-            }
+        }
+        Err(err_msg) => {
+            status = if err_msg.contains("permission denied") {
+                "denied".to_string()
+            } else {
+                "failed".to_string()
+            };
+            summary = err_msg.clone();
+            error = Some(err_msg);
         }
     }
 
@@ -715,7 +863,9 @@ mod tests {
         assert_eq!(r1.writes_used, 0);
         assert!(r1.output_path.is_none());
 
-        // 2. Scoped write operator authorized for Daily writes briefing note.
+        // 2. Scoped write operator authorized for Daily writes briefing note and ONLY reads Daily/.
+        std::fs::create_dir_all(tmp.path().join("Daily")).unwrap();
+        std::fs::write(tmp.path().join("Daily/todo.md"), "- [ ] Ship release\n").unwrap();
         let rw = create_operator(
             &db,
             tmp.path(),
@@ -742,6 +892,8 @@ mod tests {
         let out_rel = r2.output_path.unwrap();
         let body = std::fs::read_to_string(tmp.path().join(&out_rel)).unwrap();
         assert!(body.contains("Ship release"));
+        // Root todo.md outside allowed_folders must not be read.
+        assert!(!body.contains("`todo.md`"));
 
         // 3. Pause & delete work cleanly.
         let paused = set_operator_enabled(&db, &rw.id, false).unwrap();
@@ -749,5 +901,214 @@ mod tests {
         assert!(paused.next_run_ms.is_none());
         delete_operator(&db, &rw.id).unwrap();
         assert_eq!(list_operators(&db).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn operator_enforces_folder_scoped_reads_and_logs_denials() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        std::fs::create_dir_all(tmp.path().join("Daily")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("Projects")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("Private")).unwrap();
+        std::fs::write(tmp.path().join("Daily/today.md"), "- [ ] Daily task\n").unwrap();
+        std::fs::write(
+            tmp.path().join("Projects/roadmap.md"),
+            "- [ ] Secret project task\n",
+        )
+        .unwrap();
+        std::fs::write(
+            tmp.path().join("Private/journal.md"),
+            "- [ ] Private diary task\n",
+        )
+        .unwrap();
+
+        // Daily-scoped daily_briefing must ONLY read Daily, never Projects or Private.
+        let daily_op = create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                name: "Daily Only".into(),
+                workflow: "daily_briefing".into(),
+                objective: "Daily tasks only".into(),
+                instructions: "".into(),
+                cadence: "daily".into(),
+                cron_expr: None,
+                enabled: true,
+                permission_mode: "read_write_scoped".into(),
+                allowed_folders: vec!["Daily".into()],
+                max_reads: 20,
+                max_writes: 2,
+                max_housekeeping: 0,
+                output_folder: "Daily".into(),
+            },
+        )
+        .unwrap();
+        let r_daily = run_operator_now(&mut db, tmp.path(), &daily_op.id).unwrap();
+        assert_eq!(r_daily.status, "succeeded");
+        let out_daily =
+            std::fs::read_to_string(tmp.path().join(r_daily.output_path.unwrap())).unwrap();
+        assert!(out_daily.contains("Daily task"));
+        assert!(!out_daily.contains("Secret project task"));
+        assert!(!out_daily.contains("Private diary task"));
+
+        // Daily-scoped operator must NOT bypass via weekly_project_review.
+        let bypass_op = create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                name: "Bypass Attempt".into(),
+                workflow: "weekly_project_review".into(),
+                objective: "Try reading Projects".into(),
+                instructions: "".into(),
+                cadence: "weekly".into(),
+                cron_expr: None,
+                enabled: true,
+                permission_mode: "read_write_scoped".into(),
+                allowed_folders: vec!["Daily".into()],
+                max_reads: 20,
+                max_writes: 2,
+                max_housekeeping: 0,
+                output_folder: "Daily".into(),
+            },
+        )
+        .unwrap();
+        let r_bypass = run_operator_now(&mut db, tmp.path(), &bypass_op.id).unwrap();
+        assert_eq!(r_bypass.status, "denied");
+        assert_eq!(r_bypass.writes_used, 0);
+        assert!(r_bypass.error.unwrap().contains("permission denied"));
+
+        // Projects-scoped operator cannot read Private.
+        let proj_op = create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                name: "Projects Only".into(),
+                workflow: "daily_briefing".into(),
+                objective: "Projects only".into(),
+                instructions: "".into(),
+                cadence: "daily".into(),
+                cron_expr: None,
+                enabled: true,
+                permission_mode: "read_write_scoped".into(),
+                allowed_folders: vec!["Projects".into()],
+                max_reads: 20,
+                max_writes: 2,
+                max_housekeeping: 0,
+                output_folder: "Projects".into(),
+            },
+        )
+        .unwrap();
+        let r_proj = run_operator_now(&mut db, tmp.path(), &proj_op.id).unwrap();
+        assert_eq!(r_proj.status, "succeeded");
+        let out_proj =
+            std::fs::read_to_string(tmp.path().join(r_proj.output_path.unwrap())).unwrap();
+        assert!(out_proj.contains("Secret project task"));
+        assert!(!out_proj.contains("Private diary task"));
+
+        // knowledge_maintenance must respect allowed_folders as well.
+        let maint_op = create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                name: "Scoped Maintenance".into(),
+                workflow: "knowledge_maintenance".into(),
+                objective: "Audit Daily only".into(),
+                instructions: "".into(),
+                cadence: "daily".into(),
+                cron_expr: None,
+                enabled: true,
+                permission_mode: "read_write_scoped".into(),
+                allowed_folders: vec!["Daily".into()],
+                max_reads: 10,
+                max_writes: 2,
+                max_housekeeping: 0,
+                output_folder: "Daily".into(),
+            },
+        )
+        .unwrap();
+        let r_maint = run_operator_now(&mut db, tmp.path(), &maint_op.id).unwrap();
+        assert_eq!(r_maint.status, "succeeded");
+        // Only files inside Daily/ (Daily/today.md + Daily/<date>-briefing.md) are audited.
+        assert_eq!(r_maint.reads_used, 2);
+
+        // Audit log must record denied reads.
+        let logs = workspace_core::list_audit_log(&db, 50).unwrap();
+        assert!(logs.iter().any(|l| l.decision == "deny"));
+    }
+
+    #[test]
+    fn operator_validates_workflow_permission_mode_paths_and_budgets() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+
+        let base = OperatorInput {
+            name: "Validator".into(),
+            workflow: "daily_briefing".into(),
+            objective: "Test".into(),
+            instructions: "".into(),
+            cadence: "daily".into(),
+            cron_expr: None,
+            enabled: true,
+            permission_mode: "read_only".into(),
+            allowed_folders: vec![],
+            max_reads: 2,
+            max_writes: 0,
+            max_housekeeping: 0,
+            output_folder: "Daily".into(),
+        };
+
+        assert!(create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                permission_mode: "super_admin".into(),
+                ..base.clone()
+            }
+        )
+        .is_err());
+
+        assert!(create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                workflow: "unknown_workflow".into(),
+                ..base.clone()
+            }
+        )
+        .is_err());
+
+        assert!(create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                output_folder: "../escape".into(),
+                ..base.clone()
+            }
+        )
+        .is_err());
+
+        assert!(create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                permission_mode: "read_write_scoped".into(),
+                allowed_folders: vec![],
+                ..base.clone()
+            }
+        )
+        .is_err());
+
+        // Enforce max_reads = 2 across 5 notes.
+        for i in 0..5 {
+            std::fs::write(
+                tmp.path().join(format!("n{i}.md")),
+                format!("- [ ] Task {i}\n"),
+            )
+            .unwrap();
+        }
+        let op = create_operator(&db, tmp.path(), base).unwrap();
+        let run = run_operator_now(&mut db, tmp.path(), &op.id).unwrap();
+        assert_eq!(run.reads_used, 2);
+        assert_eq!(run.writes_used, 0);
     }
 }

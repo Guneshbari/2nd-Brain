@@ -52,22 +52,133 @@ pub enum PermissionMode {
     Maintenance,
 }
 
+impl PermissionMode {
+    pub fn parse_strict(s: &str) -> Result<Self, String> {
+        match s {
+            "read_only" => Ok(Self::ReadOnly),
+            "read_write_scoped" => Ok(Self::ReadWriteScoped),
+            "maintenance" => Ok(Self::Maintenance),
+            other => Err(format!(
+                "invalid permission mode \"{other}\": expected read_only, read_write_scoped, or maintenance"
+            )),
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ReadOnly => "read_only",
+            Self::ReadWriteScoped => "read_write_scoped",
+            Self::Maintenance => "maintenance",
+        }
+    }
+}
+
+/// Validates a vault-relative folder path (no traversal, NUL bytes, leading/absolute roots,
+/// or protected segments).
+pub fn validate_rel_folder(folder: &str) -> Result<String, String> {
+    let trimmed = folder.trim();
+    if trimmed.is_empty() {
+        return Err("folder path cannot be empty".to_string());
+    }
+    if trimmed.contains('\0') {
+        return Err("invalid folder path: contains NUL byte".to_string());
+    }
+    let normalized = trimmed.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains(':') {
+        return Err(format!("folder path must be vault-relative: \"{folder}\""));
+    }
+    let clean = normalized.trim_matches('/').to_string();
+    if clean.is_empty() {
+        return Err("folder path cannot be empty".to_string());
+    }
+    if clean
+        .split('/')
+        .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(format!("invalid folder path segment in \"{folder}\""));
+    }
+    if is_protected_rel(&clean) {
+        return Err(format!(
+            "refusing to authorize protected folder: \"{clean}\""
+        ));
+    }
+    Ok(clean)
+}
+
+fn path_in_folders(normalized_rel: &str, allowed_folders: &[String]) -> bool {
+    allowed_folders.iter().any(|folder| {
+        let f = folder.replace('\\', "/").trim_matches('/').to_string();
+        if f.is_empty() {
+            return false;
+        }
+        normalized_rel == f || normalized_rel.starts_with(&format!("{f}/"))
+    })
+}
+
+fn normalize_rel_target(rel_path: &str) -> Result<String, String> {
+    if rel_path.contains('\0') {
+        return Err("invalid target path".to_string());
+    }
+    let normalized = rel_path.replace('\\', "/");
+    if normalized.starts_with('/') || normalized.contains(':') {
+        return Err("invalid target path".to_string());
+    }
+    let clean = normalized.trim_start_matches('/').to_string();
+    if clean.is_empty()
+        || clean
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err("invalid target path".to_string());
+    }
+    if is_protected_rel(&clean) {
+        return Err(format!("refusing to access protected path: {clean}"));
+    }
+    Ok(clean)
+}
+
+/// Checks whether an operation with `mode` and `allowed_folders` may read `rel_path`.
+///
+/// - Always rejects traversal, invalid paths, and protected segments.
+/// - In `ReadWriteScoped` mode, `allowed_folders` must be non-empty and must contain `rel_path`.
+/// - In `ReadOnly` / `Maintenance` modes, if `allowed_folders` is non-empty, reads are
+///   restricted to those folders as well (least privilege).
+pub fn check_read_permission(
+    mode: PermissionMode,
+    allowed_folders: &[String],
+    rel_path: &str,
+) -> Result<(), String> {
+    let normalized = normalize_rel_target(rel_path)?;
+    match mode {
+        PermissionMode::ReadWriteScoped => {
+            if allowed_folders.is_empty() {
+                return Err("read permission denied: no folders are authorized".to_string());
+            }
+            if !path_in_folders(&normalized, allowed_folders) {
+                return Err(format!(
+                    "read permission denied: \"{normalized}\" is outside authorized folders"
+                ));
+            }
+            Ok(())
+        }
+        PermissionMode::ReadOnly | PermissionMode::Maintenance => {
+            if !allowed_folders.is_empty() && !path_in_folders(&normalized, allowed_folders) {
+                return Err(format!(
+                    "read permission denied: \"{normalized}\" is outside authorized folders"
+                ));
+            }
+            Ok(())
+        }
+    }
+}
+
 /// Checks whether an operation with `mode` and optional `allowed_folders` may write to `rel_path`.
 pub fn check_write_permission(
     mode: PermissionMode,
     allowed_folders: &[String],
     rel_path: &str,
 ) -> Result<(), String> {
-    let normalized = rel_path
-        .replace('\\', "/")
-        .trim_start_matches('/')
-        .to_string();
-    if normalized.is_empty() || normalized.contains("..") || normalized.contains('\0') {
-        return Err("invalid target path".to_string());
-    }
-    if is_protected_rel(&normalized) {
-        return Err(format!("refusing to write protected path: {normalized}"));
-    }
+    let normalized = normalize_rel_target(rel_path)?;
     match mode {
         PermissionMode::ReadOnly => {
             Err("permission denied: operator/agent is in read-only mode".to_string())
@@ -76,14 +187,7 @@ pub fn check_write_permission(
             if allowed_folders.is_empty() {
                 return Err("permission denied: no writable folders are authorized".to_string());
             }
-            let allowed = allowed_folders.iter().any(|folder| {
-                let f = folder.replace('\\', "/").trim_matches('/').to_string();
-                if f.is_empty() {
-                    return false;
-                }
-                normalized == f || normalized.starts_with(&format!("{f}/"))
-            });
-            if !allowed {
+            if !path_in_folders(&normalized, allowed_folders) {
                 return Err(format!(
                     "permission denied: \"{normalized}\" is outside authorized folders"
                 ));
@@ -281,6 +385,43 @@ mod tests {
                 .is_err()
         );
         assert!(check_write_permission(PermissionMode::Maintenance, &[], "../escape.md").is_err());
+
+        // Read permissions & strict validation
+        assert_eq!(
+            PermissionMode::parse_strict("read_write_scoped").unwrap(),
+            PermissionMode::ReadWriteScoped
+        );
+        assert!(PermissionMode::parse_strict("admin").is_err());
+        assert!(validate_rel_folder("Daily/2026").is_ok());
+        assert!(validate_rel_folder("../outside").is_err());
+        assert!(validate_rel_folder("/abs").is_err());
+        assert!(validate_rel_folder(".context").is_err());
+
+        assert!(check_read_permission(
+            PermissionMode::ReadWriteScoped,
+            &["Daily".into()],
+            "Daily/note.md"
+        )
+        .is_ok());
+        assert!(check_read_permission(
+            PermissionMode::ReadWriteScoped,
+            &["Daily".into()],
+            "Projects/secret.md"
+        )
+        .is_err());
+        assert!(
+            check_read_permission(PermissionMode::ReadWriteScoped, &[], "Daily/note.md").is_err()
+        );
+        assert!(check_read_permission(PermissionMode::ReadOnly, &[], "Projects/plan.md").is_ok());
+        assert!(check_read_permission(
+            PermissionMode::ReadOnly,
+            &["Daily".into()],
+            "Projects/plan.md"
+        )
+        .is_err());
+        assert!(
+            check_read_permission(PermissionMode::ReadOnly, &[], ".context/config.json").is_err()
+        );
     }
 
     #[test]

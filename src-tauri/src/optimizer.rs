@@ -17,7 +17,8 @@ use crate::index;
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use crate::trash;
 use crate::workspace_core::{
-    self, ensure_workspace_tables, file_sha256, is_protected_rel, now_ms, sha256_bytes,
+    self, check_read_permission, ensure_workspace_tables, file_sha256, is_protected_rel, now_ms,
+    sha256_bytes, PermissionMode,
 };
 use regex::Regex;
 use rusqlite::params;
@@ -110,17 +111,45 @@ struct ScannedNote {
     is_index: bool,
 }
 
-fn scan_markdown_files(vault_root: &Path, scope: Option<&str>) -> Result<Vec<ScannedNote>, String> {
+fn scan_markdown_files_scoped(
+    db: &Database,
+    vault_root: &Path,
+    scope: Option<&str>,
+    allowed_folders: Option<&[String]>,
+    max_reads: Option<u32>,
+    actor: &str,
+) -> Result<(Vec<ScannedNote>, u32), String> {
     let scope_norm = scope
         .map(|s| s.replace('\\', "/").trim_matches('/').to_string())
         .filter(|s| !s.is_empty());
 
+    if let (Some(ref sc), Some(folders)) = (&scope_norm, allowed_folders) {
+        if let Err(err) = check_read_permission(PermissionMode::ReadWriteScoped, folders, sc) {
+            let _ = workspace_core::log_audit(
+                db,
+                actor,
+                "optimizer",
+                "read",
+                Some(sc),
+                "deny",
+                "denied",
+                Some(&err),
+            );
+            return Err(err);
+        }
+    }
+
     let mut notes = Vec::new();
+    let mut denied_count = 0u32;
+    let max_r = max_reads.unwrap_or(u32::MAX);
     for entry in WalkDir::new(vault_root)
         .follow_links(false)
         .into_iter()
         .filter_map(|e| e.ok())
     {
+        if (notes.len() as u32) >= max_r {
+            break;
+        }
         if !entry.file_type().is_file() {
             continue;
         }
@@ -133,6 +162,26 @@ fn scan_markdown_files(vault_root: &Path, scope: Option<&str>) -> Result<Vec<Sca
         }
         if let Some(ref sc) = scope_norm {
             if !(rel_str == *sc || rel_str.starts_with(&format!("{sc}/"))) {
+                continue;
+            }
+        }
+        if let Some(folders) = allowed_folders {
+            if let Err(err) =
+                check_read_permission(PermissionMode::ReadWriteScoped, folders, &rel_str)
+            {
+                denied_count += 1;
+                if denied_count <= 20 {
+                    let _ = workspace_core::log_audit(
+                        db,
+                        actor,
+                        "optimizer",
+                        "read",
+                        Some(&rel_str),
+                        "deny",
+                        "denied",
+                        Some(&err),
+                    );
+                }
                 continue;
             }
         }
@@ -167,7 +216,7 @@ fn scan_markdown_files(vault_root: &Path, scope: Option<&str>) -> Result<Vec<Sca
         });
     }
     notes.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    Ok(notes)
+    Ok((notes, denied_count))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -222,8 +271,22 @@ pub fn run_optimizer_audit(
     vault_root: &Path,
     scope: Option<&str>,
 ) -> Result<OptimizerAuditReport, String> {
+    run_optimizer_audit_scoped(db, vault_root, scope, None, None, "user")
+}
+
+/// Runs all 10 optimizer frameworks while enforcing optional folder-scoped read permissions
+/// and read budget caps (used when invoked by an Autonomous Operator).
+pub fn run_optimizer_audit_scoped(
+    db: &Database,
+    vault_root: &Path,
+    scope: Option<&str>,
+    allowed_folders: Option<&[String]>,
+    max_reads: Option<u32>,
+    actor: &str,
+) -> Result<OptimizerAuditReport, String> {
     ensure_workspace_tables(db)?;
-    let notes = scan_markdown_files(vault_root, scope)?;
+    let (notes, _denied) =
+        scan_markdown_files_scoped(db, vault_root, scope, allowed_folders, max_reads, actor)?;
     let total_bytes: u64 = notes.iter().map(|n| n.bytes).sum();
 
     let wikilink_re = Regex::new(r"\[\[([^\]|#]+)(?:[|#][^\]]*)?\]\]").unwrap();
