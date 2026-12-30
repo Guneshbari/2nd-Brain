@@ -78,29 +78,226 @@ pub struct OperatorRunRecord {
     pub error: Option<String>,
 }
 
-fn cadence_interval_ms(cadence: &str) -> Option<i64> {
-    match cadence {
-        "hourly" => Some(3_600_000),
-        "every_4h" => Some(4 * 3_600_000),
-        "daily" => Some(24 * 3_600_000),
-        "weekly" => Some(7 * 24 * 3_600_000),
-        "monthly" => Some(30 * 24 * 3_600_000),
-        _ => None,
+/// Explicit timezone used for all cron and calendar-based operator schedules.
+pub const SCHEDULE_TIMEZONE: &str = "UTC";
+
+/// Explicit missed-run catch-up policy:
+/// when an enabled operator is overdue after restart, execute once and advance `next_run_ms`
+/// strictly into the future relative to execution completion.
+pub const CATCH_UP_POLICY: &str = "coalesce_one";
+
+/// Parses a standard 5-field POSIX cron expression in UTC:
+/// `minute(0-59) hour(0-23) dom(1-31) month(1-12) dow(0-6, 7=0)`.
+#[derive(Debug, Clone)]
+pub struct CronSchedule {
+    minutes: Vec<bool>, // len 60
+    hours: Vec<bool>,   // len 24
+    dom: Vec<bool>,     // len 32 (1..=31)
+    months: Vec<bool>,  // len 13 (1..=12)
+    dow: Vec<bool>,     // len 7 (0=Sunday..=6=Saturday)
+}
+
+fn parse_cron_field(
+    field: &str,
+    min: u32,
+    max: u32,
+    wrap_seven_to_zero: bool,
+) -> Result<Vec<bool>, String> {
+    let size = (max + 1) as usize;
+    let mut allowed = vec![false; size];
+    if field.trim().is_empty() {
+        return Err("empty cron field".to_string());
+    }
+    for part in field.split(',') {
+        let part = part.trim();
+        let (range_part, step) = if let Some((r, s)) = part.split_once('/') {
+            let st: u32 = s
+                .parse()
+                .map_err(|_| format!("invalid cron step \"{s}\""))?;
+            if st == 0 {
+                return Err("cron step must be >= 1".to_string());
+            }
+            (r, st)
+        } else {
+            (part, 1)
+        };
+
+        let (start, end) = if range_part == "*" {
+            (min, max)
+        } else if let Some((a, b)) = range_part.split_once('-') {
+            let sa: u32 = a
+                .parse()
+                .map_err(|_| format!("invalid cron value \"{a}\""))?;
+            let sb: u32 = b
+                .parse()
+                .map_err(|_| format!("invalid cron value \"{b}\""))?;
+            (sa, sb)
+        } else {
+            let v: u32 = range_part
+                .parse()
+                .map_err(|_| format!("invalid cron value \"{range_part}\""))?;
+            if part.contains('/') {
+                (v, max)
+            } else {
+                (v, v)
+            }
+        };
+
+        let upper_limit = if wrap_seven_to_zero { 7 } else { max };
+        if start < min || end > upper_limit || start > end {
+            return Err(format!(
+                "cron value \"{part}\" out of bounds ({min}-{upper_limit})"
+            ));
+        }
+        let mut cur = start;
+        while cur <= end {
+            let idx = if wrap_seven_to_zero && cur == 7 {
+                0
+            } else {
+                cur as usize
+            };
+            allowed[idx] = true;
+            cur += step;
+        }
+    }
+    if !allowed.iter().any(|b| *b) {
+        return Err(format!("cron field \"{field}\" matches no values"));
+    }
+    Ok(allowed)
+}
+
+pub fn parse_cron(expr: &str) -> Result<CronSchedule, String> {
+    let parts: Vec<&str> = expr.split_whitespace().collect();
+    if parts.len() != 5 {
+        return Err(format!(
+            "invalid cron expression \"{expr}\": expected 5 space-separated fields (min hour dom month dow)"
+        ));
+    }
+    Ok(CronSchedule {
+        minutes: parse_cron_field(parts[0], 0, 59, false)?,
+        hours: parse_cron_field(parts[1], 0, 23, false)?,
+        dom: parse_cron_field(parts[2], 1, 31, false)?,
+        months: parse_cron_field(parts[3], 1, 12, false)?,
+        dow: parse_cron_field(parts[4], 0, 6, true)?,
+    })
+}
+
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || (year % 400 == 0)
+}
+
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 30,
     }
 }
 
-fn today_iso() -> String {
-    let secs = (now_ms() / 1000).max(0) as u64;
-    let z = (secs / 86_400) as i64 + 719_468;
+/// Converts Unix seconds (UTC) into (year, month 1..=12, day 1..=31, hour, minute, dow 0=Sun..=6).
+fn unix_secs_to_utc(secs: i64) -> (i64, u32, u32, u32, u32, u32) {
+    let days = secs.div_euclid(86_400);
+    let day_secs = secs.rem_euclid(86_400) as u32;
+    let hour = day_secs / 3_600;
+    let minute = (day_secs % 3_600) / 60;
+    // 1970-01-01 was Thursday (4)
+    let dow = (days + 4).rem_euclid(7) as u32;
+
+    let z = days + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = (z - era * 146_097) as u64;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
     let y = yoe as i64 + era * 400;
     let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
     let mp = (5 * doy + 2) / 153;
-    let d = doy - (153 * mp + 2) / 5 + 1;
-    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
+    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
     let year = if m <= 2 { y + 1 } else { y };
+    (year, m, d, hour, minute, dow)
+}
+
+/// Converts a UTC calendar date/time back to Unix seconds (Howard Hinnant algorithm).
+fn utc_to_unix_secs(year: i64, month: u32, day: u32, hour: u32, minute: u32, sec: u32) -> i64 {
+    let y = if month <= 2 { year - 1 } else { year };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = (y - era * 400) as u64;
+    let m = month as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) as u64 + 2) / 5 + day as u64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    let days = era * 146_097 + doe as i64 - 719_468;
+    days * 86_400 + hour as i64 * 3_600 + minute as i64 * 60 + sec as i64
+}
+
+/// Computes the next calendar-correct monthly run (clamping day to the target month's length).
+pub fn next_monthly_run_ms(after_ms: i64) -> i64 {
+    let secs = after_ms.div_euclid(1000);
+    let sec_in_min = secs.rem_euclid(60) as u32;
+    let (year, month, day, hour, minute, _dow) = unix_secs_to_utc(secs);
+    let (next_year, next_month) = if month == 12 {
+        (year + 1, 1)
+    } else {
+        (year, month + 1)
+    };
+    let clamped_day = day.min(days_in_month(next_year, next_month));
+    utc_to_unix_secs(next_year, next_month, clamped_day, hour, minute, sec_in_min) * 1000
+}
+
+/// Computes the next UTC timestamp strictly after `after_ms` matching `cron_expr`.
+pub fn next_cron_run_ms(cron_expr: &str, after_ms: i64) -> Result<i64, String> {
+    let sched = parse_cron(cron_expr)?;
+    // Start at the next whole minute strictly after `after_ms`.
+    let mut candidate_secs = (after_ms.div_euclid(1000) / 60 + 1) * 60;
+    // Search up to 4 years (+ 1 day) to cover leap years (Feb 29).
+    let max_secs = candidate_secs + (4 * 366 * 86_400);
+    while candidate_secs <= max_secs {
+        let (_y, m, d, h, min, dow) = unix_secs_to_utc(candidate_secs);
+        if !sched.months[m as usize] {
+            candidate_secs += 86_400;
+            // Jump to 00:00 of next day
+            candidate_secs = candidate_secs.div_euclid(86_400) * 86_400;
+            continue;
+        }
+        if !sched.dom[d as usize] || !sched.dow[dow as usize] {
+            candidate_secs = (candidate_secs.div_euclid(86_400) + 1) * 86_400;
+            continue;
+        }
+        if !sched.hours[h as usize] {
+            candidate_secs = (candidate_secs.div_euclid(3_600) + 1) * 3_600;
+            continue;
+        }
+        if sched.minutes[min as usize] {
+            return Ok(candidate_secs * 1000);
+        }
+        candidate_secs += 60;
+    }
+    Err(format!(
+        "cron expression \"{cron_expr}\" has no matching timestamp within 4 years"
+    ))
+}
+
+/// Computes the next scheduled execution timestamp (UTC ms) for any cadence / cron expression.
+pub fn compute_next_run_ms(cadence: &str, cron_expr: Option<&str>, after_ms: i64) -> Option<i64> {
+    match cadence {
+        "hourly" => Some(after_ms + 3_600_000),
+        "every_4h" => Some(after_ms + 4 * 3_600_000),
+        "daily" => Some(after_ms + 24 * 3_600_000),
+        "weekly" => Some(after_ms + 7 * 24 * 3_600_000),
+        "monthly" => Some(next_monthly_run_ms(after_ms)),
+        "custom" => cron_expr.and_then(|e| next_cron_run_ms(e, after_ms).ok()),
+        _ => None,
+    }
+}
+
+fn today_iso() -> String {
+    let secs = now_ms().div_euclid(1000).max(0);
+    let (year, m, d, _h, _min, _dow) = unix_secs_to_utc(secs);
     format!("{year:04}-{m:02}-{d:02}")
 }
 
@@ -146,6 +343,22 @@ fn validate_operator_input(
         "hourly" | "every_4h" | "daily" | "weekly" | "monthly" | "custom"
     ) {
         return Err(format!("invalid cadence \"{}\"", input.cadence));
+    }
+    if input.cadence == "custom" {
+        let expr = input
+            .cron_expr
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| "custom cadence requires a valid 5-field cron expression".to_string())?;
+        parse_cron(expr)?;
+    } else if let Some(expr) = input
+        .cron_expr
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        parse_cron(expr)?;
     }
     Ok((perm, clean_folders, out_folder, wf))
 }
@@ -238,7 +451,11 @@ pub fn create_operator(
     let prompt = render_operator_prompt(vault_root, &normalized_input);
     let allowed_json = serde_json::to_string(&clean_folders).map_err(|e| e.to_string())?;
     let next_run = if normalized_input.enabled {
-        cadence_interval_ms(&normalized_input.cadence).map(|d| now + d)
+        compute_next_run_ms(
+            &normalized_input.cadence,
+            normalized_input.cron_expr.as_deref(),
+            now,
+        )
     } else {
         None
     };
@@ -360,7 +577,7 @@ pub fn set_operator_enabled(
     let op = get_operator(db, id)?;
     let now = now_ms();
     let next_run = if enabled {
-        cadence_interval_ms(&op.cadence).map(|d| now + d)
+        compute_next_run_ms(&op.cadence, op.cron_expr.as_deref(), now)
     } else {
         None
     };
@@ -541,6 +758,55 @@ fn collect_open_tasks_authorized(
     Ok((reads, denied, tasks))
 }
 
+/// Marks any stale `running` operator runs (left behind by a crash or forced shutdown)
+/// as `interrupted` so they cannot block future scheduled runs after restart.
+pub fn recover_interrupted_runs(db: &Database) -> Result<usize, String> {
+    ensure_workspace_tables(db)?;
+    let finished = now_ms();
+    let changed = db
+        .conn()
+        .execute(
+            "UPDATE operator_runs
+             SET status = 'interrupted',
+                 finished_ms = ?1,
+                 error = COALESCE(error, 'interrupted by application restart')
+             WHERE status = 'running'",
+            [finished],
+        )
+        .map_err(|e| format!("failed to recover interrupted runs: {e}"))?;
+    Ok(changed)
+}
+
+/// Atomically claims a run slot for `operator_id` inside SQLite so concurrent scheduler
+/// ticks or double-clicks cannot execute the same operator simultaneously.
+fn try_claim_run(db: &Database, operator_id: &str, started: i64) -> Result<Option<String>, String> {
+    ensure_workspace_tables(db)?;
+    let tx = db
+        .conn()
+        .unchecked_transaction()
+        .map_err(|e| e.to_string())?;
+    let active: i64 = tx
+        .query_row(
+            "SELECT COUNT(*) FROM operator_runs WHERE operator_id = ?1 AND status = 'running'",
+            [operator_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if active > 0 {
+        tx.commit().map_err(|e| e.to_string())?;
+        return Ok(None);
+    }
+    let run_id = Uuid::new_v4().to_string();
+    tx.execute(
+        "INSERT INTO operator_runs (id, operator_id, started_ms, status, reads_used, writes_used)
+         VALUES (?1, ?2, ?3, 'running', 0, 0)",
+        params![run_id, operator_id, started],
+    )
+    .map_err(|e| format!("failed to claim operator run: {e}"))?;
+    tx.commit().map_err(|e| e.to_string())?;
+    Ok(Some(run_id))
+}
+
 /// Executes an operator immediately using real local vault data, enforcing its
 /// configured permission mode and read/write budgets for both reads and writes.
 pub fn run_operator_now(
@@ -549,7 +815,6 @@ pub fn run_operator_now(
     operator_id: &str,
 ) -> Result<OperatorRunRecord, String> {
     let op = get_operator(db, operator_id)?;
-    let run_id = Uuid::new_v4().to_string();
     let started = now_ms();
     let date = today_iso();
     let actor = format!("operator:{}", op.name);
@@ -558,6 +823,12 @@ pub fn run_operator_now(
         "Daily".to_string()
     } else {
         validate_rel_folder(&op.output_folder)?
+    };
+    let Some(run_id) = try_claim_run(db, operator_id, started)? else {
+        return Err(format!(
+            "operator \"{}\" is already running (duplicate execution prevented)",
+            op.name
+        ));
     };
 
     let workflow_res: Result<(u32, String, String, String), String> = match op.workflow.as_str() {
@@ -747,30 +1018,29 @@ pub fn run_operator_now(
 
     let finished = now_ms();
     let next_run = if op.enabled {
-        cadence_interval_ms(&op.cadence).map(|d| finished + d)
+        compute_next_run_ms(&op.cadence, op.cron_expr.as_deref(), finished)
     } else {
         None
     };
 
     db.conn()
         .execute(
-            "INSERT INTO operator_runs
-                (id, operator_id, started_ms, finished_ms, status, summary, output_path, reads_used, writes_used, error)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+            "UPDATE operator_runs
+             SET finished_ms = ?1, status = ?2, summary = ?3, output_path = ?4,
+                 reads_used = ?5, writes_used = ?6, error = ?7
+             WHERE id = ?8",
             params![
-                run_id,
-                operator_id,
-                started,
                 finished,
                 status,
                 summary,
                 output_path,
                 reads_used as i64,
                 writes_used as i64,
-                error
+                error,
+                run_id
             ],
         )
-        .map_err(|e| format!("failed to record operator run: {e}"))?;
+        .map_err(|e| format!("failed to finalize operator run: {e}"))?;
 
     db.conn()
         .execute(
@@ -804,11 +1074,17 @@ pub fn run_operator_now(
     })
 }
 
-/// Runs any enabled operators whose `next_run_ms` has passed. Called by the background scheduler.
+/// Runs any enabled operators whose `next_run_ms` has passed.
+///
+/// - Enforces catch-up policy (`coalesce_one`): runs once per overdue operator, then advances
+///   `next_run_ms` strictly into the future.
+/// - Recovers stale `running` records from unexpected restarts before scanning.
+/// - Skips paused operators and prevents duplicate concurrent execution.
 pub fn run_due_operators(
     db: &mut Database,
     vault_root: &Path,
 ) -> Result<Vec<OperatorRunRecord>, String> {
+    let _ = recover_interrupted_runs(db);
     let now = now_ms();
     let ops = list_operators(db)?;
     let mut results = Vec::new();
@@ -1110,5 +1386,114 @@ mod tests {
         let run = run_operator_now(&mut db, tmp.path(), &op.id).unwrap();
         assert_eq!(run.reads_used, 2);
         assert_eq!(run.writes_used, 0);
+    }
+
+    #[test]
+    fn custom_cron_monthly_calendar_catchup_and_duplicate_prevention() {
+        // 1. Valid cron parses and computes next UTC timestamp strictly after `after_ms`.
+        let base_ms = utc_to_unix_secs(2026, 12, 30, 10, 15, 0) * 1000;
+        let next = next_cron_run_ms("30 10 * * *", base_ms).unwrap();
+        assert_eq!(next, utc_to_unix_secs(2026, 12, 30, 10, 30, 0) * 1000);
+        let step = next_cron_run_ms("*/15 * * * *", base_ms).unwrap();
+        assert_eq!(step, utc_to_unix_secs(2026, 12, 30, 10, 30, 0) * 1000);
+        // Sunday = 7 wraps to 0.
+        assert!(parse_cron("0 9 * * 7").is_ok());
+
+        // 2. Invalid cron expressions are rejected.
+        assert!(parse_cron("invalid").is_err());
+        assert!(parse_cron("60 10 * * *").is_err());
+        assert!(parse_cron("0 24 * * *").is_err());
+        assert!(parse_cron("*/0 * * * *").is_err());
+
+        // 3. Calendar-correct monthly schedule clamps Jan 31 -> Feb 28 (non-leap) and Feb 29 (leap).
+        let jan31_2025 = utc_to_unix_secs(2025, 1, 31, 9, 0, 0) * 1000;
+        assert_eq!(
+            next_monthly_run_ms(jan31_2025),
+            utc_to_unix_secs(2025, 2, 28, 9, 0, 0) * 1000
+        );
+        let jan31_2024 = utc_to_unix_secs(2024, 1, 31, 9, 0, 0) * 1000;
+        assert_eq!(
+            next_monthly_run_ms(jan31_2024),
+            utc_to_unix_secs(2024, 2, 29, 9, 0, 0) * 1000
+        );
+
+        // 4. Operator validation rejects custom cadence without valid cron_expr.
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        assert!(create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                name: "Bad Cron".into(),
+                workflow: "daily_briefing".into(),
+                objective: "x".into(),
+                instructions: "".into(),
+                cadence: "custom".into(),
+                cron_expr: Some("bad cron".into()),
+                enabled: true,
+                permission_mode: "read_only".into(),
+                allowed_folders: vec![],
+                max_reads: 10,
+                max_writes: 0,
+                max_housekeeping: 0,
+                output_folder: "Daily".into(),
+            }
+        )
+        .is_err());
+
+        // 5. Missed run coalesces to one; paused operator does not execute.
+        let op = create_operator(
+            &db,
+            tmp.path(),
+            OperatorInput {
+                name: "Cron Brief".into(),
+                workflow: "daily_briefing".into(),
+                objective: "x".into(),
+                instructions: "".into(),
+                cadence: "custom".into(),
+                cron_expr: Some("*/15 * * * *".into()),
+                enabled: true,
+                permission_mode: "read_only".into(),
+                allowed_folders: vec![],
+                max_reads: 10,
+                max_writes: 0,
+                max_housekeeping: 0,
+                output_folder: "Daily".into(),
+            },
+        )
+        .unwrap();
+        assert!(op.next_run_ms.is_some());
+
+        // Simulate overdue by 2 hours.
+        let past = now_ms() - 2 * 3_600_000;
+        db.conn()
+            .execute(
+                "UPDATE operators SET next_run_ms = ?1 WHERE id = ?2",
+                params![past, op.id],
+            )
+            .unwrap();
+        let due_runs = run_due_operators(&mut db, tmp.path()).unwrap();
+        assert_eq!(due_runs.len(), 1);
+        let refreshed = get_operator(&db, &op.id).unwrap();
+        assert!(refreshed.next_run_ms.unwrap() > now_ms());
+
+        // 6. Duplicate execution is prevented while a `running` claim exists, and
+        // recover_interrupted_runs clears stale claims after restart.
+        let claim = try_claim_run(&db, &op.id, now_ms()).unwrap();
+        assert!(claim.is_some());
+        assert!(try_claim_run(&db, &op.id, now_ms()).unwrap().is_none());
+        assert!(run_operator_now(&mut db, tmp.path(), &op.id).is_err());
+        assert_eq!(recover_interrupted_runs(&db).unwrap(), 1);
+        assert!(run_operator_now(&mut db, tmp.path(), &op.id).is_ok());
+
+        // 7. Paused operator does not execute even if next_run_ms is in the past.
+        set_operator_enabled(&db, &op.id, false).unwrap();
+        db.conn()
+            .execute(
+                "UPDATE operators SET next_run_ms = ?1 WHERE id = ?2",
+                params![past, op.id],
+            )
+            .unwrap();
+        assert!(run_due_operators(&mut db, tmp.path()).unwrap().is_empty());
     }
 }

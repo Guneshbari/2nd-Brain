@@ -49,6 +49,7 @@ export const OperatorsView: React.FC = () => {
   const [workflow, setWorkflow] = useState("daily_briefing");
   const [objective, setObjective] = useState("Summarize recent notes and open tasks.");
   const [cadence, setCadence] = useState("daily");
+  const [cronExpr, setCronExpr] = useState("0 9 * * 1-5");
   const [permissionMode, setPermissionMode] = useState("read_only");
   const [allowedFolder, setAllowedFolder] = useState("Daily");
   const [outputFolder, setOutputFolder] = useState("Daily");
@@ -79,7 +80,7 @@ export const OperatorsView: React.FC = () => {
           objective: objective.trim(),
           instructions: "",
           cadence,
-          cronExpr: null,
+          cronExpr: cadence === "custom" ? cronExpr.trim() : null,
           enabled: true,
           permissionMode,
           allowedFolders: permissionMode === "read_write_scoped" ? [allowedFolder.trim() || "Daily"] : [],
@@ -174,9 +175,22 @@ export const OperatorsView: React.FC = () => {
                 <option value="every_4h">Every 4 hours</option>
                 <option value="daily">Daily</option>
                 <option value="weekly">Weekly</option>
-                <option value="monthly">Monthly</option>
+                <option value="monthly">Monthly (calendar-accurate)</option>
+                <option value="custom">Custom (5-field cron, UTC)</option>
               </select>
             </div>
+            {cadence === "custom" && (
+              <div>
+                <label className="sb-field-label" htmlFor="op-cron">Cron expression (UTC)</label>
+                <input
+                  id="op-cron"
+                  className="sb-input"
+                  placeholder="0 9 * * 1-5"
+                  value={cronExpr}
+                  onChange={(e) => setCronExpr(e.target.value)}
+                />
+              </div>
+            )}
             <div>
               <label className="sb-field-label" htmlFor="op-perm">Permission mode</label>
               <select id="op-perm" className="sb-input" value={permissionMode} onChange={(e) => setPermissionMode(e.target.value)}>
@@ -219,6 +233,7 @@ export const OperatorsView: React.FC = () => {
             <div key={op.id} className="sb-update-card" style={{ gap: 10 }}>
               <div className="sb-update-card-head">
                 <strong>{op.name}</strong>
+                <span className="sb-dash-usecase-pill">Deterministic (local)</span>
                 <span className="sb-dash-usecase-pill">{op.cadence}</span>
                 <span className="sb-dash-usecase-pill">{op.permissionMode}</span>
                 <span className="sb-dash-usecase-pill">{op.enabled ? "Active" : "Paused"}</span>

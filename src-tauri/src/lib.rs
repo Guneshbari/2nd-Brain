@@ -58,21 +58,29 @@ pub fn run() {
                 env!("CARGO_PKG_VERSION")
             );
             // Lightweight local scheduler: checks due operators every 60s while app is open.
+            // Drops the AppState mutex before running any operator workflow so long jobs
+            // never freeze the UI thread or block IPC commands.
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
                 loop {
                     ticker.tick().await;
-                    let state = handle.state::<AppState>();
-                    let Ok(mut guard) = state.0.lock() else {
+                    let root_opt = {
+                        let state = handle.state::<AppState>();
+                        let Ok(guard) = state.0.lock() else {
+                            continue;
+                        };
+                        guard.vault_root.clone()
+                    };
+                    let Some(root) = root_opt else {
                         continue;
                     };
-                    let Some(root) = guard.vault_root.clone() else {
-                        continue;
-                    };
-                    if let Some(db) = guard.db.as_mut() {
-                        let _ = operator_engine::run_due_operators(db, &root);
-                    }
+                    let _ = tokio::task::spawn_blocking(move || {
+                        if let Ok(mut db) = db::Database::open_vault(&root) {
+                            let _ = operator_engine::run_due_operators(&mut db, &root);
+                        }
+                    })
+                    .await;
                 }
             });
             Ok(())
