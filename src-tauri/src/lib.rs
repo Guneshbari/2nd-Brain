@@ -2,6 +2,7 @@ pub mod ai_runtime;
 pub mod attachments;
 pub mod clipboard;
 pub mod commands;
+pub mod context_engine;
 pub mod dashboard;
 pub mod db;
 pub mod external_io;
