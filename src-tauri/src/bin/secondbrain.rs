@@ -1,0 +1,619 @@
+//! Stage 6.5 — Standalone headless `secondbrain` CLI.
+//!
+//! Uses ONLY the shared Knowledge API (`knowledge_api`), Project Intelligence (`projects`),
+//! and Deterministic Context Engine (`context_engine`).
+//! Never launches the desktop UI, executes an AI model, or reads API keys.
+
+use desktop_lib::ai_runtime::AgentPrincipal;
+use desktop_lib::context_engine::{self, ContextOptions};
+use desktop_lib::db::Database;
+use desktop_lib::knowledge_api::{KnowledgeError, KnowledgeService};
+use desktop_lib::projects::{self, SessionHandoff};
+use desktop_lib::workspace_core::validate_rel_folder;
+use serde_json::{json, Value};
+use std::collections::HashSet;
+use std::path::PathBuf;
+use uuid::Uuid;
+
+#[derive(Debug)]
+struct CliError {
+    exit_code: i32,
+    code: &'static str,
+    message: String,
+}
+
+impl CliError {
+    fn usage(msg: impl Into<String>) -> Self {
+        Self {
+            exit_code: 2,
+            code: "usage_error",
+            message: msg.into(),
+        }
+    }
+
+    fn from_knowledge(err: KnowledgeError) -> Self {
+        let (exit_code, code) = match err {
+            KnowledgeError::PermissionDenied(_) | KnowledgeError::ApprovalRequired(_) => {
+                (3, "permission_denied")
+            }
+            KnowledgeError::Conflict { .. } => (4, "conflict"),
+            KnowledgeError::NotFound(_) => (5, "not_found"),
+            KnowledgeError::InvalidPath(_) | KnowledgeError::InvalidInput(_) => {
+                (2, "invalid_input")
+            }
+            _ => (1, "internal_error"),
+        };
+        Self {
+            exit_code,
+            code,
+            message: err.to_string(),
+        }
+    }
+
+    fn from_str_err(msg: String) -> Self {
+        let lower = msg.to_ascii_lowercase();
+        let (exit_code, code) = if lower.contains("permission denied") {
+            (3, "permission_denied")
+        } else if lower.contains("conflict") {
+            (4, "conflict")
+        } else if lower.contains("not found") {
+            (5, "not_found")
+        } else if lower.contains("invalid") {
+            (2, "invalid_input")
+        } else {
+            (1, "internal_error")
+        };
+        Self {
+            exit_code,
+            code,
+            message: msg,
+        }
+    }
+}
+
+struct GlobalOpts {
+    vault: Option<PathBuf>,
+    agent_id: String,
+    session_id: String,
+    read_folders: Option<Vec<String>>,
+    write_folders: Option<Vec<String>>,
+    json: bool,
+    help: bool,
+    version: bool,
+    positional: Vec<String>,
+    flags: Vec<(String, String)>,
+}
+
+fn parse_folder_list(flag: &str, raw: &str) -> Result<Vec<String>, CliError> {
+    if raw.trim().is_empty() {
+        return Err(CliError::usage(format!("{flag} cannot be empty")));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            return Err(CliError::usage(format!(
+                "{flag} contains an empty folder entry"
+            )));
+        }
+        let clean = validate_rel_folder(trimmed).map_err(CliError::usage)?;
+        if !seen.insert(clean.clone()) {
+            return Err(CliError::usage(format!(
+                "{flag} contains duplicate folder \"{clean}\""
+            )));
+        }
+        out.push(clean);
+    }
+    Ok(out)
+}
+
+fn parse_global(args: &[String]) -> Result<GlobalOpts, CliError> {
+    let mut opts = GlobalOpts {
+        vault: None,
+        agent_id: "cli-agent".to_string(),
+        session_id: format!("cli-{}", Uuid::new_v4()),
+        read_folders: None,
+        write_folders: None,
+        json: false,
+        help: false,
+        version: false,
+        positional: Vec::new(),
+        flags: Vec::new(),
+    };
+
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        match a {
+            "--help" | "-h" => opts.help = true,
+            "--version" | "-V" => opts.version = true,
+            "--json" => opts.json = true,
+            "--vault" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| CliError::usage("--vault requires a path"))?;
+                opts.vault = Some(PathBuf::from(v));
+            }
+            "--agent-id" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| CliError::usage("--agent-id requires a value"))?;
+                if v.trim().is_empty() {
+                    return Err(CliError::usage("--agent-id cannot be empty"));
+                }
+                opts.agent_id = v.trim().to_string();
+            }
+            "--session-id" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| CliError::usage("--session-id requires a value"))?;
+                if v.trim().is_empty() {
+                    return Err(CliError::usage("--session-id cannot be empty"));
+                }
+                opts.session_id = v.trim().to_string();
+            }
+            "--read-folders" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| CliError::usage("--read-folders requires a list"))?;
+                opts.read_folders = Some(parse_folder_list("--read-folders", v)?);
+            }
+            "--write-folders" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| CliError::usage("--write-folders requires a list"))?;
+                opts.write_folders = Some(parse_folder_list("--write-folders", v)?);
+            }
+            "--content" | "--text" | "--expected-sha256" | "--expected-version" | "--mode"
+            | "--max-bytes" | "--limit" | "--folder" | "--title" | "--decision" | "--rationale"
+            | "--alternatives" | "--consequences" | "--type" | "--summary" | "--detail"
+            | "--state" | "--completed" | "--files" | "--tests" | "--unresolved" | "--next" => {
+                i += 1;
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| CliError::usage(format!("{a} requires a value")))?;
+                opts.flags.push((a.to_string(), v.clone()));
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::usage(format!("unknown flag \"{other}\"")));
+            }
+            pos => opts.positional.push(pos.to_string()),
+        }
+        i += 1;
+    }
+    Ok(opts)
+}
+
+fn flag_val<'a>(opts: &'a GlobalOpts, name: &str) -> Option<&'a str> {
+    opts.flags
+        .iter()
+        .find(|(k, _)| k == name)
+        .map(|(_, v)| v.as_str())
+}
+
+fn flag_csv(opts: &GlobalOpts, name: &str) -> Vec<String> {
+    flag_val(opts, name)
+        .map(|raw| {
+            raw.split(',')
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn build_principal(opts: &GlobalOpts) -> Result<AgentPrincipal, CliError> {
+    let wf = opts.write_folders.clone().unwrap_or_default();
+    let rf = match opts.read_folders.clone() {
+        Some(explicit_reads) => {
+            for w in &wf {
+                let covered = explicit_reads
+                    .iter()
+                    .any(|r| w == r || w.starts_with(&format!("{r}/")));
+                if !covered {
+                    return Err(CliError::usage(format!(
+                        "write folder \"{w}\" is outside explicit --read-folders scope"
+                    )));
+                }
+            }
+            explicit_reads
+        }
+        None => wf.clone(),
+    };
+    Ok(AgentPrincipal::with_independent_scopes(
+        opts.agent_id.clone(),
+        opts.agent_id.clone(),
+        "cli",
+        opts.session_id.clone(),
+        rf,
+        wf,
+    ))
+}
+
+fn print_help() {
+    println!(
+        "secondbrain {} — headless CLI for 2nd Brain vaults\n\n\
+         OPTIONS:\n\
+           --vault <path>              Vault directory (required)\n\
+           --agent-id <id>             Agent attribution ID (default: cli-agent)\n\
+           --session-id <id>           Session attribution ID\n\
+           --read-folders f1,f2        Authorized read folders (read-only by default)\n\
+           --write-folders f1,f2       Authorized write folders (subset of read scope)\n\
+           --json                      Emit machine-readable JSON on stdout\n\
+           -h, --help                  Show help\n\
+           -V, --version               Show version\n\n\
+         COMMANDS:\n\
+           capabilities | permissions\n\
+           workspace info | context\n\
+           notes list | search <q> | read <path> | create <path> --content <c> | update <path> --content <c> | append <path> --text <t>\n\
+           projects list | get <id> | context <id>\n\
+           tasks list <project-id> | update <task-id> <status>\n\
+           decisions record <project-id> --title <t> --decision <d> --rationale <r>\n\
+           progress record <project-id> --type <t> --summary <s>\n\
+           handoffs create <project-id> --state <s> | latest <project-id>",
+        env!("CARGO_PKG_VERSION")
+    );
+}
+
+fn execute(opts: &GlobalOpts) -> Result<Value, CliError> {
+    let vault_root = opts
+        .vault
+        .as_ref()
+        .ok_or_else(|| CliError::usage("--vault <path> is required"))?;
+    if !vault_root.is_dir() {
+        return Err(CliError::usage(format!(
+            "vault path is not a directory: {}",
+            vault_root.display()
+        )));
+    }
+    let principal = build_principal(opts)?;
+    let mut db = Database::open_vault(vault_root).map_err(CliError::from_str_err)?;
+
+    let p0 = opts.positional.first().map(String::as_str).unwrap_or("");
+    let p1 = opts.positional.get(1).map(String::as_str).unwrap_or("");
+    let p2 = opts.positional.get(2).map(String::as_str);
+    let p3 = opts.positional.get(3).map(String::as_str);
+
+    match (p0, p1) {
+        ("capabilities", "") => {
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.get_capabilities(&principal)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("permissions", "") => {
+            serde_json::to_value(&principal).map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("workspace", "info") => {
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.get_vault_info(&principal)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("workspace", "context") => serde_json::to_value(
+            context_engine::get_workspace_context(&db, &principal)
+                .map_err(CliError::from_str_err)?,
+        )
+        .map_err(|e| CliError::from_str_err(e.to_string())),
+        ("notes", "list") => {
+            let api = KnowledgeService::new(&mut db, vault_root);
+            let folder = flag_val(opts, "--folder");
+            serde_json::to_value(
+                api.list_notes(&principal, folder)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "search") => {
+            let q = p2.ok_or_else(|| CliError::usage("notes search requires <query>"))?;
+            let lim = flag_val(opts, "--limit").and_then(|s| s.parse::<usize>().ok());
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.search_notes(&principal, q, lim)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "read") => {
+            let path = p2.ok_or_else(|| CliError::usage("notes read requires <path>"))?;
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.read_note(&principal, path)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "create") => {
+            let path = p2.ok_or_else(|| CliError::usage("notes create requires <path>"))?;
+            let content = flag_val(opts, "--content")
+                .ok_or_else(|| CliError::usage("notes create requires --content"))?;
+            let mut api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.create_note(&principal, path, content)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "update") => {
+            let path = p2.ok_or_else(|| CliError::usage("notes update requires <path>"))?;
+            let content = flag_val(opts, "--content")
+                .ok_or_else(|| CliError::usage("notes update requires --content"))?;
+            let exp = flag_val(opts, "--expected-sha256");
+            let mut api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.update_note(&principal, path, content, exp)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "append") => {
+            let path = p2.ok_or_else(|| CliError::usage("notes append requires <path>"))?;
+            let text = flag_val(opts, "--text")
+                .ok_or_else(|| CliError::usage("notes append requires --text"))?;
+            let exp = flag_val(opts, "--expected-sha256");
+            let mut api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.append_note(&principal, path, text, exp)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("projects", "list") => serde_json::to_value(
+            projects::list_projects(&db, &principal).map_err(CliError::from_str_err)?,
+        )
+        .map_err(|e| CliError::from_str_err(e.to_string())),
+        ("projects", "get") => {
+            let id = p2.ok_or_else(|| CliError::usage("projects get requires <project-id>"))?;
+            serde_json::to_value(
+                projects::get_project(&db, &principal, id).map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("projects", "context") => {
+            let id = p2.ok_or_else(|| CliError::usage("projects context requires <project-id>"))?;
+            let co = ContextOptions {
+                mode: flag_val(opts, "--mode").map(str::to_string),
+                max_bytes: flag_val(opts, "--max-bytes").and_then(|s| s.parse::<usize>().ok()),
+                ..Default::default()
+            };
+            serde_json::to_value(
+                context_engine::get_project_context(&db, vault_root, &principal, id, co)
+                    .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("tasks", "list") => {
+            let id = p2.ok_or_else(|| CliError::usage("tasks list requires <project-id>"))?;
+            serde_json::to_value(
+                projects::list_project_tasks(&db, &principal, id)
+                    .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("tasks", "update") => {
+            let tid = p2.ok_or_else(|| CliError::usage("tasks update requires <task-id>"))?;
+            let status = p3.ok_or_else(|| CliError::usage("tasks update requires <status>"))?;
+            let ver = flag_val(opts, "--expected-version").and_then(|s| s.parse::<i64>().ok());
+            projects::update_task_status(&db, &principal, tid, status, ver)
+                .map_err(CliError::from_str_err)?;
+            Ok(json!({ "ok": true, "taskId": tid, "status": status }))
+        }
+        ("decisions", "record") => {
+            let id = p2.ok_or_else(|| CliError::usage("decisions record requires <project-id>"))?;
+            let title = flag_val(opts, "--title")
+                .ok_or_else(|| CliError::usage("decisions record requires --title"))?;
+            let dec = flag_val(opts, "--decision")
+                .ok_or_else(|| CliError::usage("decisions record requires --decision"))?;
+            let rat = flag_val(opts, "--rationale")
+                .ok_or_else(|| CliError::usage("decisions record requires --rationale"))?;
+            let alt = flag_val(opts, "--alternatives").unwrap_or("");
+            let cons = flag_val(opts, "--consequences").unwrap_or("");
+            serde_json::to_value(
+                projects::record_decision(&db, &principal, id, title, dec, rat, alt, cons)
+                    .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("progress", "record") => {
+            let id = p2.ok_or_else(|| CliError::usage("progress record requires <project-id>"))?;
+            let ty = flag_val(opts, "--type")
+                .ok_or_else(|| CliError::usage("progress record requires --type"))?;
+            let sum = flag_val(opts, "--summary")
+                .ok_or_else(|| CliError::usage("progress record requires --summary"))?;
+            let det = flag_val(opts, "--detail");
+            serde_json::to_value(
+                projects::record_progress(&db, &principal, id, ty, sum, det)
+                    .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("handoffs", "create") => {
+            let id = p2.ok_or_else(|| CliError::usage("handoffs create requires <project-id>"))?;
+            let state = flag_val(opts, "--state")
+                .ok_or_else(|| CliError::usage("handoffs create requires --state"))?;
+            let h = SessionHandoff {
+                id: String::new(),
+                project_id: String::new(),
+                completed_work: flag_csv(opts, "--completed"),
+                current_state: state.to_string(),
+                changed_files: flag_csv(opts, "--files"),
+                tests: flag_val(opts, "--tests").unwrap_or("").to_string(),
+                unresolved_issues: flag_csv(opts, "--unresolved"),
+                next_steps: flag_csv(opts, "--next"),
+                actor: String::new(),
+                session_id: String::new(),
+                ts_ms: 0,
+            };
+            serde_json::to_value(
+                projects::create_session_handoff(&db, &principal, id, h)
+                    .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("handoffs", "latest") => {
+            let id = p2.ok_or_else(|| CliError::usage("handoffs latest requires <project-id>"))?;
+            serde_json::to_value(
+                projects::get_latest_handoff(&db, &principal, id)
+                    .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        _ => Err(CliError::usage(format!(
+            "unknown command \"{} {}\" (run --help for usage)",
+            p0, p1
+        ))),
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let opts = match parse_global(&args) {
+        Ok(o) => o,
+        Err(e) => {
+            let err_json = json!({ "error": { "code": e.code, "message": e.message } });
+            eprintln!("{err_json}");
+            std::process::exit(e.exit_code);
+        }
+    };
+    if opts.help {
+        print_help();
+        return;
+    }
+    if opts.version {
+        println!("secondbrain {}", env!("CARGO_PKG_VERSION"));
+        return;
+    }
+    match execute(&opts) {
+        Ok(val) => {
+            if opts.json {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
+                );
+            } else {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&val).unwrap_or_else(|_| val.to_string())
+                );
+            }
+        }
+        Err(e) => {
+            if opts.json {
+                println!(
+                    "{}",
+                    json!({ "error": { "code": e.code, "message": e.message } })
+                );
+            } else {
+                eprintln!("error [{}]: {}", e.code, e.message);
+            }
+            std::process::exit(e.exit_code);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn cli_enforces_independent_scopes_json_output_and_conflicts() {
+        let tmp = TempDir::new().unwrap();
+        let v = tmp.path().to_string_lossy().to_string();
+
+        // Unknown flag rejected.
+        assert!(parse_global(&["--bogus".into()]).is_err());
+
+        // Write folder outside explicit read scope rejected.
+        let bad = parse_global(&[
+            "--vault".into(),
+            v.clone(),
+            "--read-folders".into(),
+            "Daily".into(),
+            "--write-folders".into(),
+            "Projects".into(),
+            "capabilities".into(),
+        ])
+        .unwrap();
+        assert!(build_principal(&bad).is_err());
+
+        // Read-only default cannot create note (exit code 3 = permission_denied).
+        let ro = parse_global(&[
+            "--vault".into(),
+            v.clone(),
+            "notes".into(),
+            "create".into(),
+            "Daily/a.md".into(),
+            "--content".into(),
+            "hi".into(),
+        ])
+        .unwrap();
+        let err = execute(&ro).unwrap_err();
+        assert_eq!(err.exit_code, 3);
+
+        // Mixed independent scopes: read Daily+Projects, write ONLY Projects.
+        let rw = parse_global(&[
+            "--vault".into(),
+            v.clone(),
+            "--agent-id".into(),
+            "cli-tester".into(),
+            "--read-folders".into(),
+            "Daily,Projects".into(),
+            "--write-folders".into(),
+            "Projects".into(),
+            "--json".into(),
+            "notes".into(),
+            "create".into(),
+            "Projects/p.md".into(),
+            "--content".into(),
+            "# Project Note".into(),
+        ])
+        .unwrap();
+        let created = execute(&rw).unwrap();
+        assert_eq!(created["relPath"], "Projects/p.md");
+
+        // Writing to read-only Daily is denied.
+        let deny_daily = parse_global(&[
+            "--vault".into(),
+            v.clone(),
+            "--read-folders".into(),
+            "Daily,Projects".into(),
+            "--write-folders".into(),
+            "Projects".into(),
+            "notes".into(),
+            "create".into(),
+            "Daily/no.md".into(),
+            "--content".into(),
+            "no".into(),
+        ])
+        .unwrap();
+        assert_eq!(execute(&deny_daily).unwrap_err().exit_code, 3);
+
+        // Stale SHA update returns conflict (exit code 4).
+        let conflict = parse_global(&[
+            "--vault".into(),
+            v,
+            "--write-folders".into(),
+            "Projects".into(),
+            "notes".into(),
+            "update".into(),
+            "Projects/p.md".into(),
+            "--content".into(),
+            "new".into(),
+            "--expected-sha256".into(),
+            "deadbeef".into(),
+        ])
+        .unwrap();
+        assert_eq!(execute(&conflict).unwrap_err().exit_code, 4);
+    }
+}
