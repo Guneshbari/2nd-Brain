@@ -161,6 +161,10 @@ impl KeychainState {
         Self(store)
     }
 
+    pub fn store(&self) -> Arc<dyn KeychainStore> {
+        self.0.clone()
+    }
+
     pub fn keychain_get(&self, service_key: &str) -> Result<Option<String>, String> {
         validate_keychain_key(service_key)?;
         self.0.get(SecretNamespace::Keychain, service_key)

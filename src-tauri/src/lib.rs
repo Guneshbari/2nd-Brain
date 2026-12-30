@@ -1,3 +1,4 @@
+pub mod ai_providers;
 pub mod ai_runtime;
 pub mod attachments;
 pub mod clipboard;
@@ -235,6 +236,11 @@ pub fn run() {
             commands::operator_delete,
             commands::operator_run_now,
             commands::operator_list_runs,
+            commands::ai_list_providers,
+            commands::ai_save_provider,
+            commands::ai_delete_provider,
+            commands::ai_list_models,
+            commands::ai_test_provider_connection,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 2nd Brain tauri application");

@@ -239,7 +239,7 @@ impl std::fmt::Display for AiRuntimeError {
 }
 
 /// Provider-independent completion trait implemented by OpenAI, Anthropic, Gemini,
-/// Ollama, and OpenAI-compatible adapters in Stage 6.2.
+/// Ollama, and OpenAI-compatible adapters.
 pub trait AiProvider: Send + Sync {
     fn kind(&self) -> ProviderKind;
     fn complete(
@@ -247,6 +247,21 @@ pub trait AiProvider: Send + Sync {
         req: &CompletionRequest,
         cancel: &CancellationFlag,
     ) -> Result<CompletionResponse, AiRuntimeError>;
+
+    /// Streaming completion delivering text deltas incrementally as they arrive.
+    /// Adapters override this to stream over SSE/NDJSON without buffering the whole response.
+    fn complete_streaming(
+        &self,
+        req: &CompletionRequest,
+        cancel: &CancellationFlag,
+        on_delta: &mut (dyn FnMut(&str) + Send),
+    ) -> Result<CompletionResponse, AiRuntimeError> {
+        let resp = self.complete(req, cancel)?;
+        if !resp.message.content.is_empty() {
+            on_delta(&resp.message.content);
+        }
+        Ok(resp)
+    }
 }
 
 /// Authorizes a single tool call against least-privilege vault permissions and approval gates.
@@ -456,6 +471,21 @@ pub fn list_provider_configs(db: &Database) -> Result<Vec<AiProviderConfig>, Str
         out.push(row.map_err(|e| e.to_string())?);
     }
     Ok(out)
+}
+
+pub fn get_provider_config(db: &Database, id: &str) -> Result<AiProviderConfig, String> {
+    let all = list_provider_configs(db)?;
+    all.into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| format!("ai provider \"{id}\" not found"))
+}
+
+pub fn delete_provider_config(db: &Database, id: &str) -> Result<(), String> {
+    ensure_ai_runtime_tables(db)?;
+    db.conn()
+        .execute("DELETE FROM ai_providers WHERE id = ?1", [id])
+        .map_err(|e| format!("failed to delete provider config: {e}"))?;
+    Ok(())
 }
 
 #[cfg(test)]
