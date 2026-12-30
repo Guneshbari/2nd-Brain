@@ -150,6 +150,19 @@ pub fn index_vault(db: &mut Database, vault_root: &Path) -> Result<usize, String
     Ok(indexed)
 }
 
+pub fn upsert_folder_chain(db: &mut Database, rel_path: &str) -> Result<(), String> {
+    let norm = rel_path.replace('\\', "/");
+    let mut cur = String::new();
+    for seg in norm.split('/').filter(|s| !s.is_empty() && *s != ".") {
+        if !cur.is_empty() {
+            cur.push('/');
+        }
+        cur.push_str(seg);
+        upsert_folder(db, &cur)?;
+    }
+    Ok(())
+}
+
 fn upsert_folder(db: &mut Database, rel_path: &str) -> Result<(), String> {
     let name = Path::new(rel_path)
         .file_name()
@@ -409,6 +422,10 @@ pub fn create_note(
         .unwrap_or("Untitled");
     let initial = format!("# {stem}\n");
     atomic_write_bytes(&abs, initial.as_bytes())?;
+    let trimmed_parent = parent.trim_matches('/');
+    if !trimmed_parent.is_empty() && trimmed_parent != "." {
+        upsert_folder_chain(db, trimmed_parent)?;
+    }
     index_single_note(db, vault_root, &rel, None)?;
     flush_deferred_links(db)?;
     get_note_meta(db, &rel)?.ok_or_else(|| "could not index the note that was written".to_string())
@@ -944,5 +961,23 @@ mod tests {
         // Delete removes from disk and index
         delete_note(&mut db, dir.path(), "sub/BetaRenamed.md").unwrap();
         assert!(get_note_meta(&db, "sub/BetaRenamed.md").unwrap().is_none());
+    }
+
+    #[test]
+    fn upsert_folder_chain_and_create_note_in_nested_folder_appear_in_tree() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open_vault(dir.path()).unwrap();
+
+        std::fs::create_dir_all(dir.path().join("Projects/Deep")).unwrap();
+        upsert_folder_chain(&mut db, "Projects/Deep").unwrap();
+
+        let created = create_note(&mut db, dir.path(), "Projects/Deep", "Plan").unwrap();
+        assert_eq!(created.path, "Projects/Deep/Plan.md");
+
+        let tree = list_tree(&db).unwrap();
+        let paths: Vec<&str> = tree.iter().map(|e| e.path.as_str()).collect();
+        assert!(paths.contains(&"Projects"));
+        assert!(paths.contains(&"Projects/Deep"));
+        assert!(paths.contains(&"Projects/Deep/Plan.md"));
     }
 }

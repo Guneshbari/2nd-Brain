@@ -675,19 +675,17 @@ pub fn create_folder(
     name: String,
     expected_epoch: Option<u64>,
 ) -> Result<(), String> {
-    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
-    let root = guard
-        .vault_root
-        .as_ref()
-        .ok_or_else(|| "no vault is open".to_string())?;
+    let (root, db) = open_vault_parts(&mut guard)?;
     let rel = if parent.is_empty() || parent == "." {
         name
     } else {
         format!("{}/{}", parent.trim_end_matches('/'), name)
     };
-    let abs = validate_rel_path(root, &rel)?;
-    std::fs::create_dir_all(&abs).map_err(|e| format!("failed to create folder: {e}"))
+    let abs = validate_rel_path(&root, &rel)?;
+    std::fs::create_dir_all(&abs).map_err(|e| format!("failed to create folder: {e}"))?;
+    index::upsert_folder_chain(db, &rel)
 }
 
 #[tauri::command]
@@ -696,14 +694,12 @@ pub fn ensure_folder(
     path: String,
     expected_epoch: Option<u64>,
 ) -> Result<(), String> {
-    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
-    let root = guard
-        .vault_root
-        .as_ref()
-        .ok_or_else(|| "no vault is open".to_string())?;
-    let abs = validate_rel_path(root, &path)?;
-    std::fs::create_dir_all(&abs).map_err(|e| format!("failed to ensure folder: {e}"))
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let abs = validate_rel_path(&root, &path)?;
+    std::fs::create_dir_all(&abs).map_err(|e| format!("failed to ensure folder: {e}"))?;
+    index::upsert_folder_chain(db, &path)
 }
 
 #[tauri::command]

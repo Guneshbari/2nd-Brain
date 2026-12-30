@@ -199,6 +199,7 @@ const WorkspaceShell: React.FC = () => {
   const [selectMode, setSelectMode] = useState(false);
   const [selectedPaths, setSelectedPaths] = useState<string[]>([]);
   const [creating, setCreating] = useState<"note" | "folder" | null>(null);
+  const [createParent, setCreateParent] = useState<string>("");
   const [newName, setNewName] = useState("");
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
@@ -262,16 +263,10 @@ const WorkspaceShell: React.FC = () => {
         setPaletteOpen((open) => !open);
       } else if (eventMatchesShortcut(e, shortcuts.newNote)) {
         e.preventDefault();
-        setSidebarOpen(true);
-        setFocusMode(false);
-        setCreating("note");
-        setNewName("");
+        startCreate("note", "");
       } else if (eventMatchesShortcut(e, shortcuts.newFolder)) {
         e.preventDefault();
-        setSidebarOpen(true);
-        setFocusMode(false);
-        setCreating("folder");
-        setNewName("");
+        startCreate("folder", "");
       } else if (eventMatchesShortcut(e, shortcuts.toggleSidebar)) {
         e.preventDefault();
         if (focusMode) setFocusMode(false);
@@ -399,18 +394,40 @@ const WorkspaceShell: React.FC = () => {
     setExpanded((prev) => ({ ...prev, [path]: !prev[path] }));
   };
 
+  const startCreate = (mode: "note" | "folder", parentPath = "") => {
+    setSidebarOpen(true);
+    setFocusMode(false);
+    if (parentPath) {
+      setExpanded((prev) => ({ ...prev, [parentPath]: true }));
+    }
+    setCreateParent(parentPath);
+    setCreating(mode);
+    setNewName("");
+  };
+
   const handleCreateSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     const trimmed = newName.trim();
     const mode = creating;
+    const parent = createParent;
     setCreating(null);
+    setCreateParent("");
     setNewName("");
     if (!trimmed || !mode) return;
     try {
       if (mode === "note") {
-        await createNoteInVault("", trimmed);
+        await createNoteInVault(parent, trimmed);
+        if (parent) {
+          setExpanded((prev) => ({ ...prev, [parent]: true }));
+        }
       } else {
-        await createFolderInVault("", trimmed);
+        await createFolderInVault(parent, trimmed);
+        const newFolderPath = parent ? `${parent}/${trimmed}` : trimmed;
+        setExpanded((prev) => ({
+          ...prev,
+          ...(parent ? { [parent]: true } : {}),
+          [newFolderPath]: true,
+        }));
       }
     } catch {
       // Errors surface via app statusMessage or IPC layer.
@@ -484,6 +501,30 @@ const WorkspaceShell: React.FC = () => {
                     <button
                       type="button"
                       className="sb-tree-action-btn"
+                      title={`New note in ${node.name}`}
+                      aria-label={`New note in ${node.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startCreate("note", node.path);
+                      }}
+                    >
+                      <FilePlus size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-tree-action-btn"
+                      title={`New folder in ${node.name}`}
+                      aria-label={`New folder in ${node.name}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        startCreate("folder", node.path);
+                      }}
+                    >
+                      <FolderPlus size={12} />
+                    </button>
+                    <button
+                      type="button"
+                      className="sb-tree-action-btn"
                       title="Rename folder"
                       aria-label={`Rename ${node.name}`}
                       onClick={(e) => {
@@ -510,6 +551,35 @@ const WorkspaceShell: React.FC = () => {
                 </>
               )}
             </div>
+            {isOpen && creating && createParent === node.path && (
+              <form
+                onSubmit={(e) => void handleCreateSubmit(e)}
+                style={{ paddingLeft: padLeft + 18, paddingRight: 8 }}
+              >
+                <input
+                  className="sb-inline-input"
+                  style={{ margin: "3px 0", width: "100%" }}
+                  autoFocus
+                  placeholder={
+                    creating === "note"
+                      ? `New note in ${node.name}...`
+                      : `New folder in ${node.name}...`
+                  }
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  onBlur={() => {
+                    setCreating(null);
+                    setCreateParent("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      setCreating(null);
+                      setCreateParent("");
+                    }
+                  }}
+                />
+              </form>
+            )}
             {isOpen && node.children.length > 0 && renderNodes(node.children, depth + 1)}
           </React.Fragment>
         );
@@ -829,10 +899,7 @@ const WorkspaceShell: React.FC = () => {
                 className="sb-icon-btn sb-icon-btn-sm"
                 title={`New Note (${shortcuts.newNote})`}
                 aria-label="New Note"
-                onClick={() => {
-                  setCreating("note");
-                  setNewName("");
-                }}
+                onClick={() => startCreate("note", "")}
               >
                 <FilePlus size={13} />
               </button>
@@ -841,10 +908,7 @@ const WorkspaceShell: React.FC = () => {
                 className="sb-icon-btn sb-icon-btn-sm"
                 title={`New Folder (${shortcuts.newFolder})`}
                 aria-label="New Folder"
-                onClick={() => {
-                  setCreating("folder");
-                  setNewName("");
-                }}
+                onClick={() => startCreate("folder", "")}
               >
                 <FolderPlus size={13} />
               </button>
@@ -930,7 +994,7 @@ const WorkspaceShell: React.FC = () => {
             </div>
           )}
 
-          {creating && (
+          {creating && createParent === "" && (
             <form onSubmit={(e) => void handleCreateSubmit(e)}>
               <input
                 className="sb-inline-input"
@@ -938,9 +1002,15 @@ const WorkspaceShell: React.FC = () => {
                 placeholder={creating === "note" ? "Note title..." : "Folder name..."}
                 value={newName}
                 onChange={(e) => setNewName(e.target.value)}
-                onBlur={() => setCreating(null)}
+                onBlur={() => {
+                  setCreating(null);
+                  setCreateParent("");
+                }}
                 onKeyDown={(e) => {
-                  if (e.key === "Escape") setCreating(null);
+                  if (e.key === "Escape") {
+                    setCreating(null);
+                    setCreateParent("");
+                  }
                 }}
               />
             </form>
@@ -1012,12 +1082,7 @@ const WorkspaceShell: React.FC = () => {
           <button
             type="button"
             className="sb-icon-btn"
-            onClick={() => {
-              setSidebarOpen(true);
-              setFocusMode(false);
-              setCreating("note");
-              setNewName("");
-            }}
+            onClick={() => startCreate("note", "")}
             title={`New Note (${shortcuts.newNote})`}
             aria-label="New Note"
           >
@@ -1148,12 +1213,7 @@ const WorkspaceShell: React.FC = () => {
         open={paletteOpen}
         onClose={() => setPaletteOpen(false)}
         onToggleFocusMode={() => setFocusMode((f) => !f)}
-        onNewNote={() => {
-          setSidebarOpen(true);
-          setFocusMode(false);
-          setCreating("note");
-          setNewName("");
-        }}
+        onNewNote={() => startCreate("note", "")}
       />
       <Suspense fallback={null}>
         <AccountSettingsDialog />
