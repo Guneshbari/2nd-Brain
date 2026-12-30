@@ -1,6 +1,8 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
+  Activity,
   ArrowUpDown,
+  Bot,
   Check,
   CheckSquare,
   ChevronDown,
@@ -22,6 +24,7 @@ import {
   Settings,
   Sparkles,
   Trash2,
+  Wand2,
   X,
 } from "lucide-react";
 import { AppStateProvider, useAppState } from "./state/appStore";
@@ -45,6 +48,15 @@ const DocumentViewer = lazy(() =>
 );
 const SkillsView = lazy(() =>
   import("./components/SkillsView").then((m) => ({ default: m.SkillsView }))
+);
+const OptimizerView = lazy(() =>
+  import("./components/OptimizerView").then((m) => ({ default: m.OptimizerView }))
+);
+const OperatorsView = lazy(() =>
+  import("./components/OperatorsView").then((m) => ({ default: m.OperatorsView }))
+);
+const SetupWizardModal = lazy(() =>
+  import("./components/SetupWizardModal").then((m) => ({ default: m.SetupWizardModal }))
 );
 import {
   BUILT_IN_DASHBOARDS,
@@ -216,6 +228,7 @@ const WorkspaceShell: React.FC = () => {
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
   const [htmlGalleryOpen, setHtmlGalleryOpen] = useState(false);
+  const [setupOpen, setSetupOpen] = useState(false);
   const [homeHtmlPath, setHomeHtmlPath] = useState<string | null>(() =>
     getHomeDashboardPath(vault?.path)
   );
@@ -831,6 +844,40 @@ const WorkspaceShell: React.FC = () => {
                   className="sb-popover-item"
                   onClick={() => {
                     setVaultMenuOpen(false);
+                    setSetupOpen(true);
+                  }}
+                >
+                  <Wand2 size={13} /> Workspace Setup
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`sb-popover-item${activeView === "optimizer" ? " active" : ""}`}
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    setActiveView("optimizer");
+                  }}
+                >
+                  <Activity size={13} /> Knowledge Health
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`sb-popover-item${activeView === "operators" ? " active" : ""}`}
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    setActiveView("operators");
+                  }}
+                >
+                  <Bot size={13} /> Operators
+                </button>
+                <div className="sb-popover-sep" />
+                <button
+                  type="button"
+                  role="menuitem"
+                  className="sb-popover-item"
+                  onClick={() => {
+                    setVaultMenuOpen(false);
                     void closeVault();
                   }}
                 >
@@ -1216,6 +1263,8 @@ const WorkspaceShell: React.FC = () => {
               {activeView === "graph" && <GraphView />}
               {activeView === "dashboard" && <BuiltInDashboardView />}
               {activeView === "skills" && <SkillsView />}
+              {activeView === "optimizer" && <OptimizerView />}
+              {activeView === "operators" && <OperatorsView />}
               {activeView === "viewer" && activeFile && <DocumentViewer path={activeFile.path} />}
             </Suspense>
           </div>
@@ -1253,8 +1302,10 @@ const WorkspaceShell: React.FC = () => {
         onClose={() => setPaletteOpen(false)}
         onToggleFocusMode={() => setFocusMode((f) => !f)}
         onNewNote={() => startCreate("note", "")}
+        onOpenSetup={() => setSetupOpen(true)}
       />
       <Suspense fallback={null}>
+        {setupOpen && <SetupWizardModal open={setupOpen} onClose={() => setSetupOpen(false)} />}
         <AccountSettingsDialog />
         <VaultSettingsDialog />
         <ShareDialog />

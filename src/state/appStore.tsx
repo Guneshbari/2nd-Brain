@@ -30,7 +30,9 @@ export type ActiveView =
   | "graph"
   | "dashboard"
   | "viewer"
-  | "skills";
+  | "skills"
+  | "optimizer"
+  | "operators";
 
 export type ThemeMode = "system" | "light" | "dark";
 

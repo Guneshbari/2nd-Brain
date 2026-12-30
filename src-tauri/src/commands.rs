@@ -1708,6 +1708,222 @@ pub async fn download_attachment(
     sync_batches::download_attachment_async(&vault_root, &request).await
 }
 
+// --- Shared Audit Log, Knowledge Workspace Setup, Optimizer & Operators ---
+
+#[tauri::command]
+pub fn workspace_list_audit_log(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::workspace_core::AuditLogEntry>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_root, db) = open_vault_parts(&mut guard)?;
+    crate::workspace_core::list_audit_log(db, limit.unwrap_or(50))
+}
+
+#[tauri::command]
+pub fn setup_get_state(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::setup_wizard::SetupState, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    crate::setup_wizard::load_setup_state(root)
+}
+
+#[tauri::command]
+pub fn setup_save_state(
+    state: State<'_, AppState>,
+    setup_state: crate::setup_wizard::SetupState,
+    expected_epoch: Option<u64>,
+) -> Result<crate::setup_wizard::SetupState, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    crate::setup_wizard::save_setup_state(root, setup_state)
+}
+
+#[tauri::command]
+pub fn setup_preview_plan(
+    state: State<'_, AppState>,
+    setup_state: crate::setup_wizard::SetupState,
+    expected_epoch: Option<u64>,
+) -> Result<crate::setup_wizard::SetupPlan, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    Ok(crate::setup_wizard::build_setup_plan(root, &setup_state))
+}
+
+#[tauri::command]
+pub fn setup_apply_plan(
+    state: State<'_, AppState>,
+    setup_state: crate::setup_wizard::SetupState,
+    overwrite_existing: Option<bool>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::setup_wizard::SetupApplyResult, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    crate::setup_wizard::apply_setup_plan(
+        db,
+        &root,
+        setup_state,
+        overwrite_existing.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub fn optimizer_run_audit(
+    state: State<'_, AppState>,
+    scope: Option<String>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::optimizer::OptimizerAuditReport, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    crate::optimizer::run_optimizer_audit(db, &root, scope.as_deref())
+}
+
+#[tauri::command]
+pub fn optimizer_list_runs(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::optimizer::OptimizerRunSummary>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_root, db) = open_vault_parts(&mut guard)?;
+    crate::optimizer::list_optimizer_runs(db, limit.unwrap_or(20))
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn optimizer_apply_fix(
+    state: State<'_, AppState>,
+    rel_path: String,
+    expected_sha256: String,
+    new_content: String,
+    framework: String,
+    summary: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    crate::optimizer::apply_optimizer_fix(
+        db,
+        &root,
+        &rel_path,
+        &expected_sha256,
+        &new_content,
+        &framework,
+        &summary,
+    )
+}
+
+#[tauri::command]
+pub fn optimizer_export_html(
+    state: State<'_, AppState>,
+    scope: Option<String>,
+    expected_epoch: Option<u64>,
+) -> Result<String, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let report = crate::optimizer::run_optimizer_audit(db, &root, scope.as_deref())?;
+    let html = crate::optimizer::render_html_report(&report);
+    let rel_path = "Reports/knowledge-health-report.html";
+    let abs = validate_rel_path(&root, rel_path)?;
+    index::upsert_folder_chain(db, "Reports")?;
+    atomic_write_bytes(&abs, html.as_bytes())?;
+    Ok(rel_path.to_string())
+}
+
+#[tauri::command]
+pub fn operator_list(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::operator_engine::OperatorRecord>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_root, db) = open_vault_parts(&mut guard)?;
+    crate::operator_engine::list_operators(db)
+}
+
+#[tauri::command]
+pub fn operator_create(
+    state: State<'_, AppState>,
+    input: crate::operator_engine::OperatorInput,
+    expected_epoch: Option<u64>,
+) -> Result<crate::operator_engine::OperatorRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    crate::operator_engine::create_operator(db, &root, input)
+}
+
+#[tauri::command]
+pub fn operator_set_enabled(
+    state: State<'_, AppState>,
+    id: String,
+    enabled: bool,
+    expected_epoch: Option<u64>,
+) -> Result<crate::operator_engine::OperatorRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_root, db) = open_vault_parts(&mut guard)?;
+    crate::operator_engine::set_operator_enabled(db, &id, enabled)
+}
+
+#[tauri::command]
+pub fn operator_delete(
+    state: State<'_, AppState>,
+    id: String,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_root, db) = open_vault_parts(&mut guard)?;
+    crate::operator_engine::delete_operator(db, &id)
+}
+
+#[tauri::command]
+pub fn operator_run_now(
+    state: State<'_, AppState>,
+    id: String,
+    expected_epoch: Option<u64>,
+) -> Result<crate::operator_engine::OperatorRunRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    crate::operator_engine::run_operator_now(db, &root, &id)
+}
+
+#[tauri::command]
+pub fn operator_list_runs(
+    state: State<'_, AppState>,
+    operator_id: Option<String>,
+    limit: Option<usize>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::operator_engine::OperatorRunRecord>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_root, db) = open_vault_parts(&mut guard)?;
+    crate::operator_engine::list_operator_runs(db, operator_id.as_deref(), limit.unwrap_or(30))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

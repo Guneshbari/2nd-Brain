@@ -1,5 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
+  Activity,
+  Bot,
   FilePlus,
   FileText,
   FolderOpen,
@@ -12,6 +14,7 @@ import {
   Sliders,
   Sparkles,
   Sun,
+  Wand2,
   X,
 } from "lucide-react";
 import { TreeEntry } from "../api/ipc";
@@ -31,6 +34,7 @@ interface CommandPaletteProps {
   onClose: () => void;
   onToggleFocusMode: () => void;
   onNewNote: () => void;
+  onOpenSetup?: () => void;
 }
 
 function displayName(entry: TreeEntry): string {
@@ -43,6 +47,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   onClose,
   onToggleFocusMode,
   onNewNote,
+  onOpenSetup,
 }) => {
   const {
     tree,
@@ -123,6 +128,18 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         icon: <Share2 size={15} />,
         run: () => setShowShareDialog(true),
       },
+      ...(onOpenSetup
+        ? [
+            {
+              id: "act-setup",
+              group: "Actions" as const,
+              label: "Knowledge Workspace Setup",
+              hint: "Wizard",
+              icon: <Wand2 size={15} />,
+              run: onOpenSetup,
+            },
+          ]
+        : []),
     ];
 
     const views: PaletteItem[] = [
@@ -155,6 +172,22 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         label: "Skills",
         icon: <Sparkles size={14} />,
         run: () => setActiveView("skills"),
+      },
+      {
+        id: "view-optimizer",
+        group: "Views",
+        label: "Knowledge Health & Optimizer",
+        hint: "F1–F10",
+        icon: <Activity size={14} />,
+        run: () => setActiveView("optimizer"),
+      },
+      {
+        id: "view-operators",
+        group: "Views",
+        label: "Autonomous Knowledge Operators",
+        hint: "Schedules",
+        icon: <Bot size={14} />,
+        run: () => setActiveView("operators"),
       },
     ];
 
@@ -189,6 +222,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     setShowVaultSettings,
     setShowAccountSettings,
     setShowShareDialog,
+    onOpenSetup,
     setActiveView,
     selectFile,
   ]);

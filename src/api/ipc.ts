@@ -229,6 +229,64 @@ export const ipc = {
   restoreTrashCopy: (stamp: string, relPath: string, expectedEpoch: number | null = null) =>
     call<string>("restore_trash_copy", { stamp, relPath, expectedEpoch }),
 
+  // --- Shared Audit Log ---
+  workspaceListAuditLog: (limit = 50, expectedEpoch: number | null = null) =>
+    call<unknown[]>("workspace_list_audit_log", { limit, expectedEpoch }),
+
+  // --- Knowledge Workspace Setup ---
+  setupGetState: (expectedEpoch: number | null = null) =>
+    call<unknown>("setup_get_state", { expectedEpoch }),
+  setupSaveState: (setupState: unknown, expectedEpoch: number | null = null) =>
+    call<unknown>("setup_save_state", { setupState, expectedEpoch }),
+  setupPreviewPlan: (setupState: unknown, expectedEpoch: number | null = null) =>
+    call<unknown>("setup_preview_plan", { setupState, expectedEpoch }),
+  setupApplyPlan: (
+    setupState: unknown,
+    overwriteExisting = false,
+    expectedEpoch: number | null = null
+  ) => call<unknown>("setup_apply_plan", { setupState, overwriteExisting, expectedEpoch }),
+
+  // --- Knowledge Health & Optimizer ---
+  optimizerRunAudit: (scope: string | null = null, expectedEpoch: number | null = null) =>
+    call<unknown>("optimizer_run_audit", { scope, expectedEpoch }),
+  optimizerListRuns: (limit = 20, expectedEpoch: number | null = null) =>
+    call<unknown[]>("optimizer_list_runs", { limit, expectedEpoch }),
+  optimizerApplyFix: (
+    relPath: string,
+    expectedSha256: string,
+    newContent: string,
+    framework: string,
+    summary: string,
+    expectedEpoch: number | null = null
+  ) =>
+    call<void>("optimizer_apply_fix", {
+      relPath,
+      expectedSha256,
+      newContent,
+      framework,
+      summary,
+      expectedEpoch,
+    }),
+  optimizerExportHtml: (scope: string | null = null, expectedEpoch: number | null = null) =>
+    call<string>("optimizer_export_html", { scope, expectedEpoch }),
+
+  // --- Autonomous Knowledge Operators ---
+  operatorList: (expectedEpoch: number | null = null) =>
+    call<unknown[]>("operator_list", { expectedEpoch }),
+  operatorCreate: (input: unknown, expectedEpoch: number | null = null) =>
+    call<unknown>("operator_create", { input, expectedEpoch }),
+  operatorSetEnabled: (id: string, enabled: boolean, expectedEpoch: number | null = null) =>
+    call<unknown>("operator_set_enabled", { id, enabled, expectedEpoch }),
+  operatorDelete: (id: string, expectedEpoch: number | null = null) =>
+    call<void>("operator_delete", { id, expectedEpoch }),
+  operatorRunNow: (id: string, expectedEpoch: number | null = null) =>
+    call<unknown>("operator_run_now", { id, expectedEpoch }),
+  operatorListRuns: (
+    operatorId: string | null = null,
+    limit = 30,
+    expectedEpoch: number | null = null
+  ) => call<unknown[]>("operator_list_runs", { operatorId, limit, expectedEpoch }),
+
   // --- Search, Graph, Tags & Properties ---
   searchNotes: (query: string) => call<NoteSearchResult[]>("search_notes", { query }),
   queryNotes: (query: Record<string, unknown>) => call<unknown[]>("query_notes", { query }),

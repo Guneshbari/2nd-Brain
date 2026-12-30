@@ -12,6 +12,9 @@ pub mod nav_guard;
 pub mod note_id_sync;
 pub mod notefile;
 pub mod oauth;
+pub mod operator_engine;
+pub mod optimizer;
+pub mod setup_wizard;
 pub mod skills_sync;
 pub mod starter_vault;
 pub mod state;
@@ -20,6 +23,7 @@ pub mod sync_rules;
 pub mod trash;
 pub mod vault_lifecycle;
 pub mod watcher;
+pub mod workspace_core;
 pub mod yjs;
 
 use clipboard::ClipboardState;
@@ -48,11 +52,29 @@ pub fn run() {
         )
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_deep_link::init())
-        .setup(|_app| {
+        .setup(|app| {
             log::info!(
                 "[startup] 2nd Brain {} setting up; main window created",
                 env!("CARGO_PKG_VERSION")
             );
+            // Lightweight local scheduler: checks due operators every 60s while app is open.
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut ticker = tokio::time::interval(std::time::Duration::from_secs(60));
+                loop {
+                    ticker.tick().await;
+                    let state = handle.state::<AppState>();
+                    let Ok(mut guard) = state.0.lock() else {
+                        continue;
+                    };
+                    let Some(root) = guard.vault_root.clone() else {
+                        continue;
+                    };
+                    if let Some(db) = guard.db.as_mut() {
+                        let _ = operator_engine::run_due_operators(db, &root);
+                    }
+                }
+            });
             Ok(())
         });
 
@@ -189,6 +211,21 @@ pub fn run() {
             commands::apply_bootstrap_batch,
             commands::upload_attachment,
             commands::download_attachment,
+            commands::workspace_list_audit_log,
+            commands::setup_get_state,
+            commands::setup_save_state,
+            commands::setup_preview_plan,
+            commands::setup_apply_plan,
+            commands::optimizer_run_audit,
+            commands::optimizer_list_runs,
+            commands::optimizer_apply_fix,
+            commands::optimizer_export_html,
+            commands::operator_list,
+            commands::operator_create,
+            commands::operator_set_enabled,
+            commands::operator_delete,
+            commands::operator_run_now,
+            commands::operator_list_runs,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 2nd Brain tauri application");
