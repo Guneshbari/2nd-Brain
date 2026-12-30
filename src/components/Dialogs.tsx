@@ -19,7 +19,6 @@ import {
   Sun,
   Trash2,
   Upload,
-  User,
   X,
   type LucideIcon,
 } from "lucide-react";
@@ -111,9 +110,7 @@ import {
   type ShortcutActionId,
 } from "../lib/shortcuts";
 
-type AccountTab = "profile" | "appearance" | "shortcuts" | "vaults" | "about";
-
-const PROFILE_KEY = "sb.profile.v1";
+type AccountTab = "appearance" | "shortcuts" | "vaults" | "about";
 
 export const AccountSettingsDialog: React.FC = () => {
   const {
@@ -123,41 +120,11 @@ export const AccountSettingsDialog: React.FC = () => {
     openVaultByPath,
     pickAndOpenVault,
   } = useAppState();
-  const [tab, setTab] = useState<AccountTab>("profile");
-  const [displayName, setDisplayName] = useState(() => {
-    try {
-      const raw = localStorage.getItem(PROFILE_KEY);
-      if (raw) return (JSON.parse(raw) as { name?: string }).name ?? "";
-    } catch {
-      // ignore
-    }
-    return "";
-  });
-  const [activityStatus, setActivityStatus] = useState(() => {
-    try {
-      const raw = localStorage.getItem(PROFILE_KEY);
-      if (raw) return (JSON.parse(raw) as { status?: string }).status ?? "Local-first";
-    } catch {
-      // ignore
-    }
-    return "Local-first";
-  });
-  const [savedProfile, setSavedProfile] = useState(false);
+  const [tab, setTab] = useState<AccountTab>("appearance");
 
   if (!showAccountSettings) return null;
 
-  const saveProfile = () => {
-    try {
-      localStorage.setItem(PROFILE_KEY, JSON.stringify({ name: displayName, status: activityStatus }));
-    } catch {
-      // ignore
-    }
-    setSavedProfile(true);
-    setTimeout(() => setSavedProfile(false), 1500);
-  };
-
   const tabs: Array<{ id: AccountTab; label: string; Icon: LucideIcon }> = [
-    { id: "profile", label: "Profile", Icon: User },
     { id: "appearance", label: "Appearance", Icon: Palette },
     { id: "shortcuts", label: "Shortcuts", Icon: Keyboard },
     { id: "vaults", label: "Vaults", Icon: FolderOpen },
@@ -165,8 +132,8 @@ export const AccountSettingsDialog: React.FC = () => {
   ];
 
   return (
-    <DialogFrame title="Settings" onClose={() => setShowAccountSettings(false)} wide>
-      <nav className="sb-settings-rail" aria-label="Account settings sections">
+    <DialogFrame title="Preferences" onClose={() => setShowAccountSettings(false)} wide>
+      <nav className="sb-settings-rail" aria-label="Preferences sections">
         {tabs.map(({ id, label, Icon }) => (
           <button
             key={id}
@@ -181,40 +148,6 @@ export const AccountSettingsDialog: React.FC = () => {
       </nav>
 
       <div className="sb-settings-pane">
-        {tab === "profile" && (
-          <div className="sb-settings-stack">
-            <div>
-              <label className="sb-field-label" htmlFor="sb-profile-name">
-                Your name
-              </label>
-              <input
-                id="sb-profile-name"
-                className="sb-input"
-                placeholder="Display name"
-                value={displayName}
-                onChange={(e) => setDisplayName(e.target.value)}
-              />
-            </div>
-            <div>
-              <label className="sb-field-label" htmlFor="sb-profile-status">
-                Activity status
-              </label>
-              <input
-                id="sb-profile-status"
-                className="sb-input"
-                placeholder="Local-first"
-                value={activityStatus}
-                onChange={(e) => setActivityStatus(e.target.value)}
-              />
-            </div>
-            <div>
-              <button type="button" className="sb-btn sb-btn-primary" onClick={saveProfile}>
-                {savedProfile ? "Saved" : "Save profile"}
-              </button>
-            </div>
-          </div>
-        )}
-
         {tab === "appearance" && (
           <div className="sb-settings-stack">
             <h2 className="sb-settings-heading">Appearance</h2>

@@ -22,7 +22,6 @@ import {
   Settings,
   Sparkles,
   Trash2,
-  User,
   X,
 } from "lucide-react";
 import { AppStateProvider, useAppState } from "./state/appStore";
@@ -1065,7 +1064,7 @@ const WorkspaceShell: React.FC = () => {
               aria-label="Settings"
             >
               <span className="sb-avatar">
-                <User size={13} />
+                <Settings size={15} />
               </span>
               <span style={{ minWidth: 0, flex: 1 }}>
                 <div
@@ -1078,10 +1077,10 @@ const WorkspaceShell: React.FC = () => {
                     whiteSpace: "nowrap",
                   }}
                 >
-                  {vaultName}
+                  Preferences
                 </div>
                 <div style={{ fontSize: 12.5, color: "var(--sb-muted)" }}>
-                  Local vault · Settings
+                  Appearance &amp; shortcuts
                 </div>
               </span>
             </button>
