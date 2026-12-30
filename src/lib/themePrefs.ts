@@ -27,17 +27,17 @@ export const ACCENT_PRESETS: Array<{
   {
     id: "emerald",
     label: "Emerald",
-    accent: "#059669",
-    hover: "#10b981",
-    soft: "rgba(5, 150, 105, 0.18)",
+    accent: "#047857",
+    hover: "#065f46",
+    soft: "rgba(4, 120, 87, 0.18)",
     text: "#6ee7b7",
   },
   {
     id: "amber",
     label: "Amber",
-    accent: "#d97706",
-    hover: "#f59e0b",
-    soft: "rgba(217, 119, 6, 0.18)",
+    accent: "#b45309",
+    hover: "#92400e",
+    soft: "rgba(180, 83, 9, 0.18)",
     text: "#fcd34d",
   },
   {
@@ -51,9 +51,9 @@ export const ACCENT_PRESETS: Array<{
   {
     id: "cyan",
     label: "Cyan",
-    accent: "#0891b2",
-    hover: "#06b6d4",
-    soft: "rgba(8, 145, 178, 0.18)",
+    accent: "#0e7490",
+    hover: "#155e75",
+    soft: "rgba(14, 116, 144, 0.18)",
     text: "#67e8f9",
   },
   {

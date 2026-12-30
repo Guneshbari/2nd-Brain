@@ -801,7 +801,7 @@ const WorkspaceShell: React.FC = () => {
             {pickingHome && !homeNotePath && (
               <div className="sb-home-picker">
                 {noteEntries.length === 0 ? (
-                  <div style={{ fontSize: 11.5, color: "var(--sb-muted)", padding: "6px 8px" }}>
+                  <div style={{ fontSize: 12.5, color: "var(--sb-muted)", padding: "6px 8px" }}>
                     No notes yet.
                   </div>
                 ) : (
@@ -922,7 +922,7 @@ const WorkspaceShell: React.FC = () => {
               <button
                 type="button"
                 className="sb-btn sb-btn-danger"
-                style={{ height: 24, padding: "0 8px", fontSize: 11.5 }}
+                style={{ height: 24, padding: "0 8px", fontSize: 12 }}
                 onClick={() => void handleBatchDelete()}
               >
                 <Trash2 size={11} /> Delete
