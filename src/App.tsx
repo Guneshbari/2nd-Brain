@@ -48,6 +48,12 @@ const DocumentViewer = lazy(() =>
 const SkillsView = lazy(() =>
   import("./components/SkillsView").then((m) => ({ default: m.SkillsView }))
 );
+import {
+  BUILT_IN_DASHBOARDS,
+  clearActiveDashboardId,
+  DASHBOARD_CHANGE_EVENT,
+  getPinnedDashboardId,
+} from "./components/BuiltInDashboards";
 const BuiltInDashboardView = lazy(() =>
   import("./components/BuiltInDashboards").then((m) => ({ default: m.BuiltInDashboardView }))
 );
@@ -205,32 +211,24 @@ const WorkspaceShell: React.FC = () => {
   const [newName, setNewName] = useState("");
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
-  const [pickingHome, setPickingHome] = useState(false);
-  const [homeNotePath, setHomeNotePath] = useState<string | null>(null);
+  const [homeDashboardId, setHomeDashboardId] = useState<string | null>(() =>
+    getPinnedDashboardId()
+  );
 
   useEffect(() => {
-    if (!vault?.path) {
-      setHomeNotePath(null);
-      return;
-    }
-    try {
-      setHomeNotePath(localStorage.getItem(`sb.homeNote.${vault.path}`));
-    } catch {
-      setHomeNotePath(null);
-    }
+    setHomeDashboardId(getPinnedDashboardId());
+    const onDashChange = () => setHomeDashboardId(getPinnedDashboardId());
+    window.addEventListener(DASHBOARD_CHANGE_EVENT, onDashChange);
+    return () => window.removeEventListener(DASHBOARD_CHANGE_EVENT, onDashChange);
   }, [vault?.path]);
 
-  const setHomeNote = (path: string | null) => {
-    setHomeNotePath(path);
-    setPickingHome(false);
-    if (!vault?.path) return;
-    try {
-      if (path) localStorage.setItem(`sb.homeNote.${vault.path}`, path);
-      else localStorage.removeItem(`sb.homeNote.${vault.path}`);
-    } catch {
-      // ignore storage errors
-    }
-  };
+  const homeDashboard = useMemo(
+    () =>
+      homeDashboardId
+        ? (BUILT_IN_DASHBOARDS.find((d) => d.id === homeDashboardId) ?? null)
+        : null,
+    [homeDashboardId]
+  );
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -245,11 +243,10 @@ const WorkspaceShell: React.FC = () => {
           target!.isContentEditable);
 
       if (e.key === "Escape") {
-        if (vaultMenuOpen || sortMenuOpen || pickingHome || creating) {
+        if (vaultMenuOpen || sortMenuOpen || creating) {
           e.preventDefault();
           setVaultMenuOpen(false);
           setSortMenuOpen(false);
-          setPickingHome(false);
           setCreating(null);
           return;
         }
@@ -319,7 +316,6 @@ const WorkspaceShell: React.FC = () => {
     focusMode,
     openTabs,
     paletteOpen,
-    pickingHome,
     selectFile,
     setActiveView,
     setShowAccountSettings,
@@ -678,7 +674,6 @@ const WorkspaceShell: React.FC = () => {
       );
     });
 
-  const noteEntries = tree.filter((e) => !e.isDir && !e.path.split("/").some((s) => IGNORED_SEGMENTS.has(s)));
   const handleRenameSubmit = async (fromPath: string, isDir: boolean) => {
     const trimmed = renameDraft.trim();
     setRenamingPath(null);
@@ -833,97 +828,49 @@ const WorkspaceShell: React.FC = () => {
 
           <div className="sb-home-section">
             <span className="sb-section-label">Home</span>
-            {homeNotePath ? (
+            {homeDashboard ? (
               <div className="sb-home-pinned">
                 <button
                   type="button"
-                  className="sb-home-pinned-open"
-                  onClick={() => {
-                    const entry = noteEntries.find((n) => n.path === homeNotePath) ?? {
-                      path: homeNotePath,
-                      name: homeNotePath.split("/").pop() || homeNotePath,
-                    };
-                    void selectFile(entry);
-                  }}
+                  className={`sb-home-pinned-open${activeView === "dashboard" ? " active" : ""}`}
+                  title={`Open ${homeDashboard.name} dashboard`}
+                  onClick={() => setActiveView("dashboard")}
                 >
-                  <Home size={13} />
-                  <span className="sb-tree-label">{displayNoteName(homeNotePath)}</span>
+                  <LayoutGrid size={15} style={{ color: homeDashboard.accent, flexShrink: 0 }} />
+                  <span className="sb-tree-label">{homeDashboard.name}</span>
                 </button>
                 <button
                   type="button"
                   className="sb-icon-btn sb-icon-btn-sm"
-                  aria-label="Clear home note"
-                  title="Clear home note"
-                  onClick={() => setHomeNote(null)}
+                  aria-label="Change dashboard template"
+                  title="Change dashboard template"
+                  onClick={() => setShowVaultSettings(true, "dashboards")}
                 >
-                  <X size={12} />
+                  <Sparkles size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="sb-icon-btn sb-icon-btn-sm"
+                  aria-label="Remove pinned dashboard"
+                  title="Remove pinned dashboard"
+                  onClick={() => {
+                    clearActiveDashboardId();
+                    setHomeDashboardId(null);
+                  }}
+                >
+                  <X size={13} />
                 </button>
               </div>
             ) : (
               <button
                 type="button"
                 className="sb-home-btn"
-                onClick={() => setPickingHome((p) => !p)}
+                title="Create a dashboard for this vault"
+                onClick={() => setShowVaultSettings(true, "dashboards")}
               >
-                <Home size={15} />
-                <span>Set a home</span>
+                <LayoutGrid size={15} />
+                <span>Create dashboard</span>
               </button>
-            )}
-            {pickingHome && !homeNotePath && (
-              <div className="sb-home-picker">
-                <button
-                  type="button"
-                  className="sb-tree-row sb-home-picker-primary"
-                  onClick={() => {
-                    setPickingHome(false);
-                    setShowVaultSettings(true, "dashboards");
-                  }}
-                >
-                  <LayoutGrid size={15} style={{ flexShrink: 0 }} />
-                  <span className="sb-tree-label">Create dashboard</span>
-                </button>
-                <button
-                  type="button"
-                  className="sb-tree-row"
-                  onClick={() => {
-                    setPickingHome(false);
-                    setActiveView("dashboard");
-                  }}
-                >
-                  <Sparkles size={15} style={{ flexShrink: 0 }} />
-                  <span className="sb-tree-label">Open dashboard view</span>
-                </button>
-                {activeFile && (
-                  <button
-                    type="button"
-                    className="sb-tree-row"
-                    onClick={() => setHomeNote(activeFile.path)}
-                  >
-                    <Home size={15} style={{ flexShrink: 0 }} />
-                    <span className="sb-tree-label">Pin current note</span>
-                  </button>
-                )}
-                {noteEntries.length > 0 && (
-                  <div className="sb-home-picker-divider" />
-                )}
-                {noteEntries.length === 0 ? (
-                  <div style={{ fontSize: 12.5, color: "var(--sb-muted)", padding: "6px 8px" }}>
-                    No notes yet.
-                  </div>
-                ) : (
-                  noteEntries.slice(0, 10).map((n) => (
-                    <button
-                      key={n.path}
-                      type="button"
-                      className="sb-tree-row"
-                      onClick={() => setHomeNote(n.path)}
-                    >
-                      <FileText size={12} style={{ opacity: 0.6 }} />
-                      <span className="sb-tree-label">{displayNoteName(n.name || n.path)}</span>
-                    </button>
-                  ))
-                )}
-              </div>
             )}
           </div>
 

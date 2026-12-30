@@ -106,14 +106,20 @@ export const BUILT_IN_DASHBOARDS: BuiltInDashboardDef[] = [
 
 const ACTIVE_DASH_KEY = "sb.activeDashboard.v1";
 
-export function getActiveDashboardId(): string {
+export const DASHBOARD_CHANGE_EVENT = "sb-dashboard-changed";
+
+export function getPinnedDashboardId(): string | null {
   try {
     const saved = localStorage.getItem(ACTIVE_DASH_KEY);
     if (saved && BUILT_IN_DASHBOARDS.some((d) => d.id === saved)) return saved;
   } catch {
     // ignore
   }
-  return BUILT_IN_DASHBOARDS[0].id;
+  return null;
+}
+
+export function getActiveDashboardId(): string {
+  return getPinnedDashboardId() ?? BUILT_IN_DASHBOARDS[0].id;
 }
 
 export function setActiveDashboardId(id: string): void {
@@ -121,6 +127,20 @@ export function setActiveDashboardId(id: string): void {
     localStorage.setItem(ACTIVE_DASH_KEY, id);
   } catch {
     // ignore
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(DASHBOARD_CHANGE_EVENT, { detail: id }));
+  }
+}
+
+export function clearActiveDashboardId(): void {
+  try {
+    localStorage.removeItem(ACTIVE_DASH_KEY);
+  } catch {
+    // ignore
+  }
+  if (typeof window !== "undefined") {
+    window.dispatchEvent(new CustomEvent(DASHBOARD_CHANGE_EVENT, { detail: null }));
   }
 }
 
