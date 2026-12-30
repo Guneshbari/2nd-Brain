@@ -4370,3 +4370,215 @@ input.sb-input,
     grid-template-columns: 1fr;
   }
 }
+
+/* ================= Cohesive Motion & Transitions ================= */
+
+@keyframes sb-backdrop-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sb-dialog-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sb-popover-in {
+  from {
+    opacity: 0;
+    transform: translateY(-4px) scale(0.98);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes sb-panel-in-right {
+  from {
+    opacity: 0;
+    transform: translateX(10px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes sb-panel-in-left {
+  from {
+    opacity: 0;
+    transform: translateX(-8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes sb-view-in {
+  from {
+    opacity: 0;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+/* Entrance transitions for overlays, dialogs, sidebars, and views */
+.sb-backdrop {
+  animation: sb-backdrop-in 140ms var(--sb-ease) both;
+}
+
+.sb-dialog,
+.sb-palette {
+  animation: sb-dialog-in 190ms var(--sb-ease) both;
+}
+
+.sb-menu,
+.sb-sort-menu,
+.sb-vault-menu,
+.sb-popover {
+  animation: sb-popover-in 140ms var(--sb-ease) both;
+}
+
+.sb-sidebar {
+  animation: sb-panel-in-left 170ms var(--sb-ease) both;
+}
+
+.sb-right-panel,
+.sb-activity-panel {
+  animation: sb-panel-in-right 170ms var(--sb-ease) both;
+}
+
+.sb-settings-pane > *,
+.sb-page,
+.sb-dash-page,
+.sb-activity-list,
+.sb-update-card {
+  animation: sb-view-in 165ms var(--sb-ease) both;
+}
+
+/* Tactile press feedback & crisp hover polish */
+.sb-btn,
+.sb-icon-btn,
+.sb-activity-tab,
+.sb-font-option,
+.sb-home-btn,
+.sb-home-pinned-open {
+  transition:
+    background var(--sb-fast) var(--sb-ease),
+    border-color var(--sb-fast) var(--sb-ease),
+    color var(--sb-fast) var(--sb-ease),
+    transform 100ms var(--sb-ease),
+    opacity var(--sb-fast) var(--sb-ease);
+}
+
+.sb-btn:active:not(:disabled),
+.sb-icon-btn:active:not(:disabled),
+.sb-activity-tab:active,
+.sb-font-option:active,
+.sb-home-btn:active {
+  transform: scale(0.975);
+}
+
+/* Subtle hover lift on dashboard cards & tiles */
+.sb-dash-tile,
+.sb-dash-kpi-card,
+.sb-dash-section {
+  transition:
+    transform 160ms var(--sb-ease),
+    border-color var(--sb-fast) var(--sb-ease),
+    box-shadow 160ms var(--sb-ease),
+    background var(--sb-fast) var(--sb-ease);
+}
+
+.sb-dash-tile:hover,
+.sb-dash-kpi-card:hover {
+  transform: translateY(-2px);
+}
+
+.sb-dash-tile-overlay {
+  transition: opacity 150ms var(--sb-ease);
+}
+
+.sb-dash-tile-overlay .sb-btn {
+  transform: translateY(4px);
+  transition:
+    transform 160ms var(--sb-ease),
+    background var(--sb-fast) var(--sb-ease),
+    color var(--sb-fast) var(--sb-ease);
+}
+
+.sb-dash-tile:hover .sb-dash-tile-overlay .sb-btn,
+.sb-dash-tile:focus-within .sb-dash-tile-overlay .sb-btn {
+  transform: translateY(0);
+}
+
+/* Smooth progress bars & tree row actions */
+.sb-dash-bar-fill {
+  transition: width 280ms var(--sb-ease);
+}
+
+.sb-tree-row-actions {
+  transition: opacity 130ms var(--sb-ease);
+}
+
+.sb-palette-item,
+.sb-activity-item {
+  transition:
+    background var(--sb-fast) var(--sb-ease),
+    border-color var(--sb-fast) var(--sb-ease),
+    color var(--sb-fast) var(--sb-ease);
+}
+
+/* Respect OS reduced-motion preference globally */
+@media (prefers-reduced-motion: reduce) {
+  .sb-backdrop,
+  .sb-dialog,
+  .sb-palette,
+  .sb-menu,
+  .sb-sort-menu,
+  .sb-vault-menu,
+  .sb-popover,
+  .sb-sidebar,
+  .sb-right-panel,
+  .sb-activity-panel,
+  .sb-settings-pane > *,
+  .sb-page,
+  .sb-dash-page,
+  .sb-activity-list,
+  .sb-update-card {
+    animation: none !important;
+  }
+
+  .sb-btn,
+  .sb-icon-btn,
+  .sb-activity-tab,
+  .sb-font-option,
+  .sb-home-btn,
+  .sb-home-pinned-open,
+  .sb-dash-tile,
+  .sb-dash-kpi-card,
+  .sb-dash-section,
+  .sb-dash-tile-overlay,
+  .sb-dash-tile-overlay .sb-btn,
+  .sb-dash-bar-fill,
+  .sb-tree-row-actions,
+  .sb-palette-item,
+  .sb-activity-item {
+    transition-duration: 0.01ms !important;
+  }
+}
