@@ -16,6 +16,7 @@ pub mod notefile;
 pub mod oauth;
 pub mod operator_engine;
 pub mod optimizer;
+pub mod projects;
 pub mod setup_wizard;
 pub mod skills_sync;
 pub mod starter_vault;
