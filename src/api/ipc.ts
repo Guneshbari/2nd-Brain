@@ -226,6 +226,8 @@ export const ipc = {
     call<string>("read_trash_copy", { stamp, relPath, expectedEpoch }),
   deleteTrashCopy: (stamp: string, relPath: string, expectedEpoch: number | null = null) =>
     call<void>("delete_trash_copy", { stamp, relPath, expectedEpoch }),
+  restoreTrashCopy: (stamp: string, relPath: string, expectedEpoch: number | null = null) =>
+    call<string>("restore_trash_copy", { stamp, relPath, expectedEpoch }),
 
   // --- Search, Graph, Tags & Properties ---
   searchNotes: (query: string) => call<NoteSearchResult[]>("search_notes", { query }),

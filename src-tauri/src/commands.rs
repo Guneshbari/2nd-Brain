@@ -568,6 +568,30 @@ pub fn delete_trash_copy(
 }
 
 #[tauri::command]
+pub fn restore_trash_copy(
+    state: State<'_, AppState>,
+    stamp: String,
+    rel_path: String,
+    expected_epoch: Option<u64>,
+) -> Result<String, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let restored = trash::restore_trash_copy(&root, &stamp, &rel_path)?;
+    if let Some((parent, _)) = restored.rsplit_once('/') {
+        if !parent.is_empty() {
+            index::upsert_folder_chain(db, parent)?;
+        }
+    }
+    let lower = restored.to_ascii_lowercase();
+    if lower.ends_with(".md") || lower.ends_with(".markdown") {
+        index::index_single_note(db, &root, &restored, None)?;
+        index::flush_deferred_links(db)?;
+    }
+    Ok(restored)
+}
+
+#[tauri::command]
 pub fn clipboard_write(
     clipboard: State<'_, ClipboardState>,
     text: String,

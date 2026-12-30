@@ -1,4 +1,5 @@
 use crate::db::Database;
+use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use serde::{Deserialize, Serialize};
 use std::fs::OpenOptions;
 use std::io;
@@ -265,6 +266,70 @@ pub fn delete_trash_copy(vault_root: &Path, stamp: &str, rel_path: &str) -> Resu
         }
     }
     Ok(())
+}
+
+/// Computes a non-conflicting vault-relative path for restoring a trashed file.
+/// Uses the original path when free; otherwise appends ` (restored)` or ` (restored N)`.
+fn choose_restore_rel_path(vault_root: &Path, rel_path: &str) -> Result<(String, PathBuf), String> {
+    let normalized = validate_trash_rel(rel_path)?
+        .to_string_lossy()
+        .replace('\\', "/");
+    let orig_abs = validate_rel_path(vault_root, &normalized)?;
+    if !orig_abs.exists() {
+        return Ok((normalized, orig_abs));
+    }
+
+    let p = Path::new(&normalized);
+    let parent = p
+        .parent()
+        .map(|d| d.to_string_lossy().replace('\\', "/"))
+        .filter(|s| !s.is_empty() && s != ".");
+    let stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("note");
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+
+    let mut attempt = 1u64;
+    loop {
+        let suffix = if attempt == 1 {
+            " (restored)".to_string()
+        } else {
+            format!(" (restored {attempt})")
+        };
+        let file_name = if ext.is_empty() {
+            format!("{stem}{suffix}")
+        } else {
+            format!("{stem}{suffix}.{ext}")
+        };
+        let candidate_rel = match &parent {
+            Some(dir) => format!("{dir}/{file_name}"),
+            None => file_name,
+        };
+        let candidate_abs = validate_rel_path(vault_root, &candidate_rel)?;
+        if !candidate_abs.exists() {
+            return Ok((candidate_rel, candidate_abs));
+        }
+        attempt += 1;
+    }
+}
+
+/// Restores a recovery copy from `.context/trash/<stamp>/<rel_path>` back into the vault,
+/// refusing symlink escapes and never overwriting an existing file.
+/// Returns the restored vault-relative path.
+pub fn restore_trash_copy(
+    vault_root: &Path,
+    stamp: &str,
+    rel_path: &str,
+) -> Result<String, String> {
+    let src = resolve_copy_path(vault_root, stamp, rel_path)?;
+    let (dest_rel, dest_abs) = choose_restore_rel_path(vault_root, rel_path)?;
+    let bytes = std::fs::read(&src).map_err(|e| format!("failed to read trash copy: {e}"))?;
+    atomic_write_bytes(&dest_abs, &bytes)
+        .map_err(|e| format!("failed to restore trash copy: {e}"))?;
+    delete_trash_copy(vault_root, stamp, rel_path)?;
+    Ok(dest_rel)
 }
 
 pub fn empty_trash(vault_root: &Path) -> Result<(), String> {
@@ -535,6 +600,67 @@ mod tests {
         assert_eq!(
             read_trash_copy(tmp.path(), "999", "sub/linked.md").unwrap_err(),
             "refusing a recovery copy behind a symlink"
+        );
+    }
+
+    #[test]
+    fn restore_trash_copy_restores_file_and_prunes_empty_stamp() {
+        let tmp = TempDir::new().unwrap();
+        let orig = tmp.path().join("Projects/Plan.md");
+        std::fs::create_dir_all(orig.parent().unwrap()).unwrap();
+        std::fs::write(&orig, "# Original Plan").unwrap();
+
+        let saved = save_trash_copy(tmp.path(), "Projects/Plan.md", &orig).unwrap();
+        std::fs::remove_file(&orig).unwrap();
+        std::fs::remove_dir(orig.parent().unwrap()).unwrap();
+
+        let restored = restore_trash_copy(tmp.path(), &saved.stamp, &saved.rel_path).unwrap();
+        assert_eq!(restored, "Projects/Plan.md");
+        assert_eq!(std::fs::read_to_string(&orig).unwrap(), "# Original Plan");
+        assert!(list_trash_copies(tmp.path()).unwrap().is_empty());
+        assert!(!tmp
+            .path()
+            .join(".context/trash")
+            .join(&saved.stamp)
+            .exists());
+    }
+
+    #[test]
+    fn restore_trash_copy_avoids_overwriting_existing_file() {
+        let tmp = TempDir::new().unwrap();
+        let orig = tmp.path().join("note.md");
+        std::fs::write(&orig, "v1").unwrap();
+        let copy1 = save_trash_copy(tmp.path(), "note.md", &orig).unwrap();
+        std::fs::write(&orig, "v2").unwrap();
+        let copy2 = save_trash_copy(tmp.path(), "note.md", &orig).unwrap();
+        std::fs::write(&orig, "current").unwrap();
+
+        let r1 = restore_trash_copy(tmp.path(), &copy1.stamp, &copy1.rel_path).unwrap();
+        assert_eq!(r1, "note (restored).md");
+        let r2 = restore_trash_copy(tmp.path(), &copy2.stamp, &copy2.rel_path).unwrap();
+        assert_eq!(r2, "note (restored 2).md");
+
+        assert_eq!(std::fs::read_to_string(&orig).unwrap(), "current");
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("note (restored).md")).unwrap(),
+            "v1"
+        );
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("note (restored 2).md")).unwrap(),
+            "v2"
+        );
+    }
+
+    #[test]
+    fn restore_trash_copy_rejects_traversal_and_missing() {
+        let tmp = TempDir::new().unwrap();
+        assert_eq!(
+            restore_trash_copy(tmp.path(), "123", "../escape.md").unwrap_err(),
+            "path traversal ('..') is not allowed"
+        );
+        assert_eq!(
+            restore_trash_copy(tmp.path(), "123", "missing.md").unwrap_err(),
+            "recovery copy not found"
         );
     }
 }

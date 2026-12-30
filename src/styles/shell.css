@@ -3137,19 +3137,38 @@ input.sb-input,
   width: 100%;
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 9px 10px;
+  gap: 6px;
+  padding: 6px 8px;
   border-radius: var(--sb-r-md);
   border: 1px solid var(--sb-border);
   background: var(--sb-surface);
   color: var(--sb-text);
-  text-align: left;
-  cursor: pointer;
 }
 
 .sb-activity-item:hover {
   background: var(--sb-surface-2);
   border-color: var(--sb-border-strong);
+}
+
+.sb-activity-item-main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 3px 2px;
+  border: none;
+  background: transparent;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.sb-activity-restore-btn {
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  color: var(--sb-text);
 }
 
 .sb-activity-item-meta {

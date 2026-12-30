@@ -1202,6 +1202,7 @@ const WorkspaceShell: React.FC = () => {
               onOpenTrash={() => {
                 setShowVaultSettings(true, "trash");
               }}
+              onRestored={refreshTree}
             />
           )}
         </div>

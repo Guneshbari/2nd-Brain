@@ -12,6 +12,7 @@ import {
   Palette,
   Plus,
   RefreshCw,
+  RotateCcw,
   Search,
   Settings,
   Sparkles,
@@ -1181,15 +1182,45 @@ export const VaultSettingsDialog: React.FC = () => {
                       <div style={{ fontSize: 13, fontWeight: 500 }}>{item.relPath}</div>
                       <div className="sb-mono-path">{item.stamp}</div>
                     </div>
-                    <div style={{ display: "flex", gap: 6 }}>
+                    <div style={{ display: "flex", gap: 6, flexShrink: 0 }}>
+                      <button
+                        type="button"
+                        className="sb-btn sb-btn-primary"
+                        onClick={async () => {
+                          setMessage(null);
+                          try {
+                            const restored = await ipc.restoreTrashCopy(
+                              item.stamp,
+                              item.relPath,
+                              epoch
+                            );
+                            setTrashItems((prev) =>
+                              prev.filter(
+                                (x) => !(x.stamp === item.stamp && x.relPath === item.relPath)
+                              )
+                            );
+                            setTrashPreview(null);
+                            await refreshTree();
+                            setImportOk(true);
+                            setMessage(`Restored to "${restored}".`);
+                          } catch (err) {
+                            setImportOk(false);
+                            setMessage(String(err));
+                          }
+                        }}
+                      >
+                        <RotateCcw size={13} /> Restore
+                      </button>
                       <button
                         type="button"
                         className="sb-btn"
                         onClick={async () => {
+                          setMessage(null);
                           try {
                             const txt = await ipc.readTrashCopy(item.stamp, item.relPath, epoch);
                             setTrashPreview(txt);
                           } catch (err) {
+                            setImportOk(false);
                             setMessage(String(err));
                           }
                         }}
@@ -1200,6 +1231,7 @@ export const VaultSettingsDialog: React.FC = () => {
                         type="button"
                         className="sb-btn sb-btn-danger"
                         onClick={async () => {
+                          setMessage(null);
                           try {
                             await ipc.deleteTrashCopy(item.stamp, item.relPath, epoch);
                             setTrashItems((prev) =>
@@ -1207,7 +1239,9 @@ export const VaultSettingsDialog: React.FC = () => {
                                 (x) => !(x.stamp === item.stamp && x.relPath === item.relPath)
                               )
                             );
+                            setTrashPreview(null);
                           } catch (err) {
+                            setImportOk(false);
                             setMessage(String(err));
                           }
                         }}
@@ -1224,7 +1258,9 @@ export const VaultSettingsDialog: React.FC = () => {
                 {trashPreview}
               </pre>
             )}
-            {message && <div className="sb-settings-help">{message}</div>}
+            {message && (
+              <div className={importOk ? "sb-success-banner" : "sb-error-banner"}>{message}</div>
+            )}
           </div>
         )}
       </div>

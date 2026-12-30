@@ -99,6 +99,7 @@ pub fn run() {
             commands::list_trash_copies,
             commands::read_trash_copy,
             commands::delete_trash_copy,
+            commands::restore_trash_copy,
             commands::clipboard_write,
             commands::clipboard_clear_if,
             commands::dashboard_mount_view,

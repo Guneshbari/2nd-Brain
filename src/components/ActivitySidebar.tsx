@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from "react";
-import { ListTodo, Megaphone, Trash2, X } from "lucide-react";
+import { ListTodo, Megaphone, RotateCcw, Trash2, X } from "lucide-react";
 import { ipc } from "../api/ipc";
 
 interface TrashCopyItem {
@@ -11,15 +11,18 @@ interface ActivitySidebarProps {
   epoch: number | null;
   onClose: () => void;
   onOpenTrash: () => void;
+  onRestored?: () => void | Promise<void>;
 }
 
 export const ActivitySidebar: React.FC<ActivitySidebarProps> = ({
   epoch,
   onClose,
   onOpenTrash,
+  onRestored,
 }) => {
   const [tab, setTab] = useState<"activity" | "updates">("activity");
   const [items, setItems] = useState<TrashCopyItem[]>([]);
+  const [notice, setNotice] = useState<{ text: string; ok: boolean } | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -95,19 +98,55 @@ export const ActivitySidebar: React.FC<ActivitySidebarProps> = ({
                   Open Trash
                 </button>
               </div>
-              {items.slice(0, 30).map((item) => (
-                <button
-                  key={`${item.stamp}/${item.relPath}`}
-                  type="button"
-                  className="sb-activity-item"
-                  onClick={onOpenTrash}
+              {notice && (
+                <div
+                  className={notice.ok ? "sb-success-banner" : "sb-error-banner"}
+                  style={{ marginBottom: 8 }}
                 >
-                  <Trash2 size={14} style={{ flexShrink: 0, opacity: 0.7 }} />
-                  <span className="sb-activity-item-meta">
-                    <span className="sb-activity-item-path">{item.relPath}</span>
-                    <span className="sb-activity-item-stamp">{item.stamp}</span>
-                  </span>
-                </button>
+                  {notice.text}
+                </div>
+              )}
+              {items.slice(0, 30).map((item) => (
+                <div key={`${item.stamp}/${item.relPath}`} className="sb-activity-item">
+                  <button
+                    type="button"
+                    className="sb-activity-item-main"
+                    onClick={onOpenTrash}
+                  >
+                    <Trash2 size={14} style={{ flexShrink: 0, opacity: 0.7 }} />
+                    <span className="sb-activity-item-meta">
+                      <span className="sb-activity-item-path">{item.relPath}</span>
+                      <span className="sb-activity-item-stamp">{item.stamp}</span>
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    className="sb-icon-btn sb-activity-restore-btn"
+                    aria-label={`Restore ${item.relPath}`}
+                    title={`Restore ${item.relPath}`}
+                    onClick={async () => {
+                      setNotice(null);
+                      try {
+                        const restored = await ipc.restoreTrashCopy(
+                          item.stamp,
+                          item.relPath,
+                          epoch
+                        );
+                        setItems((prev) =>
+                          prev.filter(
+                            (x) => !(x.stamp === item.stamp && x.relPath === item.relPath)
+                          )
+                        );
+                        await onRestored?.();
+                        setNotice({ text: `Restored "${restored}".`, ok: true });
+                      } catch (err) {
+                        setNotice({ text: String(err), ok: false });
+                      }
+                    }}
+                  >
+                    <RotateCcw size={14} />
+                  </button>
+                </div>
               ))}
             </div>
           )
