@@ -32,7 +32,8 @@ export type ActiveView =
   | "viewer"
   | "skills"
   | "optimizer"
-  | "operators";
+  | "operators"
+  | "projects";
 
 export type ThemeMode = "system" | "light" | "dark";
 

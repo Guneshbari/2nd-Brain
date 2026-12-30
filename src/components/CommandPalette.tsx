@@ -4,6 +4,7 @@ import {
   Bot,
   FilePlus,
   FileText,
+  FolderKanban,
   FolderOpen,
   LayoutDashboard,
   Maximize2,
@@ -188,6 +189,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: "Schedules",
         icon: <Bot size={14} />,
         run: () => setActiveView("operators"),
+      },
+      {
+        id: "view-projects",
+        group: "Views",
+        label: "Project Intelligence & Activity Timeline",
+        hint: "Projects",
+        icon: <FolderKanban size={14} />,
+        run: () => setActiveView("projects"),
       },
     ];
 

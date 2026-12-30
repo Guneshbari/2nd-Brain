@@ -238,6 +238,23 @@ pub fn run() {
             commands::operator_delete,
             commands::operator_run_now,
             commands::operator_list_runs,
+            commands::projects_list,
+            commands::projects_create,
+            commands::projects_get,
+            commands::projects_update_status,
+            commands::projects_workspace_context,
+            commands::projects_get_context,
+            commands::projects_list_tasks,
+            commands::projects_create_task,
+            commands::projects_update_task_status,
+            commands::projects_list_milestones,
+            commands::projects_create_milestone,
+            commands::projects_list_decisions,
+            commands::projects_record_decision,
+            commands::projects_list_activity,
+            commands::projects_record_progress,
+            commands::projects_get_latest_handoff,
+            commands::projects_create_handoff,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 2nd Brain tauri application");

@@ -445,4 +445,125 @@ export const ipc = {
   launchedInBackground: () => call<boolean>("launched_in_background"),
   setBackgroundRelaunch: (background: boolean) =>
     call<void>("set_background_relaunch", { background }),
+
+  // --- Stage 6.6 Project Intelligence ---
+  projectsList: (expectedEpoch: number | null = null) =>
+    call<unknown[]>("projects_list", { expectedEpoch }),
+  projectsCreate: (input: unknown, expectedEpoch: number | null = null) =>
+    call<unknown>("projects_create", { input, expectedEpoch }),
+  projectsGet: (projectId: string, expectedEpoch: number | null = null) =>
+    call<unknown>("projects_get", { projectId, expectedEpoch }),
+  projectsUpdateStatus: (
+    projectId: string,
+    status: string,
+    expectedVersion: number | null = null,
+    expectedEpoch: number | null = null
+  ) =>
+    call<unknown>("projects_update_status", {
+      projectId,
+      status,
+      expectedVersion,
+      expectedEpoch,
+    }),
+  projectsWorkspaceContext: (expectedEpoch: number | null = null) =>
+    call<unknown>("projects_workspace_context", { expectedEpoch }),
+  projectsGetContext: (
+    projectId: string,
+    options: unknown = null,
+    expectedEpoch: number | null = null
+  ) => call<unknown>("projects_get_context", { projectId, options, expectedEpoch }),
+  projectsListTasks: (projectId: string, expectedEpoch: number | null = null) =>
+    call<unknown[]>("projects_list_tasks", { projectId, expectedEpoch }),
+  projectsCreateTask: (
+    projectId: string,
+    title: string,
+    description: string,
+    milestoneId: string | null = null,
+    priority: string | null = null,
+    expectedEpoch: number | null = null
+  ) =>
+    call<unknown>("projects_create_task", {
+      projectId,
+      title,
+      description,
+      milestoneId,
+      priority,
+      expectedEpoch,
+    }),
+  projectsUpdateTaskStatus: (
+    projectId: string,
+    taskId: string,
+    status: string,
+    expectedVersion: number | null = null,
+    expectedEpoch: number | null = null
+  ) =>
+    call<void>("projects_update_task_status", {
+      projectId,
+      taskId,
+      status,
+      expectedVersion,
+      expectedEpoch,
+    }),
+  projectsListMilestones: (projectId: string, expectedEpoch: number | null = null) =>
+    call<unknown[]>("projects_list_milestones", { projectId, expectedEpoch }),
+  projectsCreateMilestone: (
+    projectId: string,
+    title: string,
+    targetDate: string | null = null,
+    completionCriteria: string,
+    expectedEpoch: number | null = null
+  ) =>
+    call<unknown>("projects_create_milestone", {
+      projectId,
+      title,
+      targetDate,
+      completionCriteria,
+      expectedEpoch,
+    }),
+  projectsListDecisions: (projectId: string, expectedEpoch: number | null = null) =>
+    call<unknown[]>("projects_list_decisions", { projectId, expectedEpoch }),
+  projectsRecordDecision: (
+    projectId: string,
+    title: string,
+    decision: string,
+    rationale: string,
+    alternatives: string,
+    consequences: string,
+    expectedEpoch: number | null = null
+  ) =>
+    call<unknown>("projects_record_decision", {
+      projectId,
+      title,
+      decision,
+      rationale,
+      alternatives,
+      consequences,
+      expectedEpoch,
+    }),
+  projectsListActivity: (
+    projectId: string,
+    limit: number | null = 50,
+    expectedEpoch: number | null = null
+  ) => call<unknown[]>("projects_list_activity", { projectId, limit, expectedEpoch }),
+  projectsRecordProgress: (
+    projectId: string,
+    eventType: string,
+    summary: string,
+    detail: string | null = null,
+    expectedEpoch: number | null = null
+  ) =>
+    call<unknown>("projects_record_progress", {
+      projectId,
+      eventType,
+      summary,
+      detail,
+      expectedEpoch,
+    }),
+  projectsGetLatestHandoff: (projectId: string, expectedEpoch: number | null = null) =>
+    call<unknown>("projects_get_latest_handoff", { projectId, expectedEpoch }),
+  projectsCreateHandoff: (
+    projectId: string,
+    handoff: unknown,
+    expectedEpoch: number | null = null
+  ) => call<unknown>("projects_create_handoff", { projectId, handoff, expectedEpoch }),
 };

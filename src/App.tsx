@@ -11,6 +11,7 @@ import {
   FilePlus,
   FileText,
   Folder,
+  FolderKanban,
   FolderOpen,
   FolderPlus,
   Home,
@@ -54,6 +55,11 @@ const OptimizerView = lazy(() =>
 );
 const OperatorsView = lazy(() =>
   import("./components/OperatorsView").then((m) => ({ default: m.OperatorsView }))
+);
+const ProjectIntelligenceView = lazy(() =>
+  import("./components/ProjectIntelligenceView").then((m) => ({
+    default: m.ProjectIntelligenceView,
+  }))
 );
 const SetupWizardModal = lazy(() =>
   import("./components/SetupWizardModal").then((m) => ({ default: m.SetupWizardModal }))
@@ -863,6 +869,17 @@ const WorkspaceShell: React.FC = () => {
                 <button
                   type="button"
                   role="menuitem"
+                  className={`sb-popover-item${activeView === "projects" ? " active" : ""}`}
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    setActiveView("projects");
+                  }}
+                >
+                  <FolderKanban size={13} /> Project Intelligence
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
                   className={`sb-popover-item${activeView === "operators" ? " active" : ""}`}
                   onClick={() => {
                     setVaultMenuOpen(false);
@@ -1265,6 +1282,7 @@ const WorkspaceShell: React.FC = () => {
               {activeView === "skills" && <SkillsView />}
               {activeView === "optimizer" && <OptimizerView />}
               {activeView === "operators" && <OperatorsView />}
+              {activeView === "projects" && <ProjectIntelligenceView />}
               {activeView === "viewer" && activeFile && <DocumentViewer path={activeFile.path} />}
             </Suspense>
           </div>

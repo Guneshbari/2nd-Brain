@@ -1924,6 +1924,307 @@ pub fn operator_list_runs(
     crate::operator_engine::list_operator_runs(db, operator_id.as_deref(), limit.unwrap_or(30))
 }
 
+// --- Stage 6.6 Project Intelligence Desktop IPC Wrappers ---
+
+fn desktop_principal() -> crate::ai_runtime::AgentPrincipal {
+    crate::ai_runtime::AgentPrincipal::desktop("desktop-ui")
+}
+
+#[tauri::command]
+pub fn projects_list(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::projects::ProjectRecord>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::projects::list_projects(db, &desktop_principal())
+}
+
+#[tauri::command]
+pub fn projects_create(
+    state: State<'_, AppState>,
+    input: crate::projects::CreateProjectInput,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::ProjectRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    crate::projects::create_project(db, &root, &desktop_principal(), input)
+}
+
+#[tauri::command]
+pub fn projects_get(
+    state: State<'_, AppState>,
+    project_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::ProjectRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::projects::get_project(db, &desktop_principal(), &project_id)
+}
+
+#[tauri::command]
+pub fn projects_update_status(
+    state: State<'_, AppState>,
+    project_id: String,
+    status: String,
+    expected_version: Option<i64>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::ProjectRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    crate::projects::update_project_status(
+        db,
+        &root,
+        &desktop_principal(),
+        &project_id,
+        &status,
+        expected_version,
+    )
+}
+
+#[tauri::command]
+pub fn projects_workspace_context(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::context_engine::WorkspaceContextResponse, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::context_engine::get_workspace_context(db, &desktop_principal())
+}
+
+#[tauri::command]
+pub fn projects_get_context(
+    state: State<'_, AppState>,
+    project_id: String,
+    options: Option<crate::context_engine::ContextOptions>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::context_engine::ProjectContextResponse, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    crate::context_engine::get_project_context(
+        db,
+        &root,
+        &desktop_principal(),
+        &project_id,
+        options.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub fn projects_list_tasks(
+    state: State<'_, AppState>,
+    project_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::projects::TaskRecord>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::projects::list_project_tasks(db, &desktop_principal(), &project_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn projects_create_task(
+    state: State<'_, AppState>,
+    project_id: String,
+    title: String,
+    description: String,
+    milestone_id: Option<String>,
+    priority: Option<String>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::TaskRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let task = crate::projects::create_task(
+        db,
+        &desktop_principal(),
+        &project_id,
+        &title,
+        &description,
+        milestone_id.as_deref(),
+        priority.as_deref(),
+    )?;
+    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
+    Ok(task)
+}
+
+#[tauri::command]
+pub fn projects_update_task_status(
+    state: State<'_, AppState>,
+    project_id: String,
+    task_id: String,
+    status: String,
+    expected_version: Option<i64>,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    crate::projects::update_task_status(
+        db,
+        &desktop_principal(),
+        &task_id,
+        &status,
+        expected_version,
+    )?;
+    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn projects_list_milestones(
+    state: State<'_, AppState>,
+    project_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::projects::MilestoneRecord>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::projects::list_milestones(db, &desktop_principal(), &project_id)
+}
+
+#[tauri::command]
+pub fn projects_create_milestone(
+    state: State<'_, AppState>,
+    project_id: String,
+    title: String,
+    target_date: Option<String>,
+    completion_criteria: String,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::MilestoneRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let ms = crate::projects::create_milestone(
+        db,
+        &desktop_principal(),
+        &project_id,
+        &title,
+        target_date.as_deref(),
+        &completion_criteria,
+    )?;
+    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
+    Ok(ms)
+}
+
+#[tauri::command]
+pub fn projects_list_decisions(
+    state: State<'_, AppState>,
+    project_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::projects::DecisionRecord>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::projects::list_decisions(db, &desktop_principal(), &project_id)
+}
+
+#[allow(clippy::too_many_arguments)]
+#[tauri::command]
+pub fn projects_record_decision(
+    state: State<'_, AppState>,
+    project_id: String,
+    title: String,
+    decision: String,
+    rationale: String,
+    alternatives: String,
+    consequences: String,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::DecisionRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let dec = crate::projects::record_decision(
+        db,
+        &desktop_principal(),
+        &project_id,
+        &title,
+        &decision,
+        &rationale,
+        &alternatives,
+        &consequences,
+    )?;
+    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
+    Ok(dec)
+}
+
+#[tauri::command]
+pub fn projects_list_activity(
+    state: State<'_, AppState>,
+    project_id: String,
+    limit: Option<usize>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::projects::ProgressEvent>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::projects::list_project_activity(
+        db,
+        &desktop_principal(),
+        &project_id,
+        limit.unwrap_or(50),
+    )
+}
+
+#[tauri::command]
+pub fn projects_record_progress(
+    state: State<'_, AppState>,
+    project_id: String,
+    event_type: String,
+    summary: String,
+    detail: Option<String>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::ProgressEvent, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let ev = crate::projects::record_progress(
+        db,
+        &desktop_principal(),
+        &project_id,
+        &event_type,
+        &summary,
+        detail.as_deref(),
+    )?;
+    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
+    Ok(ev)
+}
+
+#[tauri::command]
+pub fn projects_get_latest_handoff(
+    state: State<'_, AppState>,
+    project_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<Option<crate::projects::SessionHandoff>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::projects::get_latest_handoff(db, &desktop_principal(), &project_id)
+}
+
+#[tauri::command]
+pub fn projects_create_handoff(
+    state: State<'_, AppState>,
+    project_id: String,
+    handoff: crate::projects::SessionHandoff,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::SessionHandoff, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let saved =
+        crate::projects::create_session_handoff(db, &desktop_principal(), &project_id, handoff)?;
+    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
+    Ok(saved)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
