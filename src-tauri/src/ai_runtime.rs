@@ -1,13 +1,11 @@
-//! Shared, provider-independent AI execution interface for 2nd Brain.
+//! Reusable security, identity, budget, cancellation, and activity-recording primitives
+//! for external AI agents accessing 2nd Brain through the shared Knowledge API and MCP.
 //!
-//! Designed to serve Autonomous Knowledge Operators, future desktop assistant features,
-//! and external MCP clients through one authorization, budget, and observability layer.
-//!
-//! Security guarantees:
-//! - Raw API keys are NEVER stored in SQLite; `AiProviderConfig` stores only `keychain_ref`.
-//! - Every tool call passes through `authorize_tool_call`, reusing `workspace_core` permissions.
-//! - Privileged or approval-required tools fail closed unless explicitly approved.
-//! - Test doubles live strictly under `#[cfg(test)]`.
+//! Architecture boundary (Stage 6.2.1):
+//! - 2nd Brain stores and exposes knowledge; it does NOT execute LLM completions,
+//!   discover/test model providers, or proxy consumer OAuth credentials.
+//! - Legacy `ai_providers` SQLite tables (if present in existing vaults) are preserved
+//!   untouched and are never read or dropped by active code.
 
 use crate::db::Database;
 use crate::workspace_core::{
@@ -18,8 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use uuid::Uuid;
 
-/// Cooperative cancellation handle shared across an agent run and its provider/tool calls.
+/// Cooperative cancellation handle shared across an external-agent operation.
 pub type CancellationFlag = Arc<AtomicBool>;
 
 pub fn new_cancellation_flag() -> CancellationFlag {
@@ -30,66 +29,59 @@ pub fn is_cancelled(flag: &CancellationFlag) -> bool {
     flag.load(Ordering::Relaxed)
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ProviderKind {
-    OpenAi,
-    Anthropic,
-    Gemini,
-    Ollama,
-    CustomCompatible,
-}
-
-impl ProviderKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::OpenAi => "openai",
-            Self::Anthropic => "anthropic",
-            Self::Gemini => "gemini",
-            Self::Ollama => "ollama",
-            Self::CustomCompatible => "custom_compatible",
-        }
-    }
-
-    pub fn parse_strict(s: &str) -> Result<Self, String> {
-        match s {
-            "openai" => Ok(Self::OpenAi),
-            "anthropic" => Ok(Self::Anthropic),
-            "gemini" => Ok(Self::Gemini),
-            "ollama" => Ok(Self::Ollama),
-            "custom_compatible" => Ok(Self::CustomCompatible),
-            other => Err(format!(
-                "unsupported provider kind \"{other}\": expected openai, anthropic, gemini, ollama, or custom_compatible"
-            )),
-        }
-    }
-}
-
-/// Non-secret provider configuration persisted in SQLite.
-/// Credentials are resolved at runtime from the OS keychain via `keychain_ref`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+/// Identity and least-privilege grant context for any caller of the Knowledge API
+/// (desktop UI, deterministic local operator, MCP client, or CLI).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct AiProviderConfig {
-    pub id: String,
-    pub kind: ProviderKind,
-    pub label: String,
-    pub base_url: Option<String>,
-    pub model: String,
-    pub enabled: bool,
-    pub timeout_secs: u64,
-    pub max_output_tokens: u32,
-    pub keychain_ref: Option<String>,
-    pub created_ms: i64,
-    pub updated_ms: i64,
+pub struct AgentPrincipal {
+    pub agent_id: String,
+    pub display_name: String,
+    pub protocol: String, // "desktop" | "operator" | "mcp-stdio" | "cli"
+    pub session_id: String,
+    pub permission_mode: PermissionMode,
+    pub allowed_folders: Vec<String>,
+    /// Empty means "all operations permitted by permission_mode".
+    pub allowed_operations: Vec<String>,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum ChatRole {
-    System,
-    User,
-    Assistant,
-    Tool,
+impl AgentPrincipal {
+    pub fn desktop(session_id: impl Into<String>) -> Self {
+        Self {
+            agent_id: "desktop-user".to_string(),
+            display_name: "Desktop User".to_string(),
+            protocol: "desktop".to_string(),
+            session_id: session_id.into(),
+            permission_mode: PermissionMode::Maintenance,
+            allowed_folders: Vec::new(),
+            allowed_operations: Vec::new(),
+        }
+    }
+
+    pub fn read_only(
+        agent_id: impl Into<String>,
+        display_name: impl Into<String>,
+        protocol: impl Into<String>,
+        session_id: impl Into<String>,
+        allowed_folders: Vec<String>,
+    ) -> Self {
+        Self {
+            agent_id: agent_id.into(),
+            display_name: display_name.into(),
+            protocol: protocol.into(),
+            session_id: session_id.into(),
+            permission_mode: PermissionMode::ReadOnly,
+            allowed_folders,
+            allowed_operations: Vec::new(),
+        }
+    }
+
+    pub fn actor_label(&self) -> String {
+        format!("{}:{}", self.protocol, self.agent_id)
+    }
+
+    pub fn allows_operation(&self, op: &str) -> bool {
+        self.allowed_operations.is_empty() || self.allowed_operations.iter().any(|a| a == op)
+    }
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -112,171 +104,60 @@ pub struct ToolDefinition {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ToolCall {
-    pub id: String,
-    pub name: String,
-    pub arguments: Value,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ToolResult {
-    pub call_id: String,
-    pub name: String,
-    pub ok: bool,
-    pub output: Value,
-    pub error: Option<String>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct ChatMessage {
-    pub role: ChatRole,
-    pub content: String,
-    pub tool_calls: Vec<ToolCall>,
-    pub tool_call_id: Option<String>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq)]
-#[serde(rename_all = "camelCase")]
-pub struct TokenUsage {
-    pub input_tokens: u32,
-    pub output_tokens: u32,
-    pub total_tokens: u32,
-    pub estimated_cost_usd: f64,
-}
-
-impl TokenUsage {
-    pub fn add(&mut self, other: &TokenUsage) {
-        self.input_tokens = self.input_tokens.saturating_add(other.input_tokens);
-        self.output_tokens = self.output_tokens.saturating_add(other.output_tokens);
-        self.total_tokens = self.total_tokens.saturating_add(other.total_tokens);
-        self.estimated_cost_usd += other.estimated_cost_usd;
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
 pub struct ExecutionBudget {
     pub max_steps: u32,
-    pub max_input_tokens: u32,
-    pub max_output_tokens: u32,
-    pub max_cost_usd: f64,
+    pub max_reads: u32,
+    pub max_writes: u32,
     pub timeout_secs: u64,
 }
 
 impl Default for ExecutionBudget {
     fn default() -> Self {
         Self {
-            max_steps: 8,
-            max_input_tokens: 32_000,
-            max_output_tokens: 4_096,
-            max_cost_usd: 0.50,
+            max_steps: 32,
+            max_reads: 100,
+            max_writes: 25,
             timeout_secs: 60,
         }
     }
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-pub enum FinishReason {
-    Stop,
-    ToolCalls,
-    MaxTokens,
-    Cancelled,
-    Error,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompletionRequest {
-    pub model: String,
-    pub messages: Vec<ChatMessage>,
-    pub tools: Vec<ToolDefinition>,
-    pub max_output_tokens: u32,
-    pub temperature: Option<f32>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct CompletionResponse {
-    pub message: ChatMessage,
-    pub finish_reason: FinishReason,
-    pub usage: TokenUsage,
-    pub provider_model: String,
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
-pub enum AiRuntimeError {
-    NotConfigured(String),
-    Unauthorized(String),
-    RateLimited(String),
-    Timeout(String),
+pub enum AgentRuntimeError {
     Cancelled(String),
+    Timeout(String),
     BudgetExceeded(String),
     PermissionDenied(String),
     ApprovalRequired(String),
-    ProviderError(String),
-    InvalidResponse(String),
 }
 
-impl std::fmt::Display for AiRuntimeError {
+impl std::fmt::Display for AgentRuntimeError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::NotConfigured(m) => write!(f, "ai provider not configured: {m}"),
-            Self::Unauthorized(m) => write!(f, "ai provider unauthorized: {m}"),
-            Self::RateLimited(m) => write!(f, "ai provider rate limited: {m}"),
-            Self::Timeout(m) => write!(f, "ai execution timed out: {m}"),
-            Self::Cancelled(m) => write!(f, "ai execution cancelled: {m}"),
-            Self::BudgetExceeded(m) => write!(f, "execution budget exceeded: {m}"),
-            Self::PermissionDenied(m) => write!(f, "tool permission denied: {m}"),
+            Self::Cancelled(m) => write!(f, "operation cancelled: {m}"),
+            Self::Timeout(m) => write!(f, "operation timed out: {m}"),
+            Self::BudgetExceeded(m) => write!(f, "operation budget exceeded: {m}"),
+            Self::PermissionDenied(m) => write!(f, "permission denied: {m}"),
             Self::ApprovalRequired(m) => write!(f, "approval required: {m}"),
-            Self::ProviderError(m) => write!(f, "ai provider error: {m}"),
-            Self::InvalidResponse(m) => write!(f, "invalid provider response: {m}"),
         }
     }
 }
 
-/// Provider-independent completion trait implemented by OpenAI, Anthropic, Gemini,
-/// Ollama, and OpenAI-compatible adapters.
-pub trait AiProvider: Send + Sync {
-    fn kind(&self) -> ProviderKind;
-    fn complete(
-        &self,
-        req: &CompletionRequest,
-        cancel: &CancellationFlag,
-    ) -> Result<CompletionResponse, AiRuntimeError>;
-
-    /// Streaming completion delivering text deltas incrementally as they arrive.
-    /// Adapters override this to stream over SSE/NDJSON without buffering the whole response.
-    fn complete_streaming(
-        &self,
-        req: &CompletionRequest,
-        cancel: &CancellationFlag,
-        on_delta: &mut (dyn FnMut(&str) + Send),
-    ) -> Result<CompletionResponse, AiRuntimeError> {
-        let resp = self.complete(req, cancel)?;
-        if !resp.message.content.is_empty() {
-            on_delta(&resp.message.content);
-        }
-        Ok(resp)
-    }
-}
-
-/// Authorizes a single tool call against least-privilege vault permissions and approval gates.
+/// Authorizes an external-agent operation against least-privilege vault permissions,
+/// operation allow-lists, and approval gates.
 pub fn authorize_tool_call(
     mode: PermissionMode,
     allowed_folders: &[String],
     def: &ToolDefinition,
     target_rel_path: Option<&str>,
     approved: bool,
-) -> Result<(), AiRuntimeError> {
+) -> Result<(), AgentRuntimeError> {
     if (def.requires_approval || def.permission_scope == ToolPermissionScope::Privileged)
         && !approved
     {
-        return Err(AiRuntimeError::ApprovalRequired(format!(
-            "tool \"{}\" requires explicit user approval before execution",
+        return Err(AgentRuntimeError::ApprovalRequired(format!(
+            "operation \"{}\" requires explicit user approval before execution",
             def.name
         )));
     }
@@ -285,76 +166,58 @@ pub fn authorize_tool_call(
         ToolPermissionScope::ReadOnly => {
             if let Some(rel) = target_rel_path {
                 check_read_permission(mode, allowed_folders, rel)
-                    .map_err(AiRuntimeError::PermissionDenied)?;
+                    .map_err(AgentRuntimeError::PermissionDenied)?;
             }
             Ok(())
         }
         ToolPermissionScope::ScopedWrite | ToolPermissionScope::Privileged => {
             let Some(rel) = target_rel_path else {
-                return Err(AiRuntimeError::PermissionDenied(format!(
-                    "write tool \"{}\" must declare a vault-relative target path",
+                return Err(AgentRuntimeError::PermissionDenied(format!(
+                    "write operation \"{}\" must declare a vault-relative target path",
                     def.name
                 )));
             };
             check_write_permission(mode, allowed_folders, rel)
-                .map_err(AiRuntimeError::PermissionDenied)
+                .map_err(AgentRuntimeError::PermissionDenied)
         }
     }
 }
 
-/// Verifies cumulative execution steps, tokens, and estimated USD cost stay within `budget`.
+/// Verifies cumulative external-agent steps, reads, and writes stay within `budget`.
 pub fn enforce_budget(
     budget: &ExecutionBudget,
     steps_used: u32,
-    usage: &TokenUsage,
-) -> Result<(), AiRuntimeError> {
+    reads_used: u32,
+    writes_used: u32,
+) -> Result<(), AgentRuntimeError> {
     if steps_used > budget.max_steps {
-        return Err(AiRuntimeError::BudgetExceeded(format!(
+        return Err(AgentRuntimeError::BudgetExceeded(format!(
             "steps {steps_used} exceeded max_steps {}",
             budget.max_steps
         )));
     }
-    if usage.input_tokens > budget.max_input_tokens {
-        return Err(AiRuntimeError::BudgetExceeded(format!(
-            "input tokens {} exceeded max_input_tokens {}",
-            usage.input_tokens, budget.max_input_tokens
+    if reads_used > budget.max_reads {
+        return Err(AgentRuntimeError::BudgetExceeded(format!(
+            "reads {reads_used} exceeded max_reads {}",
+            budget.max_reads
         )));
     }
-    if usage.output_tokens > budget.max_output_tokens {
-        return Err(AiRuntimeError::BudgetExceeded(format!(
-            "output tokens {} exceeded max_output_tokens {}",
-            usage.output_tokens, budget.max_output_tokens
-        )));
-    }
-    if usage.estimated_cost_usd > budget.max_cost_usd {
-        return Err(AiRuntimeError::BudgetExceeded(format!(
-            "estimated cost ${:.4} exceeded max_cost_usd ${:.4}",
-            usage.estimated_cost_usd, budget.max_cost_usd
+    if writes_used > budget.max_writes {
+        return Err(AgentRuntimeError::BudgetExceeded(format!(
+            "writes {writes_used} exceeded max_writes {}",
+            budget.max_writes
         )));
     }
     Ok(())
 }
 
-/// Creates shared persistence tables for AI providers, agent runs, and tool invocations.
-pub fn ensure_ai_runtime_tables(db: &Database) -> Result<(), String> {
+/// Creates external-agent activity & tool-call audit tables idempotently.
+/// Does NOT drop or modify any legacy `ai_providers` table from earlier stages.
+pub fn ensure_agent_tables(db: &Database) -> Result<(), String> {
     ensure_workspace_tables(db)?;
     db.conn()
         .execute_batch(
             "
-            CREATE TABLE IF NOT EXISTS ai_providers (
-                id TEXT PRIMARY KEY,
-                kind TEXT NOT NULL,
-                label TEXT NOT NULL,
-                base_url TEXT,
-                model TEXT NOT NULL,
-                enabled INTEGER NOT NULL DEFAULT 1,
-                timeout_secs INTEGER NOT NULL DEFAULT 60,
-                max_output_tokens INTEGER NOT NULL DEFAULT 4096,
-                keychain_ref TEXT,
-                created_ms INTEGER NOT NULL,
-                updated_ms INTEGER NOT NULL
-            );
-
             CREATE TABLE IF NOT EXISTS agent_runs (
                 id TEXT PRIMARY KEY,
                 source TEXT NOT NULL,
@@ -389,171 +252,48 @@ pub fn ensure_ai_runtime_tables(db: &Database) -> Result<(), String> {
                 ON agent_tool_calls (run_id, ts_ms ASC);
             ",
         )
-        .map_err(|e| format!("failed to initialize ai runtime tables: {e}"))
+        .map_err(|e| format!("failed to initialize agent tables: {e}"))
 }
 
-pub fn upsert_provider_config(db: &Database, cfg: &AiProviderConfig) -> Result<(), String> {
-    ensure_ai_runtime_tables(db)?;
-    if cfg.id.trim().is_empty() || cfg.model.trim().is_empty() || cfg.label.trim().is_empty() {
-        return Err("provider id, label, and model cannot be empty".to_string());
-    }
-    let now = now_ms();
+/// Records an external-agent tool/API call outcome for observability and audit correlation.
+#[allow(clippy::too_many_arguments)]
+pub fn record_tool_call(
+    db: &Database,
+    run_id: &str,
+    tool_name: &str,
+    target_path: Option<&str>,
+    decision: &str,
+    approved: bool,
+    ok: bool,
+    error: Option<&str>,
+) -> Result<String, String> {
+    ensure_agent_tables(db)?;
+    let id = Uuid::new_v4().to_string();
     db.conn()
         .execute(
-            "INSERT INTO ai_providers
-                (id, kind, label, base_url, model, enabled, timeout_secs, max_output_tokens, keychain_ref, created_ms, updated_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
-             ON CONFLICT(id) DO UPDATE SET
-                kind = excluded.kind,
-                label = excluded.label,
-                base_url = excluded.base_url,
-                model = excluded.model,
-                enabled = excluded.enabled,
-                timeout_secs = excluded.timeout_secs,
-                max_output_tokens = excluded.max_output_tokens,
-                keychain_ref = excluded.keychain_ref,
-                updated_ms = excluded.updated_ms",
+            "INSERT INTO agent_tool_calls
+                (id, run_id, tool_name, target_path, decision, approved, ok, error, ts_ms)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
-                cfg.id.trim(),
-                cfg.kind.as_str(),
-                cfg.label.trim(),
-                cfg.base_url.as_deref(),
-                cfg.model.trim(),
-                if cfg.enabled { 1i64 } else { 0i64 },
-                cfg.timeout_secs as i64,
-                cfg.max_output_tokens as i64,
-                cfg.keychain_ref.as_deref(),
-                if cfg.created_ms > 0 { cfg.created_ms } else { now },
-                now
+                id,
+                run_id,
+                tool_name,
+                target_path,
+                decision,
+                if approved { 1i64 } else { 0i64 },
+                if ok { 1i64 } else { 0i64 },
+                error,
+                now_ms()
             ],
         )
-        .map_err(|e| format!("failed to save provider config: {e}"))?;
-    Ok(())
-}
-
-pub fn list_provider_configs(db: &Database) -> Result<Vec<AiProviderConfig>, String> {
-    ensure_ai_runtime_tables(db)?;
-    let mut stmt = db
-        .conn()
-        .prepare(
-            "SELECT id, kind, label, base_url, model, enabled, timeout_secs, max_output_tokens,
-                    keychain_ref, created_ms, updated_ms
-             FROM ai_providers ORDER BY created_ms ASC",
-        )
-        .map_err(|e| e.to_string())?;
-    let rows = stmt
-        .query_map([], |r| {
-            let kind_str: String = r.get(1)?;
-            let kind = ProviderKind::parse_strict(&kind_str).map_err(|e| {
-                rusqlite::Error::FromSqlConversionFailure(
-                    1,
-                    rusqlite::types::Type::Text,
-                    Box::new(std::io::Error::new(std::io::ErrorKind::InvalidData, e)),
-                )
-            })?;
-            Ok(AiProviderConfig {
-                id: r.get(0)?,
-                kind,
-                label: r.get(2)?,
-                base_url: r.get(3)?,
-                model: r.get(4)?,
-                enabled: r.get::<_, i64>(5)? != 0,
-                timeout_secs: r.get::<_, i64>(6)? as u64,
-                max_output_tokens: r.get::<_, i64>(7)? as u32,
-                keychain_ref: r.get(8)?,
-                created_ms: r.get(9)?,
-                updated_ms: r.get(10)?,
-            })
-        })
-        .map_err(|e| e.to_string())?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row.map_err(|e| e.to_string())?);
-    }
-    Ok(out)
-}
-
-pub fn get_provider_config(db: &Database, id: &str) -> Result<AiProviderConfig, String> {
-    let all = list_provider_configs(db)?;
-    all.into_iter()
-        .find(|p| p.id == id)
-        .ok_or_else(|| format!("ai provider \"{id}\" not found"))
-}
-
-pub fn delete_provider_config(db: &Database, id: &str) -> Result<(), String> {
-    ensure_ai_runtime_tables(db)?;
-    db.conn()
-        .execute("DELETE FROM ai_providers WHERE id = ?1", [id])
-        .map_err(|e| format!("failed to delete provider config: {e}"))?;
-    Ok(())
+        .map_err(|e| format!("failed to record tool call: {e}"))?;
+    Ok(id)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use tempfile::TempDir;
-
-    struct TestMockProvider;
-
-    impl AiProvider for TestMockProvider {
-        fn kind(&self) -> ProviderKind {
-            ProviderKind::CustomCompatible
-        }
-
-        fn complete(
-            &self,
-            req: &CompletionRequest,
-            cancel: &CancellationFlag,
-        ) -> Result<CompletionResponse, AiRuntimeError> {
-            if is_cancelled(cancel) {
-                return Err(AiRuntimeError::Cancelled("cancelled before call".into()));
-            }
-            Ok(CompletionResponse {
-                message: ChatMessage {
-                    role: ChatRole::Assistant,
-                    content: format!("ok:{}", req.model),
-                    tool_calls: vec![],
-                    tool_call_id: None,
-                },
-                finish_reason: FinishReason::Stop,
-                usage: TokenUsage {
-                    input_tokens: 100,
-                    output_tokens: 20,
-                    total_tokens: 120,
-                    estimated_cost_usd: 0.01,
-                },
-                provider_model: req.model.clone(),
-            })
-        }
-    }
-
-    #[test]
-    fn provider_persistence_never_stores_raw_secrets_and_round_trips() {
-        let tmp = TempDir::new().unwrap();
-        let db = Database::open_vault(tmp.path()).unwrap();
-        let cfg = AiProviderConfig {
-            id: "openai-main".into(),
-            kind: ProviderKind::OpenAi,
-            label: "OpenAI".into(),
-            base_url: None,
-            model: "gpt-4o-mini".into(),
-            enabled: true,
-            timeout_secs: 60,
-            max_output_tokens: 2048,
-            keychain_ref: Some("second-brain:ai:openai-main".into()),
-            created_ms: 0,
-            updated_ms: 0,
-        };
-        upsert_provider_config(&db, &cfg).unwrap();
-        let rows = list_provider_configs(&db).unwrap();
-        assert_eq!(rows.len(), 1);
-        assert_eq!(rows[0].kind, ProviderKind::OpenAi);
-        assert_eq!(
-            rows[0].keychain_ref.as_deref(),
-            Some("second-brain:ai:openai-main")
-        );
-        assert!(ProviderKind::parse_strict("unknown_llm").is_err());
-    }
 
     #[test]
     fn tool_authorization_enforces_scope_and_approval_gates() {
@@ -595,7 +335,7 @@ mod tests {
                 Some("Private/secret.md"),
                 false
             ),
-            Err(AiRuntimeError::PermissionDenied(_))
+            Err(AgentRuntimeError::PermissionDenied(_))
         ));
         assert!(matches!(
             authorize_tool_call(
@@ -605,7 +345,7 @@ mod tests {
                 Some("Daily/out.md"),
                 false
             ),
-            Err(AiRuntimeError::PermissionDenied(_))
+            Err(AgentRuntimeError::PermissionDenied(_))
         ));
         assert!(matches!(
             authorize_tool_call(
@@ -615,7 +355,7 @@ mod tests {
                 Some("Daily/out.md"),
                 false
             ),
-            Err(AiRuntimeError::ApprovalRequired(_))
+            Err(AgentRuntimeError::ApprovalRequired(_))
         ));
         assert!(authorize_tool_call(
             PermissionMode::Maintenance,
@@ -628,46 +368,59 @@ mod tests {
     }
 
     #[test]
-    fn budgets_and_cancellation_are_enforced() {
+    fn budgets_cancellation_and_legacy_db_compatibility() {
         let budget = ExecutionBudget {
             max_steps: 2,
-            max_input_tokens: 150,
-            max_output_tokens: 50,
-            max_cost_usd: 0.05,
+            max_reads: 5,
+            max_writes: 1,
             timeout_secs: 30,
         };
-        let ok_usage = TokenUsage {
-            input_tokens: 100,
-            output_tokens: 20,
-            total_tokens: 120,
-            estimated_cost_usd: 0.02,
-        };
-        assert!(enforce_budget(&budget, 2, &ok_usage).is_ok());
+        assert!(enforce_budget(&budget, 2, 5, 1).is_ok());
         assert!(matches!(
-            enforce_budget(&budget, 3, &ok_usage),
-            Err(AiRuntimeError::BudgetExceeded(_))
+            enforce_budget(&budget, 3, 1, 0),
+            Err(AgentRuntimeError::BudgetExceeded(_))
         ));
-        let mut over = ok_usage.clone();
-        over.estimated_cost_usd = 0.06;
         assert!(matches!(
-            enforce_budget(&budget, 1, &over),
-            Err(AiRuntimeError::BudgetExceeded(_))
+            enforce_budget(&budget, 1, 6, 0),
+            Err(AgentRuntimeError::BudgetExceeded(_))
+        ));
+        assert!(matches!(
+            enforce_budget(&budget, 1, 1, 2),
+            Err(AgentRuntimeError::BudgetExceeded(_))
         ));
 
-        let provider = TestMockProvider;
-        let req = CompletionRequest {
-            model: "test-model".into(),
-            messages: vec![],
-            tools: vec![],
-            max_output_tokens: 128,
-            temperature: None,
-        };
         let cancel = new_cancellation_flag();
-        assert!(provider.complete(&req, &cancel).is_ok());
+        assert!(!is_cancelled(&cancel));
         cancel.store(true, Ordering::Relaxed);
-        assert!(matches!(
-            provider.complete(&req, &cancel),
-            Err(AiRuntimeError::Cancelled(_))
-        ));
+        assert!(is_cancelled(&cancel));
+
+        // Legacy `ai_providers` rows must NOT be dropped or altered by ensure_agent_tables.
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open_vault(tmp.path()).unwrap();
+        db.conn()
+            .execute_batch(
+                "CREATE TABLE ai_providers (id TEXT PRIMARY KEY, label TEXT NOT NULL);
+                 INSERT INTO ai_providers (id, label) VALUES ('legacy-1', 'Legacy');",
+            )
+            .unwrap();
+        ensure_agent_tables(&db).unwrap();
+        let count: i64 = db
+            .conn()
+            .query_row("SELECT COUNT(*) FROM ai_providers", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(count, 1);
+
+        let id = record_tool_call(
+            &db,
+            "session-1",
+            "read_note",
+            Some("Daily/a.md"),
+            "allow",
+            false,
+            true,
+            None,
+        )
+        .unwrap();
+        assert!(!id.is_empty());
     }
 }

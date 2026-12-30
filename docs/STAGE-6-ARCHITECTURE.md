@@ -1,29 +1,28 @@
-# Stage 6 — Shared AI Provider & Agent Execution Infrastructure
+# Stage 6 — External-Agent-First Knowledge Infrastructure Architecture
 
-## Goal
+## Architectural Decision (Stage 6.2.1)
 
-Build a single, provider-independent agent execution runtime (`src-tauri/src/ai_runtime.rs`) shared by:
+**2nd Brain stores, indexes, secures, and exposes knowledge.**
+**External AI agents** (Claude, Codex, Gemini CLI, Antigravity, and any MCP-compatible client) perform all reasoning and model execution using their own supported environments and credentials.
 
-1. **Autonomous Knowledge Operators** (`operator_engine.rs`)
-2. **Future Desktop Assistant** (in-app chat/command workflows)
-3. **Future MCP Server / External Agent Clients** (scoped read/write tool calls over the vault)
+### Non-Negotiable Invariants
 
-## Security & Local-First Principles
+1. **No embedded LLM execution:** 2nd Brain never runs model completions, streams model tokens, discovers provider models, or tests provider connections.
+2. **No consumer OAuth reuse:** 2nd Brain never reuses Antigravity, Gemini CLI, Claude, or other consumer app credentials/entitlements.
+3. **Deterministic offline core:** Setup, Optimizer, and built-in Operators run 100% locally with zero remote credentials.
+4. **Shared security primitives:** External agents authenticate via `AgentPrincipal` and are governed by `authorize_tool_call`, `ExecutionBudget`, `CancellationFlag`, `workspace_core` path/scope checks, and `workspace_audit_log`.
+5. **Non-destructive legacy compatibility:** Any pre-existing `ai_providers` SQLite rows or OS keychain entries from earlier Stage 6.1/6.2 prototypes are left untouched and never automatically deleted.
 
-- **Zero mandatory cloud accounts:** Deterministic local workflows continue to work 100% offline.
-- **No plaintext secrets in SQLite:** `AiProviderConfig` stores only a `keychain_ref` pointing into the OS keychain (`keychain.rs`), never raw API keys.
-- **Default-deny tool authorization:** Every tool call passes through `authorize_tool_call`, reusing `workspace_core::check_read_permission` and `workspace_core::check_write_permission`.
-- **Approval gates:** Privileged or approval-required tool calls are rejected unless `approved == true`.
-- **Explicit budgets & cancellation:** Every run tracks steps, tokens, estimated cost, timeout, and a cooperative `CancellationFlag`.
-- **No fake AI:** Test doubles (`MockProvider`) live strictly under `#[cfg(test)]`. Production code never labels a deterministic workflow as AI-powered.
-
-## Stage Roadmap
+## Roadmap
 
 | Stage | Scope | Status |
 | --- | --- | --- |
-| **6.1** | Provider-independent interface (`ai_runtime.rs`), persistence schema (`ai_providers`, `agent_runs`, `agent_tool_calls`), tool authorization & budget guards | Implemented |
-| **6.2** | Real HTTP adapters for OpenAI, Anthropic, Gemini, and Ollama using existing `reqwest` + `rustls` stack | Planned |
-| **6.3** | Authorized vault tool executor (`search_notes`, `read_note`, `write_note`, `run_optimizer`) and MCP adapter layer | Planned |
-| **6.4** | Opt-in AI-powered Operators with folder-scoped retrieval and explicit `execution_type: "ai_powered"` | Planned |
-| **6.5** | Approval queue UI, live cancellation, cost/token observability, and `workspace_audit_log` correlation | Planned |
-| **6.6** | Optional OS-level background scheduling (`systemd --user`, `launchd`, Task Scheduler) and crash recovery | Planned |
+| **6.2.1** | Remove embedded provider execution (`ai_providers.rs`, `ai_*` commands/IPC); retain reusable external-agent security primitives in `ai_runtime.rs` | Implemented |
+| **6.3.1** | Shared transport-independent Knowledge API (`src-tauri/src/knowledge_api.rs`) with `AgentPrincipal`, optimistic concurrency, and refactored Tauri wrappers | Next |
+| **6.3.2** | Structured Project Intelligence & Progress Management (Markdown canonical + SQLite derived indexes) | Planned |
+| **6.3.3** | Deterministic Project Context Retrieval & Session Handoffs | Planned |
+| **6.4** | Headless Universal MCP Server (`secondbrain-mcp` stdio executable) | Planned |
+| **6.5** | Portable `2nd-brain` Agent Skill, CLI, and multi-agent compatibility testing | Planned |
+| **6.6** | REST/OpenAPI, authenticated Streamable HTTP MCP, and credential revocation | Planned |
+| **6.7** | Complete native Setup onboarding, Optimizer workflows, and Operator orchestration | Planned |
+| **6.8** | Dedicated project dashboard, workspace intelligence, and agent activity timeline | Planned |

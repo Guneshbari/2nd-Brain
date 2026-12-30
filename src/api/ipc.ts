@@ -445,19 +445,4 @@ export const ipc = {
   launchedInBackground: () => call<boolean>("launched_in_background"),
   setBackgroundRelaunch: (background: boolean) =>
     call<void>("set_background_relaunch", { background }),
-
-  // --- Stage 6.2 AI Provider Infrastructure ---
-  aiListProviders: (expectedEpoch: number | null = null) =>
-    call<unknown[]>("ai_list_providers", { expectedEpoch }),
-  aiSaveProvider: (
-    config: unknown,
-    apiKey: string | null = null,
-    expectedEpoch: number | null = null
-  ) => call<unknown>("ai_save_provider", { config, apiKey, expectedEpoch }),
-  aiDeleteProvider: (providerId: string, expectedEpoch: number | null = null) =>
-    call<void>("ai_delete_provider", { providerId, expectedEpoch }),
-  aiListModels: (providerId: string, expectedEpoch: number | null = null) =>
-    call<string[]>("ai_list_models", { providerId, expectedEpoch }),
-  aiTestProviderConnection: (providerId: string, expectedEpoch: number | null = null) =>
-    call<unknown>("ai_test_provider_connection", { providerId, expectedEpoch }),
 };
