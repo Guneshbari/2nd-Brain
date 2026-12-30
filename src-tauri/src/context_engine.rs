@@ -111,6 +111,20 @@ pub struct WorkspaceContextResponse {
     pub active_projects: Vec<WorkspaceProjectSummary>,
     pub blocked_projects: Vec<WorkspaceProjectSummary>,
     pub total_accessible_projects: usize,
+    /// Backend-derived count of `open` + `in_progress` tasks across ALL accessible projects.
+    #[serde(default)]
+    pub open_tasks_total: usize,
+    /// Backend-derived count of `blocked` tasks across ALL accessible projects.
+    #[serde(default)]
+    pub blocked_tasks_total: usize,
+    #[serde(default)]
+    pub planned_projects_count: usize,
+    #[serde(default)]
+    pub paused_projects_count: usize,
+    #[serde(default)]
+    pub completed_projects_count: usize,
+    #[serde(default)]
+    pub archived_projects_count: usize,
     pub model_execution: bool,
 }
 
@@ -320,9 +334,18 @@ pub fn get_workspace_context(
     let projs = projects::list_projects(db, principal)?;
     let mut active_projects = Vec::new();
     let mut blocked_projects = Vec::new();
-    let total = projs.len();
+    let mut seen_ids = std::collections::HashSet::new();
+    let mut open_tasks_total = 0usize;
+    let mut blocked_tasks_total = 0usize;
+    let mut planned_projects_count = 0usize;
+    let mut paused_projects_count = 0usize;
+    let mut completed_projects_count = 0usize;
+    let mut archived_projects_count = 0usize;
 
     for p in projs {
+        if !seen_ids.insert(p.id.clone()) {
+            continue;
+        }
         // Never silently swallow DB retrieval errors as empty task lists.
         let tasks = projects::list_project_tasks(db, principal, &p.id)?;
         let open_tasks = tasks
@@ -330,6 +353,10 @@ pub fn get_workspace_context(
             .filter(|t| t.status == "open" || t.status == "in_progress")
             .count();
         let blocked_tasks = tasks.iter().filter(|t| t.status == "blocked").count();
+        open_tasks_total += open_tasks;
+        blocked_tasks_total += blocked_tasks;
+
+        let status = p.status;
         let summary = WorkspaceProjectSummary {
             id: p.id,
             slug: p.slug,
@@ -340,17 +367,26 @@ pub fn get_workspace_context(
             blocked_tasks,
             updated_ms: p.updated_ms,
         };
-        if p.status == ProjectStatus::Blocked {
-            blocked_projects.push(summary);
-        } else if p.status == ProjectStatus::Active {
-            active_projects.push(summary);
+        match status {
+            ProjectStatus::Active => active_projects.push(summary),
+            ProjectStatus::Blocked => blocked_projects.push(summary),
+            ProjectStatus::Planned => planned_projects_count += 1,
+            ProjectStatus::Paused => paused_projects_count += 1,
+            ProjectStatus::Completed => completed_projects_count += 1,
+            ProjectStatus::Archived => archived_projects_count += 1,
         }
     }
 
     Ok(WorkspaceContextResponse {
         active_projects,
         blocked_projects,
-        total_accessible_projects: total,
+        total_accessible_projects: seen_ids.len(),
+        open_tasks_total,
+        blocked_tasks_total,
+        planned_projects_count,
+        paused_projects_count,
+        completed_projects_count,
+        archived_projects_count,
         model_execution: false,
     })
 }
@@ -479,5 +515,65 @@ mod tests {
         .unwrap();
         assert!(tiny_ctx.truncation.truncated);
         assert_eq!(tiny_ctx.project_status, ProjectStatus::Active);
+    }
+
+    #[test]
+    fn workspace_context_aggregates_all_statuses_without_double_counting() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let admin = AgentPrincipal::desktop("desktop-ui");
+
+        // Empty workspace
+        let empty = get_workspace_context(&db, &admin).unwrap();
+        assert_eq!(empty.total_accessible_projects, 0);
+        assert_eq!(empty.open_tasks_total, 0);
+        assert_eq!(empty.blocked_tasks_total, 0);
+
+        let mk = |db: &mut Database, name: &str, status: &str| {
+            create_project(
+                db,
+                tmp.path(),
+                &admin,
+                CreateProjectInput {
+                    name: name.into(),
+                    description: String::new(),
+                    status: Some(status.into()),
+                    priority: None,
+                    owner: None,
+                    goals: vec![],
+                    repo_links: vec![],
+                    stack: vec![],
+                },
+            )
+            .unwrap()
+        };
+
+        let p_active = mk(&mut db, "Act", "active");
+        let p_blocked = mk(&mut db, "Blk", "blocked");
+        let p_planned = mk(&mut db, "Pln", "planned");
+        let p_paused = mk(&mut db, "Pau", "paused");
+        let _p_completed = mk(&mut db, "Cmp", "completed"); // zero tasks
+        let _p_archived = mk(&mut db, "Arc", "archived"); // zero tasks
+
+        create_task(&db, &admin, &p_active.id, "t1", "", None, None).unwrap();
+        let t2 = create_task(&db, &admin, &p_blocked.id, "t2", "", None, None).unwrap();
+        crate::projects::update_task_status(&db, &admin, &t2.id, "blocked", Some(1)).unwrap();
+        create_task(&db, &admin, &p_planned.id, "t3", "", None, None).unwrap();
+        let t4 = create_task(&db, &admin, &p_paused.id, "t4", "", None, None).unwrap();
+        crate::projects::update_task_status(&db, &admin, &t4.id, "in_progress", Some(1)).unwrap();
+        let t5 = create_task(&db, &admin, &p_active.id, "t5", "", None, None).unwrap();
+        crate::projects::update_task_status(&db, &admin, &t5.id, "done", Some(1)).unwrap();
+
+        let ws = get_workspace_context(&db, &admin).unwrap();
+        assert_eq!(ws.total_accessible_projects, 6);
+        assert_eq!(ws.active_projects.len(), 1);
+        assert_eq!(ws.blocked_projects.len(), 1);
+        assert_eq!(ws.planned_projects_count, 1);
+        assert_eq!(ws.paused_projects_count, 1);
+        assert_eq!(ws.completed_projects_count, 1);
+        assert_eq!(ws.archived_projects_count, 1);
+        // open (t1, t3) + in_progress (t4) = 3; blocked (t2) = 1; done (t5) excluded.
+        assert_eq!(ws.open_tasks_total, 3);
+        assert_eq!(ws.blocked_tasks_total, 1);
     }
 }

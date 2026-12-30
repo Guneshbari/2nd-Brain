@@ -545,6 +545,11 @@ export const ipc = {
     limit: number | null = 50,
     expectedEpoch: number | null = null
   ) => call<unknown[]>("projects_list_activity", { projectId, limit, expectedEpoch }),
+  projectsListAuditLog: (
+    projectId: string,
+    limit: number | null = 80,
+    expectedEpoch: number | null = null
+  ) => call<unknown[]>("projects_list_audit_log", { projectId, limit, expectedEpoch }),
   projectsRecordProgress: (
     projectId: string,
     eventType: string,

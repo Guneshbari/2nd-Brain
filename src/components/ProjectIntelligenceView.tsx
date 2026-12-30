@@ -72,6 +72,8 @@ interface ProgressEvent {
   summary: string;
   detail: string | null;
   actor: string;
+  transport?: string;
+  agentId?: string | null;
   sessionId: string;
   tsMs: number;
 }
@@ -93,6 +95,8 @@ interface AuditLogEntry {
   id: number;
   tsMs: number;
   actor: string;
+  transport?: string;
+  agentId?: string | null;
   module: string;
   action: string;
   targetPath: string | null;
@@ -114,6 +118,12 @@ interface WorkspaceContextResponse {
   activeProjects: WorkspaceProjectSummary[];
   blockedProjects: WorkspaceProjectSummary[];
   totalAccessibleProjects: number;
+  openTasksTotal?: number;
+  blockedTasksTotal?: number;
+  plannedProjectsCount?: number;
+  pausedProjectsCount?: number;
+  completedProjectsCount?: number;
+  archivedProjectsCount?: number;
 }
 
 interface ProjectContextResponse {
@@ -128,7 +138,29 @@ interface ProjectContextResponse {
 }
 
 type DetailTab = "overview" | "tasks" | "milestones" | "decisions" | "handoffs" | "timeline";
-type TimelineFilter = "all" | "desktop" | "external" | "mcp" | "cli" | "progress" | "audit";
+type TimelineFilter =
+  | "all"
+  | "desktop"
+  | "external"
+  | "mcp"
+  | "cli"
+  | "unknown"
+  | "progress"
+  | "audit";
+
+function resolveTransport(transport: string | undefined, actor: string): string {
+  const structured = transport?.trim().toLowerCase();
+  if (structured) return structured;
+  const trimmed = actor.trim();
+  const idx = trimmed.indexOf(":");
+  if (idx === -1) return "unknown";
+  const prefix = trimmed.slice(0, idx).toLowerCase();
+  if (prefix === "desktop") return "desktop";
+  if (prefix === "mcp-stdio" || prefix === "mcp-http" || prefix === "mcp") return "mcp";
+  if (prefix === "cli") return "cli";
+  if (prefix === "operator") return "operator";
+  return "unknown";
+}
 
 export const ProjectIntelligenceView: React.FC = () => {
   const { vault } = useAppState();
@@ -136,7 +168,8 @@ export const ProjectIntelligenceView: React.FC = () => {
 
   const [projects, setProjects] = useState<ProjectRecord[]>([]);
   const [wsCtx, setWsCtx] = useState<WorkspaceContextResponse | null>(null);
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [workspaceAuditLogs, setWorkspaceAuditLogs] = useState<AuditLogEntry[]>([]);
+  const [projectAuditLogs, setProjectAuditLogs] = useState<AuditLogEntry[]>([]);
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProjectContextResponse | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
@@ -178,7 +211,7 @@ export const ProjectIntelligenceView: React.FC = () => {
       const pList = Array.isArray(listRes) ? (listRes as ProjectRecord[]) : [];
       setProjects(pList);
       setWsCtx(ctxRes as WorkspaceContextResponse);
-      setAuditLogs(Array.isArray(auditRes) ? (auditRes as AuditLogEntry[]) : []);
+      setWorkspaceAuditLogs(Array.isArray(auditRes) ? (auditRes as AuditLogEntry[]) : []);
       setLastRefreshed(Date.now());
       setSelectedId((prev) =>
         prev && pList.some((p) => p.id === prev) ? prev : (pList[0]?.id ?? null)
@@ -194,15 +227,20 @@ export const ProjectIntelligenceView: React.FC = () => {
     async (projectId: string | null) => {
       if (!vault || !projectId) {
         setDetail(null);
+        setProjectAuditLogs([]);
         return;
       }
       try {
-        const res = (await ipc.projectsGetContext(
-          projectId,
-          { mode: "detailed", maxBytes: 65536, maxNotes: 12, historyLimit: 50 },
-          epoch
-        )) as ProjectContextResponse;
-        setDetail(res);
+        const [ctxRes, auditRes] = await Promise.all([
+          ipc.projectsGetContext(
+            projectId,
+            { mode: "detailed", maxBytes: 65536, maxNotes: 12, historyLimit: 50 },
+            epoch
+          ),
+          ipc.projectsListAuditLog(projectId, 80, epoch),
+        ]);
+        setDetail(ctxRes as ProjectContextResponse);
+        setProjectAuditLogs(Array.isArray(auditRes) ? (auditRes as AuditLogEntry[]) : []);
       } catch (err) {
         setError(`Failed to load project detail: ${String(err)}`);
       }
@@ -253,19 +291,13 @@ export const ProjectIntelligenceView: React.FC = () => {
   }, [projects, statusFilter, searchQuery]);
 
   const openTasksTotal = useMemo(() => {
-    if (!wsCtx) return null;
-    return [...wsCtx.activeProjects, ...wsCtx.blockedProjects].reduce(
-      (sum, p) => sum + p.openTasks,
-      0
-    );
+    if (!wsCtx || typeof wsCtx.openTasksTotal !== "number") return null;
+    return wsCtx.openTasksTotal;
   }, [wsCtx]);
 
   const blockedTasksTotal = useMemo(() => {
-    if (!wsCtx) return null;
-    return [...wsCtx.activeProjects, ...wsCtx.blockedProjects].reduce(
-      (sum, p) => sum + p.blockedTasks,
-      0
-    );
+    if (!wsCtx || typeof wsCtx.blockedTasksTotal !== "number") return null;
+    return wsCtx.blockedTasksTotal;
   }, [wsCtx]);
 
   const allTasks = useMemo(() => {
@@ -273,12 +305,15 @@ export const ProjectIntelligenceView: React.FC = () => {
     return [...detail.blockers, ...detail.currentTasks, ...detail.completedWork];
   }, [detail]);
 
+  // Project-scoped timeline: merges ONLY the selected project's progress events and
+  // audit entries strictly attributed to the selected project's canonical folder path.
   const timelineItems = useMemo(() => {
     const merged: Array<{
       key: string;
       source: "progress" | "audit";
       tsMs: number;
       actor: string;
+      transport: string;
       category: string;
       summary: string;
       outcome: string;
@@ -289,17 +324,19 @@ export const ProjectIntelligenceView: React.FC = () => {
         source: "progress",
         tsMs: ev.tsMs,
         actor: ev.actor,
+        transport: resolveTransport(ev.transport, ev.actor),
         category: ev.eventType,
         summary: ev.summary,
         outcome: "ok",
       });
     }
-    for (const log of auditLogs) {
+    for (const log of projectAuditLogs) {
       merged.push({
         key: `audit-${log.id}`,
         source: "audit",
         tsMs: log.tsMs,
         actor: log.actor,
+        transport: resolveTransport(log.transport, log.actor),
         category: `${log.module}:${log.action}`,
         summary: log.targetPath ? `${log.action} → ${log.targetPath}` : log.action,
         outcome: log.decision === "deny" ? "denied" : log.outcome,
@@ -310,14 +347,14 @@ export const ProjectIntelligenceView: React.FC = () => {
       if (timelineFilter === "all") return true;
       if (timelineFilter === "progress") return item.source === "progress";
       if (timelineFilter === "audit") return item.source === "audit";
-      if (timelineFilter === "desktop") return item.actor.startsWith("desktop:");
-      if (timelineFilter === "mcp") return item.actor.startsWith("mcp");
-      if (timelineFilter === "cli") return item.actor.startsWith("cli:");
-      if (timelineFilter === "external")
-        return item.actor.startsWith("mcp") || item.actor.startsWith("cli:");
+      if (timelineFilter === "desktop") return item.transport === "desktop";
+      if (timelineFilter === "mcp") return item.transport === "mcp";
+      if (timelineFilter === "cli") return item.transport === "cli";
+      if (timelineFilter === "unknown") return item.transport === "unknown";
+      if (timelineFilter === "external") return item.transport === "mcp" || item.transport === "cli";
       return true;
     });
-  }, [detail, auditLogs, timelineFilter]);
+  }, [detail, projectAuditLogs, timelineFilter]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -567,11 +604,11 @@ export const ProjectIntelligenceView: React.FC = () => {
           </strong>
         </div>
         <div className="sb-dash-kpi-card" style={{ borderTop: "3px solid var(--sb-folder-4)" }}>
-          <span className="sb-section-label">Open Tasks</span>
+          <span className="sb-section-label">Open Tasks (All Projects)</span>
           <strong style={{ fontSize: 28 }}>{openTasksTotal ?? "—"}</strong>
         </div>
         <div className="sb-dash-kpi-card" style={{ borderTop: "3px solid var(--sb-warning)" }}>
-          <span className="sb-section-label">Blocked Tasks</span>
+          <span className="sb-section-label">Blocked Tasks (All Projects)</span>
           <strong style={{ fontSize: 28 }}>{blockedTasksTotal ?? "—"}</strong>
         </div>
       </div>
@@ -979,7 +1016,16 @@ export const ProjectIntelligenceView: React.FC = () => {
                 <div className="sb-settings-stack">
                   <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
                     {(
-                      ["all", "desktop", "external", "mcp", "cli", "progress", "audit"] as const
+                      [
+                        "all",
+                        "desktop",
+                        "external",
+                        "mcp",
+                        "cli",
+                        "unknown",
+                        "progress",
+                        "audit",
+                      ] as const
                     ).map((f) => (
                       <button
                         key={f}
@@ -993,7 +1039,9 @@ export const ProjectIntelligenceView: React.FC = () => {
                     ))}
                   </div>
                   {timelineItems.length === 0 ? (
-                    <p className="sb-settings-help" style={{ margin: 0 }}>No activity matching this filter.</p>
+                    <p className="sb-settings-help" style={{ margin: 0 }}>
+                      No project-scoped activity matching this filter.
+                    </p>
                   ) : (
                     <div className="sb-settings-list">
                       {timelineItems.map((item) => (
@@ -1001,6 +1049,7 @@ export const ProjectIntelligenceView: React.FC = () => {
                           <div className="sb-update-card-head">
                             <Activity size={13} />
                             <span className="sb-dash-usecase-pill">{item.source}</span>
+                            <span className="sb-dash-usecase-pill">{item.transport}</span>
                             <span className="sb-dash-usecase-pill">{item.actor}</span>
                             <span className="sb-dash-usecase-pill">{item.outcome}</span>
                             <span className="sb-mono-path">{new Date(item.tsMs).toLocaleString()}</span>
@@ -1018,6 +1067,47 @@ export const ProjectIntelligenceView: React.FC = () => {
           )}
         </section>
       </div>
+
+      <section className="sb-dash-section" aria-label="Workspace-wide audit activity">
+        <div className="sb-dash-section-head">
+          <div>
+            <h3 style={{ margin: 0 }}>Workspace Activity</h3>
+            <p className="sb-settings-help" style={{ margin: 0 }}>
+              Workspace-wide audit entries across all accessible folders and unassociated operations.
+            </p>
+          </div>
+          <span className="sb-dash-usecase-pill">{workspaceAuditLogs.length} events</span>
+        </div>
+        {workspaceAuditLogs.length === 0 ? (
+          <p className="sb-settings-help" style={{ margin: 0 }}>
+            No workspace audit entries yet.
+          </p>
+        ) : (
+          <div className="sb-settings-list">
+            {workspaceAuditLogs.slice(0, 20).map((log) => (
+              <div key={`ws-audit-${log.id}`} className="sb-update-card">
+                <div className="sb-update-card-head">
+                  <Activity size={13} />
+                  <span className="sb-dash-usecase-pill">
+                    {resolveTransport(log.transport, log.actor)}
+                  </span>
+                  <span className="sb-dash-usecase-pill">{log.actor}</span>
+                  <span className="sb-dash-usecase-pill">
+                    {log.decision === "deny" ? "denied" : log.outcome}
+                  </span>
+                  <span className="sb-mono-path">{new Date(log.tsMs).toLocaleString()}</span>
+                </div>
+                <p style={{ margin: 0 }}>
+                  <strong>
+                    {log.module}:{log.action}:
+                  </strong>{" "}
+                  {log.targetPath ? `${log.action} → ${log.targetPath}` : log.action}
+                </p>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
     </div>
   );
 };

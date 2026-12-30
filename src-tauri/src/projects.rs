@@ -156,6 +156,10 @@ pub struct ProgressEvent {
     pub summary: String,
     pub detail: Option<String>,
     pub actor: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub agent_id: Option<String>,
     pub session_id: String,
     pub ts_ms: i64,
 }
@@ -397,42 +401,63 @@ pub fn create_project(
         updated_by: principal.actor_label(),
     };
     db.conn()
-        .execute(
-            "INSERT INTO projects
-                (id, slug, name, description, status, priority, owner, goals_json, repos_json, stack_json, folder_path, version, created_ms, updated_ms, updated_by)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
-            params![
-                rec.id,
-                rec.slug,
-                rec.name,
-                rec.description,
-                rec.status.as_str(),
-                rec.priority,
-                rec.owner,
-                serde_json::to_string(&rec.goals).unwrap_or_else(|_| "[]".into()),
-                serde_json::to_string(&rec.repo_links).unwrap_or_else(|_| "[]".into()),
-                serde_json::to_string(&rec.stack).unwrap_or_else(|_| "[]".into()),
-                rec.folder_path,
-                rec.version,
-                rec.created_ms,
-                rec.updated_ms,
-                rec.updated_by
-            ],
-        )
-        .map_err(|e| format!("failed to create project: {e}"))?;
-    write_project_markdown(db, vault_root, &rec)?;
-    let _ = write_project_snapshot_json(db, vault_root, &rec.id);
-    workspace_core::log_audit(
-        db,
-        &principal.actor_label(),
-        "projects",
-        "create_project",
-        Some(&rec.folder_path),
-        "allow",
-        "ok",
-        Some(&format!("session={} id={}", principal.session_id, rec.id)),
-    )?;
-    Ok(rec)
+        .execute_batch("SAVEPOINT sp_proj_create")
+        .map_err(|e| format!("failed to start savepoint: {e}"))?;
+    let res = (|| -> Result<ProjectRecord, String> {
+        db.conn()
+            .execute(
+                "INSERT INTO projects
+                    (id, slug, name, description, status, priority, owner, goals_json, repos_json, stack_json, folder_path, version, created_ms, updated_ms, updated_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                params![
+                    rec.id,
+                    rec.slug,
+                    rec.name,
+                    rec.description,
+                    rec.status.as_str(),
+                    rec.priority,
+                    rec.owner,
+                    serde_json::to_string(&rec.goals).unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&rec.repo_links).unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&rec.stack).unwrap_or_else(|_| "[]".into()),
+                    rec.folder_path,
+                    rec.version,
+                    rec.created_ms,
+                    rec.updated_ms,
+                    rec.updated_by
+                ],
+            )
+            .map_err(|e| format!("failed to create project: {e}"))?;
+        write_project_markdown(db, vault_root, &rec)?;
+        write_project_snapshot_json(db, vault_root, &rec.id)?;
+        workspace_core::log_audit(
+            db,
+            &principal.actor_label(),
+            "projects",
+            "create_project",
+            Some(&rec.folder_path),
+            "allow",
+            "ok",
+            Some(&format!("session={} id={}", principal.session_id, rec.id)),
+        )?;
+        Ok(rec.clone())
+    })();
+    match res {
+        Ok(saved) => {
+            db.conn()
+                .execute_batch("RELEASE SAVEPOINT sp_proj_create")
+                .map_err(|e| format!("failed to commit savepoint: {e}"))?;
+            Ok(saved)
+        }
+        Err(err) => {
+            let _ = db.conn().execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_proj_create; RELEASE SAVEPOINT sp_proj_create",
+            );
+            let readme_path = vault_root.join(&rec.folder_path).join("README.md");
+            let _ = std::fs::remove_file(readme_path);
+            Err(err)
+        }
+    }
 }
 
 pub fn get_project(
@@ -525,25 +550,49 @@ pub fn update_project_status(
             ));
         }
     }
+    let prev_readme = vault_root.join(&rec.folder_path).join("README.md");
+    let prev_readme_bytes = std::fs::read(&prev_readme).ok();
     rec.status = ProjectStatus::parse_strict(new_status)?;
     rec.version += 1;
     rec.updated_ms = now_ms();
     rec.updated_by = principal.actor_label();
     db.conn()
-        .execute(
-            "UPDATE projects SET status = ?1, version = ?2, updated_ms = ?3, updated_by = ?4 WHERE id = ?5",
-            params![
-                rec.status.as_str(),
-                rec.version,
-                rec.updated_ms,
-                rec.updated_by,
-                rec.id
-            ],
-        )
-        .map_err(|e| e.to_string())?;
-    write_project_markdown(db, vault_root, &rec)?;
-    let _ = write_project_snapshot_json(db, vault_root, &rec.id);
-    Ok(rec)
+        .execute_batch("SAVEPOINT sp_proj_status")
+        .map_err(|e| format!("failed to start savepoint: {e}"))?;
+    let res = (|| -> Result<ProjectRecord, String> {
+        db.conn()
+            .execute(
+                "UPDATE projects SET status = ?1, version = ?2, updated_ms = ?3, updated_by = ?4 WHERE id = ?5",
+                params![
+                    rec.status.as_str(),
+                    rec.version,
+                    rec.updated_ms,
+                    rec.updated_by,
+                    rec.id
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        write_project_markdown(db, vault_root, &rec)?;
+        write_project_snapshot_json(db, vault_root, &rec.id)?;
+        Ok(rec.clone())
+    })();
+    match res {
+        Ok(saved) => {
+            db.conn()
+                .execute_batch("RELEASE SAVEPOINT sp_proj_status")
+                .map_err(|e| format!("failed to commit savepoint: {e}"))?;
+            Ok(saved)
+        }
+        Err(err) => {
+            let _ = db.conn().execute_batch(
+                "ROLLBACK TO SAVEPOINT sp_proj_status; RELEASE SAVEPOINT sp_proj_status",
+            );
+            if let Some(old_bytes) = prev_readme_bytes {
+                let _ = atomic_write_bytes(&prev_readme, &old_bytes);
+            }
+            Err(err)
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -1049,6 +1098,64 @@ pub fn list_decisions(
     Ok(out)
 }
 
+/// Returns the owning `project_id` for a task so callers never snapshot the wrong project.
+pub fn resolve_project_id_for_task(db: &Database, task_id: &str) -> Result<String, String> {
+    db.conn()
+        .query_row(
+            "SELECT project_id FROM project_tasks WHERE id = ?1",
+            [task_id],
+            |r| r.get::<_, String>(0),
+        )
+        .map_err(|e| format!("task not found: {e}"))
+}
+
+/// Executes a project mutation closure and persists the canonical `project.json` snapshot
+/// inside a SQLite SAVEPOINT. If snapshot persistence fails, the SQLite mutation is rolled back
+/// and the error is propagated so no misleading success is returned.
+pub fn run_mutation_with_snapshot<T, F>(
+    db: &Database,
+    vault_root: &Path,
+    project_id: &str,
+    mutate: F,
+) -> Result<T, String>
+where
+    F: FnOnce() -> Result<T, String>,
+{
+    db.conn()
+        .execute_batch("SAVEPOINT sp_proj_mut")
+        .map_err(|e| format!("failed to start savepoint: {e}"))?;
+    let res = (|| -> Result<T, String> {
+        let out = mutate()?;
+        write_project_snapshot_json(db, vault_root, project_id)?;
+        Ok(out)
+    })();
+    match res {
+        Ok(val) => {
+            db.conn()
+                .execute_batch("RELEASE SAVEPOINT sp_proj_mut")
+                .map_err(|e| format!("failed to commit savepoint: {e}"))?;
+            Ok(val)
+        }
+        Err(err) => {
+            let _ = db
+                .conn()
+                .execute_batch("ROLLBACK TO SAVEPOINT sp_proj_mut; RELEASE SAVEPOINT sp_proj_mut");
+            Err(err)
+        }
+    }
+}
+
+/// Returns audit log entries strictly scoped to `project_id`'s canonical folder path.
+pub fn list_project_audit_log(
+    db: &Database,
+    principal: &AgentPrincipal,
+    project_id: &str,
+    limit: usize,
+) -> Result<Vec<workspace_core::AuditLogEntry>, String> {
+    let proj = get_project(db, principal, project_id)?;
+    workspace_core::list_audit_log_for_folder(db, &proj.folder_path, limit)
+}
+
 pub fn record_progress(
     db: &Database,
     principal: &AgentPrincipal,
@@ -1063,13 +1170,17 @@ pub fn record_progress(
         principal.effective_write_folders(),
         &proj.folder_path,
     )?;
+    let actor = principal.actor_label();
+    let (transport, agent_id) = workspace_core::classify_actor(&actor);
     let ev = ProgressEvent {
         id: Uuid::new_v4().to_string(),
         project_id: proj.id,
         event_type: event_type.trim().to_string(),
         summary: summary.trim().to_string(),
         detail: detail.map(str::to_string),
-        actor: principal.actor_label(),
+        actor,
+        transport,
+        agent_id,
         session_id: principal.session_id.clone(),
         ts_ms: now_ms(),
     };
@@ -1110,13 +1221,17 @@ pub fn list_project_activity(
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map(params![proj.id, lim], |r| {
+            let actor: String = r.get(5)?;
+            let (transport, agent_id) = workspace_core::classify_actor(&actor);
             Ok(ProgressEvent {
                 id: r.get(0)?,
                 project_id: r.get(1)?,
                 event_type: r.get(2)?,
                 summary: r.get(3)?,
                 detail: r.get(4)?,
-                actor: r.get(5)?,
+                actor,
+                transport,
+                agent_id,
                 session_id: r.get(6)?,
                 ts_ms: r.get(7)?,
             })
@@ -1445,5 +1560,87 @@ mod tests {
             },
         )
         .is_err());
+    }
+
+    #[test]
+    fn snapshot_persistence_failure_rolls_back_sqlite_and_propagates_error() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let admin = AgentPrincipal::desktop("desktop-ui");
+        let alpha = create_project(
+            &mut db,
+            tmp.path(),
+            &admin,
+            CreateProjectInput {
+                name: "Alpha".into(),
+                description: "Snapshot test".into(),
+                status: Some("active".into()),
+                priority: None,
+                owner: None,
+                goals: vec![],
+                repo_links: vec![],
+                stack: vec![],
+            },
+        )
+        .unwrap();
+        assert!(tmp.path().join("Projects/alpha/project.json").is_file());
+
+        // Obstruct project.json with a directory so atomic write MUST fail.
+        let snap_path = tmp.path().join("Projects/alpha/project.json");
+        std::fs::remove_file(&snap_path).unwrap();
+        std::fs::create_dir(&snap_path).unwrap();
+
+        let err = run_mutation_with_snapshot(&db, tmp.path(), &alpha.id, || {
+            create_task(&db, &admin, &alpha.id, "Ghost Task", "", None, None)
+        });
+        assert!(
+            err.is_err(),
+            "snapshot persistence failure must return an error"
+        );
+        // Savepoint rollback guarantees SQLite does NOT retain the uncommitted task.
+        assert!(list_project_tasks(&db, &admin, &alpha.id)
+            .unwrap()
+            .is_empty());
+
+        // Restore snapshot file and confirm normal mutation + ownership lookup succeed.
+        std::fs::remove_dir(&snap_path).unwrap();
+        let task = run_mutation_with_snapshot(&db, tmp.path(), &alpha.id, || {
+            create_task(&db, &admin, &alpha.id, "Real Task", "", None, None)
+        })
+        .unwrap();
+        assert_eq!(
+            resolve_project_id_for_task(&db, &task.id).unwrap(),
+            alpha.id
+        );
+        let raw = std::fs::read_to_string(&snap_path).unwrap();
+        assert!(raw.contains("Real Task"));
+
+        // Verify project-scoped audit log isolation.
+        let beta = create_project(
+            &mut db,
+            tmp.path(),
+            &admin,
+            CreateProjectInput {
+                name: "Beta".into(),
+                description: "Other project".into(),
+                status: Some("active".into()),
+                priority: None,
+                owner: None,
+                goals: vec![],
+                repo_links: vec![],
+                stack: vec![],
+            },
+        )
+        .unwrap();
+        let alpha_logs = list_project_audit_log(&db, &admin, &alpha.id, 20).unwrap();
+        assert!(!alpha_logs.is_empty());
+        assert!(alpha_logs
+            .iter()
+            .all(|l| l.target_path.as_deref() == Some("Projects/alpha")));
+        let beta_logs = list_project_audit_log(&db, &admin, &beta.id, 20).unwrap();
+        assert!(!beta_logs.is_empty());
+        assert!(beta_logs
+            .iter()
+            .all(|l| l.target_path.as_deref() == Some("Projects/beta")));
     }
 }

@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 
 const mockState = {
   vault: { path: "/tmp/test-vault", name: "Test Vault", epoch: 1 },
@@ -13,6 +13,7 @@ const mockIpc = vi.hoisted(() => ({
   projectsList: vi.fn(),
   projectsWorkspaceContext: vi.fn(),
   projectsGetContext: vi.fn(),
+  projectsListAuditLog: vi.fn(),
   workspaceListAuditLog: vi.fn(),
   projectsCreate: vi.fn(),
   projectsUpdateStatus: vi.fn(),
@@ -44,7 +45,7 @@ const sampleProjects = [
     folderPath: "Projects/alpha",
     version: 2,
     updatedMs: 1_700_000_000_000,
-    updatedBy: "desktop:desktop-ui",
+    updatedBy: "desktop:desktop-user",
   },
   {
     id: "proj-beta",
@@ -60,7 +61,7 @@ const sampleProjects = [
     folderPath: "Projects/beta",
     version: 1,
     updatedMs: 1_700_000_001_000,
-    updatedBy: "mcp:default",
+    updatedBy: "mcp-stdio:default",
   },
 ];
 
@@ -85,7 +86,13 @@ const sampleWsContext = {
       blockedTasks: 2,
     },
   ],
-  totalAccessibleProjects: 2,
+  totalAccessibleProjects: 3,
+  openTasksTotal: 7, // Includes 2 tasks from a planned project not in active/blocked arrays
+  blockedTasksTotal: 3,
+  plannedProjectsCount: 1,
+  pausedProjectsCount: 0,
+  completedProjectsCount: 0,
+  archivedProjectsCount: 0,
 };
 
 const sampleDetail = {
@@ -101,7 +108,7 @@ const sampleDetail = {
       priority: "normal",
       version: 2,
       updatedMs: 1_700_000_000_000,
-      updatedBy: "desktop:desktop-ui",
+      updatedBy: "desktop:desktop-user",
     },
   ],
   currentTasks: [
@@ -115,7 +122,7 @@ const sampleDetail = {
       priority: "high",
       version: 1,
       updatedMs: 1_700_000_000_000,
-      updatedBy: "mcp:default",
+      updatedBy: "mcp-stdio:default",
     },
   ],
   blockers: [
@@ -140,7 +147,7 @@ const sampleDetail = {
       completionCriteria: "All core flows verified",
       status: "open",
       updatedMs: 1_700_000_000_000,
-      updatedBy: "desktop:desktop-ui",
+      updatedBy: "desktop:desktop-user",
     },
   ],
   decisions: [
@@ -151,7 +158,7 @@ const sampleDetail = {
       rationale: "Keeps SQLite rebuildable",
       alternatives: "SQLite only",
       consequences: "Snapshot writes on mutation",
-      author: "desktop:desktop-ui",
+      author: "desktop:desktop-user",
       tsMs: 1_700_000_000_000,
     },
   ],
@@ -162,7 +169,9 @@ const sampleDetail = {
       eventType: "task_updated",
       summary: "MCP updated task status",
       detail: null,
-      actor: "mcp:default",
+      actor: "mcp-stdio:default",
+      transport: "mcp",
+      agentId: "default",
       sessionId: "sess-mcp-1",
       tsMs: 1_700_000_005_000,
     },
@@ -173,6 +182,8 @@ const sampleDetail = {
       summary: "CLI recorded benchmark run",
       detail: null,
       actor: "cli:codex",
+      transport: "cli",
+      agentId: "codex",
       sessionId: "sess-cli-1",
       tsMs: 1_700_000_004_000,
     },
@@ -185,17 +196,19 @@ const sampleDetail = {
     tests: "unit tests passing",
     unresolvedIssues: ["Await API review"],
     nextSteps: ["Run CI verification"],
-    actor: "desktop:desktop-ui",
+    actor: "desktop:desktop-user",
     sessionId: "sess-1",
     tsMs: 1_700_000_003_000,
   },
 };
 
-const sampleAuditLogs = [
+const sampleAlphaAuditLogs = [
   {
     id: 1,
     tsMs: 1_700_000_006_000,
-    actor: "desktop:desktop-ui",
+    actor: "desktop:desktop-user",
+    transport: "desktop",
+    agentId: "desktop-user",
     module: "projects",
     action: "create_task",
     targetPath: "Projects/alpha/project.json",
@@ -204,15 +217,47 @@ const sampleAuditLogs = [
     detail: null,
   },
   {
+    id: 3,
+    tsMs: 1_700_000_001_000,
+    actor: "legacy-bot",
+    transport: "unknown",
+    agentId: "legacy-bot",
+    module: "projects",
+    action: "legacy_touch",
+    targetPath: "Projects/alpha/README.md",
+    decision: "allow",
+    outcome: "ok",
+    detail: null,
+  },
+];
+
+const sampleWorkspaceAuditLogs = [
+  ...sampleAlphaAuditLogs,
+  {
     id: 2,
     tsMs: 1_700_000_002_000,
-    actor: "mcp:readonly",
+    actor: "mcp-stdio:readonly",
+    transport: "mcp",
+    agentId: "readonly",
     module: "knowledge",
     action: "write_note",
     targetPath: "Projects/beta/README.md",
     decision: "deny",
     outcome: "denied",
     detail: "outside write scope",
+  },
+  {
+    id: 4,
+    tsMs: 1_700_000_000_500,
+    actor: "user",
+    transport: "unknown",
+    agentId: "user",
+    module: "setup",
+    action: "init_workspace",
+    targetPath: null,
+    decision: "allow",
+    outcome: "ok",
+    detail: null,
   },
 ];
 
@@ -221,7 +266,8 @@ beforeEach(() => {
   mockIpc.projectsList.mockResolvedValue(sampleProjects);
   mockIpc.projectsWorkspaceContext.mockResolvedValue(sampleWsContext);
   mockIpc.projectsGetContext.mockResolvedValue(sampleDetail);
-  mockIpc.workspaceListAuditLog.mockResolvedValue(sampleAuditLogs);
+  mockIpc.projectsListAuditLog.mockResolvedValue(sampleAlphaAuditLogs);
+  mockIpc.workspaceListAuditLog.mockResolvedValue(sampleWorkspaceAuditLogs);
   mockIpc.projectsCreate.mockResolvedValue({
     ...sampleProjects[0],
     id: "proj-gamma",
@@ -237,15 +283,15 @@ beforeEach(() => {
 });
 
 describe("ProjectIntelligenceView", () => {
-  it("loads workspace projects, KPIs, and filters by status and search", async () => {
+  it("loads backend-derived KPIs across all accessible projects and filters by status/search", async () => {
     render(<ProjectIntelligenceView />);
 
     expect(await screen.findByText("Project Intelligence")).toBeTruthy();
     expect((await screen.findAllByText("Alpha Launch")).length).toBeGreaterThan(0);
     expect(screen.getByText("Beta Research")).toBeTruthy();
-    expect(screen.getByText("Open Tasks")).toBeTruthy();
-    expect(screen.getByText("5")).toBeTruthy();
-    expect(screen.getByText("Blocked Tasks")).toBeTruthy();
+    expect(screen.getByText("Open Tasks (All Projects)")).toBeTruthy();
+    expect(screen.getByText("7")).toBeTruthy();
+    expect(screen.getByText("Blocked Tasks (All Projects)")).toBeTruthy();
     expect(screen.getByText("3")).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /^blocked$/i }));
@@ -258,6 +304,17 @@ describe("ProjectIntelligenceView", () => {
     });
     expect(screen.getByRole("button", { name: /Alpha Launch/i })).toBeTruthy();
     expect(screen.queryByRole("button", { name: /Beta Research/i })).toBeNull();
+  });
+
+  it("shows unavailable KPI metrics as em-dash rather than zero", async () => {
+    mockIpc.projectsWorkspaceContext.mockResolvedValueOnce({
+      activeProjects: [],
+      blockedProjects: [],
+      totalAccessibleProjects: 0,
+    });
+    render(<ProjectIntelligenceView />);
+    expect(await screen.findByText("Open Tasks (All Projects)")).toBeTruthy();
+    expect(screen.getAllByText("—").length).toBeGreaterThanOrEqual(2);
   });
 
   it("creates a new project through the form", async () => {
@@ -301,7 +358,6 @@ describe("ProjectIntelligenceView", () => {
     render(<ProjectIntelligenceView />);
     await screen.findAllByText("Alpha Launch");
 
-    // Tasks tab
     fireEvent.click(screen.getByRole("button", { name: /Tasks \(3\)/i }));
     expect(await screen.findByText("Wire timeline filters")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("New task title..."), {
@@ -332,7 +388,6 @@ describe("ProjectIntelligenceView", () => {
       );
     });
 
-    // Milestones tab
     fireEvent.click(screen.getByRole("button", { name: /Milestones \(1\)/i }));
     expect(await screen.findByText("Public Beta")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("Milestone title..."), {
@@ -352,7 +407,6 @@ describe("ProjectIntelligenceView", () => {
       );
     });
 
-    // Decisions tab
     fireEvent.click(screen.getByRole("button", { name: /Decisions \(1\)/i }));
     expect(await screen.findByText("Use canonical project.json")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("Decision title"), {
@@ -377,7 +431,6 @@ describe("ProjectIntelligenceView", () => {
       );
     });
 
-    // Handoffs tab
     fireEvent.click(screen.getByRole("button", { name: /Handoffs/i }));
     expect(await screen.findByText("Core dashboard wired")).toBeTruthy();
     fireEvent.change(screen.getByPlaceholderText("Current project state summary..."), {
@@ -393,41 +446,49 @@ describe("ProjectIntelligenceView", () => {
     expect(await screen.findByText(/Session handoff saved/i)).toBeTruthy();
   });
 
-  it("renders merged activity timeline and filters by actor/source", async () => {
+  it("isolates project timeline from other projects and separates workspace-wide audit", async () => {
     render(<ProjectIntelligenceView />);
     await screen.findAllByText("Alpha Launch");
 
     fireEvent.click(screen.getByRole("button", { name: /Activity Timeline/i }));
-    expect(await screen.findByText(/MCP updated task status/i)).toBeTruthy();
-    expect(screen.getByText(/CLI recorded benchmark run/i)).toBeTruthy();
-    expect(screen.getByText(/create_task → Projects\/alpha\/project\.json/i)).toBeTruthy();
-    expect(screen.getByText(/write_note → Projects\/beta\/README\.md/i)).toBeTruthy();
+    expect(mockIpc.projectsListAuditLog).toHaveBeenCalledWith("proj-alpha", 80, 1);
 
-    fireEvent.click(screen.getByRole("button", { name: /^desktop$/i }));
-    expect(screen.getByText(/create_task → Projects\/alpha\/project\.json/i)).toBeTruthy();
-    expect(screen.queryByText(/MCP updated task status/i)).toBeNull();
+    // Project timeline shows Alpha entries ONLY (excludes Beta & unassociated).
+    const projectPanel = screen.getByLabelText("Project sections").closest("section")!;
+    expect(await within(projectPanel).findByText(/MCP updated task status/i)).toBeTruthy();
+    expect(within(projectPanel).getByText(/CLI recorded benchmark run/i)).toBeTruthy();
+    expect(within(projectPanel).getByText(/create_task → Projects\/alpha\/project\.json/i)).toBeTruthy();
+    expect(within(projectPanel).getByText(/legacy_touch → Projects\/alpha\/README\.md/i)).toBeTruthy();
+    expect(within(projectPanel).queryByText(/write_note → Projects\/beta\/README\.md/i)).toBeNull();
+    expect(within(projectPanel).queryByText(/init_workspace/i)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^mcp$/i }));
-    expect(screen.getByText(/MCP updated task status/i)).toBeTruthy();
-    expect(screen.getByText(/write_note → Projects\/beta\/README\.md/i)).toBeTruthy();
-    expect(screen.queryByText(/CLI recorded benchmark run/i)).toBeNull();
+    // Workspace-wide section explicitly shows Beta & unassociated entries.
+    const wsPanel = screen.getByLabelText("Workspace-wide audit activity");
+    expect(within(wsPanel).getByText(/write_note → Projects\/beta\/README\.md/i)).toBeTruthy();
+    expect(within(wsPanel).getAllByText(/init_workspace/i).length).toBeGreaterThan(0);
 
-    fireEvent.click(screen.getByRole("button", { name: /^cli$/i }));
-    expect(screen.getByText(/CLI recorded benchmark run/i)).toBeTruthy();
-    expect(screen.queryByText(/MCP updated task status/i)).toBeNull();
+    // Normalized transport filters
+    fireEvent.click(within(projectPanel).getByRole("button", { name: /^desktop$/i }));
+    expect(within(projectPanel).getByText(/create_task → Projects\/alpha\/project\.json/i)).toBeTruthy();
+    expect(within(projectPanel).queryByText(/MCP updated task status/i)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^external$/i }));
-    expect(screen.getByText(/MCP updated task status/i)).toBeTruthy();
-    expect(screen.getByText(/CLI recorded benchmark run/i)).toBeTruthy();
-    expect(screen.queryByText(/create_task → Projects\/alpha\/project\.json/i)).toBeNull();
+    fireEvent.click(within(projectPanel).getByRole("button", { name: /^mcp$/i }));
+    expect(within(projectPanel).getByText(/MCP updated task status/i)).toBeTruthy();
+    expect(within(projectPanel).queryByText(/CLI recorded benchmark run/i)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^progress$/i }));
-    expect(screen.getByText(/MCP updated task status/i)).toBeTruthy();
-    expect(screen.queryByText(/write_note → Projects\/beta\/README\.md/i)).toBeNull();
+    fireEvent.click(within(projectPanel).getByRole("button", { name: /^cli$/i }));
+    expect(within(projectPanel).getByText(/CLI recorded benchmark run/i)).toBeTruthy();
+    expect(within(projectPanel).queryByText(/MCP updated task status/i)).toBeNull();
 
-    fireEvent.click(screen.getByRole("button", { name: /^audit$/i }));
-    expect(screen.getByText(/write_note → Projects\/beta\/README\.md/i)).toBeTruthy();
-    expect(screen.queryByText(/CLI recorded benchmark run/i)).toBeNull();
+    fireEvent.click(within(projectPanel).getByRole("button", { name: /^external$/i }));
+    expect(within(projectPanel).getByText(/MCP updated task status/i)).toBeTruthy();
+    expect(within(projectPanel).getByText(/CLI recorded benchmark run/i)).toBeTruthy();
+    expect(within(projectPanel).queryByText(/create_task → Projects\/alpha\/project\.json/i)).toBeNull();
+
+    fireEvent.click(within(projectPanel).getByRole("button", { name: /^unknown$/i }));
+    expect(within(projectPanel).getByText(/legacy_touch → Projects\/alpha\/README\.md/i)).toBeTruthy();
+    expect(within(projectPanel).queryByText(/create_task → Projects\/alpha\/project\.json/i)).toBeNull();
+    expect(within(projectPanel).queryByText(/MCP updated task status/i)).toBeNull();
   });
 
   it("shows empty and error states cleanly", async () => {
@@ -436,6 +497,8 @@ describe("ProjectIntelligenceView", () => {
       activeProjects: [],
       blockedProjects: [],
       totalAccessibleProjects: 0,
+      openTasksTotal: 0,
+      blockedTasksTotal: 0,
     });
     mockIpc.workspaceListAuditLog.mockResolvedValueOnce([]);
 
@@ -445,6 +508,8 @@ describe("ProjectIntelligenceView", () => {
 
     mockIpc.projectsList.mockRejectedValueOnce(new Error("index locked"));
     render(<ProjectIntelligenceView />);
-    expect(await screen.findByText(/Failed to refresh Project Intelligence: Error: index locked/i)).toBeTruthy();
+    expect(
+      await screen.findByText(/Failed to refresh Project Intelligence: Error: index locked/i)
+    ).toBeTruthy();
   });
 });

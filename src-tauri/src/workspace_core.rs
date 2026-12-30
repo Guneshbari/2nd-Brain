@@ -198,12 +198,43 @@ pub fn check_write_permission(
     }
 }
 
+/// Normalizes an actor label (from `AgentPrincipal::actor_label()` or historical audit rows)
+/// into `(transport, agent_id)`. Unknown or unstructured actors are never fabricated into a
+/// known transport.
+pub fn classify_actor(actor: &str) -> (String, Option<String>) {
+    let trimmed = actor.trim();
+    if trimmed.is_empty() {
+        return ("unknown".to_string(), None);
+    }
+    if let Some((prefix, rest)) = trimmed.split_once(':') {
+        let id = rest.trim();
+        let agent_id = if id.is_empty() {
+            None
+        } else {
+            Some(id.to_string())
+        };
+        let transport = match prefix.trim().to_ascii_lowercase().as_str() {
+            "desktop" => "desktop",
+            "mcp-stdio" | "mcp-http" | "mcp" => "mcp",
+            "cli" => "cli",
+            "operator" => "operator",
+            _ => "unknown",
+        };
+        return (transport.to_string(), agent_id);
+    }
+    ("unknown".to_string(), Some(trimmed.to_string()))
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AuditLogEntry {
     pub id: i64,
     pub ts_ms: i64,
     pub actor: String,
+    #[serde(default)]
+    pub transport: String,
+    #[serde(default)]
+    pub agent_id: Option<String>,
     pub module: String,
     pub action: String,
     pub target_path: Option<String>,
@@ -334,10 +365,14 @@ pub fn list_audit_log(db: &Database, limit: usize) -> Result<Vec<AuditLogEntry>,
         .map_err(|e| e.to_string())?;
     let rows = stmt
         .query_map([lim], |r| {
+            let actor: String = r.get(2)?;
+            let (transport, agent_id) = classify_actor(&actor);
             Ok(AuditLogEntry {
                 id: r.get(0)?,
                 ts_ms: r.get(1)?,
-                actor: r.get(2)?,
+                actor,
+                transport,
+                agent_id,
                 module: r.get(3)?,
                 action: r.get(4)?,
                 target_path: r.get(5)?,
@@ -350,6 +385,65 @@ pub fn list_audit_log(db: &Database, limit: usize) -> Result<Vec<AuditLogEntry>,
     let mut out = Vec::new();
     for row in rows {
         out.push(row.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
+}
+
+/// Returns audit log entries strictly scoped to `folder_path` using canonical path matching
+/// (exact equality or `<folder_path>/` prefix after slash normalization). Never matches
+/// sibling prefixes like `Projects/alpha-2` for `Projects/alpha`, and excludes entries with
+/// no `target_path`.
+pub fn list_audit_log_for_folder(
+    db: &Database,
+    folder_path: &str,
+    limit: usize,
+) -> Result<Vec<AuditLogEntry>, String> {
+    ensure_workspace_tables(db)?;
+    let clean = validate_rel_folder(folder_path)?;
+    let prefix = format!("{clean}/");
+    let lim = limit.clamp(1, 500);
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT id, ts_ms, actor, module, action, target_path, decision, outcome, detail
+             FROM workspace_audit_log
+             WHERE target_path IS NOT NULL
+             ORDER BY ts_ms DESC, id DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map([], |r| {
+            let actor: String = r.get(2)?;
+            let (transport, agent_id) = classify_actor(&actor);
+            Ok(AuditLogEntry {
+                id: r.get(0)?,
+                ts_ms: r.get(1)?,
+                actor,
+                transport,
+                agent_id,
+                module: r.get(3)?,
+                action: r.get(4)?,
+                target_path: r.get(5)?,
+                decision: r.get(6)?,
+                outcome: r.get(7)?,
+                detail: r.get(8)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for row in rows {
+        let entry = row.map_err(|e| e.to_string())?;
+        let Some(ref target) = entry.target_path else {
+            continue;
+        };
+        let norm = target.replace('\\', "/");
+        let norm_trimmed = norm.trim_start_matches('/').trim_end_matches('/');
+        if norm_trimmed == clean || norm_trimmed.starts_with(&prefix) {
+            out.push(entry);
+            if out.len() >= lim {
+                break;
+            }
+        }
     }
     Ok(out)
 }
@@ -454,5 +548,105 @@ mod tests {
         assert_eq!(logs.len(), 2);
         assert_eq!(logs[0].action, "write");
         assert_eq!(logs[1].action, "init");
+    }
+
+    #[test]
+    fn classify_actor_and_folder_scoped_audit_isolation() {
+        assert_eq!(
+            classify_actor("desktop:desktop-user"),
+            ("desktop".into(), Some("desktop-user".into()))
+        );
+        assert_eq!(
+            classify_actor("mcp-stdio:claude"),
+            ("mcp".into(), Some("claude".into()))
+        );
+        assert_eq!(
+            classify_actor("cli:codex"),
+            ("cli".into(), Some("codex".into()))
+        );
+        assert_eq!(
+            classify_actor("operator:daily"),
+            ("operator".into(), Some("daily".into()))
+        );
+        assert_eq!(
+            classify_actor("custom-script"),
+            ("unknown".into(), Some("custom-script".into()))
+        );
+        assert_eq!(classify_actor(""), ("unknown".into(), None));
+
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open_vault(tmp.path()).unwrap();
+        log_audit(
+            &db,
+            "desktop:desktop-user",
+            "projects",
+            "a_root",
+            Some("Projects/alpha"),
+            "allow",
+            "ok",
+            None,
+        )
+        .unwrap();
+        log_audit(
+            &db,
+            "mcp-stdio:claude",
+            "knowledge",
+            "a_note",
+            Some("Projects/alpha/notes/spec.md"),
+            "allow",
+            "ok",
+            None,
+        )
+        .unwrap();
+        log_audit(
+            &db,
+            "cli:codex",
+            "projects",
+            "a2_sibling",
+            Some("Projects/alpha-2/README.md"),
+            "allow",
+            "ok",
+            None,
+        )
+        .unwrap();
+        log_audit(
+            &db,
+            "mcp-stdio:cursor",
+            "projects",
+            "b_note",
+            Some("Projects/beta/project.json"),
+            "allow",
+            "ok",
+            None,
+        )
+        .unwrap();
+        log_audit(
+            &db,
+            "legacy-user",
+            "setup",
+            "unassoc",
+            None,
+            "allow",
+            "ok",
+            None,
+        )
+        .unwrap();
+
+        let alpha = list_audit_log_for_folder(&db, "Projects/alpha", 20).unwrap();
+        assert_eq!(alpha.len(), 2);
+        assert_eq!(alpha[0].action, "a_note");
+        assert_eq!(alpha[0].transport, "mcp");
+        assert_eq!(alpha[0].agent_id.as_deref(), Some("claude"));
+        assert_eq!(alpha[1].action, "a_root");
+        assert_eq!(alpha[1].transport, "desktop");
+
+        let beta = list_audit_log_for_folder(&db, "Projects/beta", 20).unwrap();
+        assert_eq!(beta.len(), 1);
+        assert_eq!(beta[0].action, "b_note");
+
+        let all = list_audit_log(&db, 20).unwrap();
+        assert_eq!(all.len(), 5);
+        assert_eq!(all[0].action, "unassoc");
+        assert_eq!(all[0].transport, "unknown");
     }
 }

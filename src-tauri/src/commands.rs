@@ -2042,17 +2042,17 @@ pub fn projects_create_task(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    let task = crate::projects::create_task(
-        db,
-        &desktop_principal(),
-        &project_id,
-        &title,
-        &description,
-        milestone_id.as_deref(),
-        priority.as_deref(),
-    )?;
-    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
-    Ok(task)
+    crate::projects::run_mutation_with_snapshot(db, &root, &project_id, || {
+        crate::projects::create_task(
+            db,
+            &desktop_principal(),
+            &project_id,
+            &title,
+            &description,
+            milestone_id.as_deref(),
+            priority.as_deref(),
+        )
+    })
 }
 
 #[tauri::command]
@@ -2067,15 +2067,21 @@ pub fn projects_update_task_status(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    crate::projects::update_task_status(
-        db,
-        &desktop_principal(),
-        &task_id,
-        &status,
-        expected_version,
-    )?;
-    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
-    Ok(())
+    let actual_project_id = crate::projects::resolve_project_id_for_task(db, &task_id)?;
+    if !project_id.is_empty() && actual_project_id != project_id {
+        return Err(format!(
+            "task \"{task_id}\" does not belong to project \"{project_id}\""
+        ));
+    }
+    crate::projects::run_mutation_with_snapshot(db, &root, &actual_project_id, || {
+        crate::projects::update_task_status(
+            db,
+            &desktop_principal(),
+            &task_id,
+            &status,
+            expected_version,
+        )
+    })
 }
 
 #[tauri::command]
@@ -2102,16 +2108,16 @@ pub fn projects_create_milestone(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    let ms = crate::projects::create_milestone(
-        db,
-        &desktop_principal(),
-        &project_id,
-        &title,
-        target_date.as_deref(),
-        &completion_criteria,
-    )?;
-    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
-    Ok(ms)
+    crate::projects::run_mutation_with_snapshot(db, &root, &project_id, || {
+        crate::projects::create_milestone(
+            db,
+            &desktop_principal(),
+            &project_id,
+            &title,
+            target_date.as_deref(),
+            &completion_criteria,
+        )
+    })
 }
 
 #[tauri::command]
@@ -2141,18 +2147,18 @@ pub fn projects_record_decision(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    let dec = crate::projects::record_decision(
-        db,
-        &desktop_principal(),
-        &project_id,
-        &title,
-        &decision,
-        &rationale,
-        &alternatives,
-        &consequences,
-    )?;
-    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
-    Ok(dec)
+    crate::projects::run_mutation_with_snapshot(db, &root, &project_id, || {
+        crate::projects::record_decision(
+            db,
+            &desktop_principal(),
+            &project_id,
+            &title,
+            &decision,
+            &rationale,
+            &alternatives,
+            &consequences,
+        )
+    })
 }
 
 #[tauri::command]
@@ -2174,6 +2180,24 @@ pub fn projects_list_activity(
 }
 
 #[tauri::command]
+pub fn projects_list_audit_log(
+    state: State<'_, AppState>,
+    project_id: String,
+    limit: Option<usize>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::workspace_core::AuditLogEntry>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::projects::list_project_audit_log(
+        db,
+        &desktop_principal(),
+        &project_id,
+        limit.unwrap_or(80),
+    )
+}
+
+#[tauri::command]
 pub fn projects_record_progress(
     state: State<'_, AppState>,
     project_id: String,
@@ -2185,16 +2209,16 @@ pub fn projects_record_progress(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    let ev = crate::projects::record_progress(
-        db,
-        &desktop_principal(),
-        &project_id,
-        &event_type,
-        &summary,
-        detail.as_deref(),
-    )?;
-    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
-    Ok(ev)
+    crate::projects::run_mutation_with_snapshot(db, &root, &project_id, || {
+        crate::projects::record_progress(
+            db,
+            &desktop_principal(),
+            &project_id,
+            &event_type,
+            &summary,
+            detail.as_deref(),
+        )
+    })
 }
 
 #[tauri::command]
@@ -2219,10 +2243,9 @@ pub fn projects_create_handoff(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    let saved =
-        crate::projects::create_session_handoff(db, &desktop_principal(), &project_id, handoff)?;
-    let _ = crate::projects::write_project_snapshot_json(db, &root, &project_id);
-    Ok(saved)
+    crate::projects::run_mutation_with_snapshot(db, &root, &project_id, || {
+        crate::projects::create_session_handoff(db, &desktop_principal(), &project_id, handoff)
+    })
 }
 
 #[cfg(test)]

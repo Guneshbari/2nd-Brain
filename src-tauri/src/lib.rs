@@ -252,6 +252,7 @@ pub fn run() {
             commands::projects_list_decisions,
             commands::projects_record_decision,
             commands::projects_list_activity,
+            commands::projects_list_audit_log,
             commands::projects_record_progress,
             commands::projects_get_latest_handoff,
             commands::projects_create_handoff,
