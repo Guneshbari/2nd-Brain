@@ -297,9 +297,33 @@ pub fn run_optimizer_audit_scoped(
     let bare_prohibition_re =
         Regex::new(r"(?im)^\s*[-*]?\s*(?:never|do not|don't|must not)\s+.{6,}$").unwrap();
     let filler_re = Regex::new(
-        r"(?i)\b(please note that|it is important to note that|in order to|as a matter of fact|make sure to always)\b",
+        r"(?i)\b(please note that|it is important to note that|in order to|as a matter of fact|make sure to always|just|really|basically|simply|actually|definitely|literally)\b",
     )
     .unwrap();
+    let vague_rule_re = Regex::new(
+        r"(?i)\b(properly|correctly|appropriate|reasonable|sensible|nicely|carefully|thoughtfully|as needed|when appropriate|as you see fit|follow best practices|write clean code)\b",
+    )
+    .unwrap();
+    let hedge_re = Regex::new(
+        r"(?i)\b(I think|I believe|maybe|perhaps|might be|could be|kind of|sort of|seems like|appears to)\b",
+    )
+    .unwrap();
+    let preamble_re = Regex::new(
+        r"(?im)^\s*(?:This document explains|In this guide|Welcome to|The purpose of this|Below you will find|We will cover|This file describes)\b",
+    )
+    .unwrap();
+    let bad_filename_re = Regex::new(
+        r"(?i)^(?:notes-?\d*|untitled.*|temp.*|file-?\d+|new[-\s]?document.*|draft\d*|document\d*|copy.*|final-?(?:final-?)*.*|\d+)\.md$",
+    )
+    .unwrap();
+    let retired_instr_re = Regex::new(
+        r"(?i)\b(double[- ]?check|think step[- ]?by[- ]?step|be thorough|take your time|carefully consider|don't rush)\b",
+    )
+    .unwrap();
+    let aggressive_caps_re =
+        Regex::new(r"\b(?:CRITICAL|YOU MUST|ALWAYS|NEVER|MANDATORY|REQUIRED|DO NOT)\b").unwrap();
+    let win_path_re = Regex::new(r"[A-Za-z0-9_.-]+\\[A-Za-z0-9_.-]+").unwrap();
+    let code_span_re = Regex::new(r"`[^`]*`").unwrap();
 
     // Build lookup indexes for F2 (wikilinks / orphans) and F8 (duplicate titles)
     let mut name_set: HashSet<String> = HashSet::new();
@@ -338,7 +362,8 @@ pub fn run_optimizer_audit_scoped(
 
         // F1: Anthropic CLAUDE.md
         if n.is_claude_md {
-            if n.rel_path.eq_ignore_ascii_case("CLAUDE.md") {
+            let is_root = n.rel_path.eq_ignore_ascii_case("CLAUDE.md");
+            if is_root {
                 has_root_claude = true;
                 root_claude_text = n.content.clone();
                 if !n.content.to_ascii_lowercase().contains("routing") {
@@ -356,8 +381,59 @@ pub fn run_optimizer_audit_scoped(
                         None,
                     );
                 }
+                // F4.2: Auto-load context budget (root CLAUDE.md tokens ≈ bytes/4)
+                let est_tokens = n.bytes / 4;
+                if est_tokens > 6_000 {
+                    push_finding(
+                        &mut findings,
+                        "F4",
+                        "fail",
+                        &n.rel_path,
+                        None,
+                        format!("Auto-load context budget exceeded (~{est_tokens} tokens)"),
+                        "Root CLAUDE.md exceeds 6,000 estimated tokens.".to_string(),
+                        "Move detailed reference sections into linked notes or scoped rules."
+                            .to_string(),
+                        true,
+                        None,
+                        None,
+                    );
+                } else if est_tokens > 3_000 {
+                    push_finding(
+                        &mut findings,
+                        "F4",
+                        "warn",
+                        &n.rel_path,
+                        None,
+                        format!("Auto-load context approaching limit (~{est_tokens} tokens)"),
+                        "Root CLAUDE.md exceeds the 3,000-token soft target.".to_string(),
+                        "Extract non-essential sections into references/.".to_string(),
+                        true,
+                        None,
+                        None,
+                    );
+                }
             }
-            if lines.len() > 250 {
+            let (warn_limit, fail_limit) = if is_root { (200, 300) } else { (120, 200) };
+            if lines.len() > fail_limit {
+                push_finding(
+                    &mut findings,
+                    "F1",
+                    "fail",
+                    &n.rel_path,
+                    None,
+                    format!("CLAUDE.md exceeds line ceiling ({} lines)", lines.len()),
+                    format!(
+                        "Instruction file exceeds {fail_limit} lines ({} bytes).",
+                        n.bytes
+                    ),
+                    "Extract detailed references into linked notes and keep CLAUDE.md concise."
+                        .to_string(),
+                    true,
+                    None,
+                    None,
+                );
+            } else if lines.len() > warn_limit {
                 push_finding(
                     &mut findings,
                     "F1",
@@ -365,7 +441,10 @@ pub fn run_optimizer_audit_scoped(
                     &n.rel_path,
                     None,
                     format!("CLAUDE.md is long ({} lines)", lines.len()),
-                    format!("Instruction file exceeds 250 lines ({} bytes).", n.bytes),
+                    format!(
+                        "Instruction file exceeds {warn_limit} lines ({} bytes).",
+                        n.bytes
+                    ),
                     "Extract detailed references into linked notes and keep CLAUDE.md concise."
                         .to_string(),
                     true,
@@ -373,14 +452,43 @@ pub fn run_optimizer_audit_scoped(
                     None,
                 );
             }
+            // F1.2: Vague rule candidates (heuristic — no auto-apply)
+            for (idx, line) in lines.iter().enumerate() {
+                if let Some(m) = vague_rule_re.find(line) {
+                    push_finding(
+                        &mut findings,
+                        "F1",
+                        "warn",
+                        &n.rel_path,
+                        Some(idx + 1),
+                        format!("Vague rule candidate (\"{}\")", m.as_str()),
+                        line.trim().to_string(),
+                        "Replace with a concrete anchor (path, command, threshold, or named system).".to_string(),
+                        false,
+                        None,
+                        None,
+                    );
+                    break; // one candidate per file to avoid noise
+                }
+            }
         }
 
-        // F2: Karpathy LLM Wiki — broken wikilinks
+        // F2: Karpathy LLM Wiki — broken wikilinks (skip fenced code blocks & inline code)
+        let mut in_fence = false;
         for (idx, line) in lines.iter().enumerate() {
-            for cap in wikilink_re.captures_iter(line) {
+            let trimmed = line.trim_start();
+            if trimmed.starts_with("```") || trimmed.starts_with("~~~") {
+                in_fence = !in_fence;
+                continue;
+            }
+            if in_fence {
+                continue;
+            }
+            let scrubbed = code_span_re.replace_all(line, "");
+            for cap in wikilink_re.captures_iter(&scrubbed) {
                 let raw_target = cap[1].trim();
                 let key = raw_target.to_ascii_lowercase();
-                if key.is_empty() {
+                if key.is_empty() || key.contains("://") {
                     continue;
                 }
                 if name_set.contains(&key) {
@@ -403,7 +511,7 @@ pub fn run_optimizer_audit_scoped(
             }
         }
 
-        // F3: Caveman Compression — verbose filler in instruction-layer files
+        // F3: Caveman Compression — verbose filler & hedging in instruction-layer files
         if n.is_claude_md || n.is_skill_md {
             let filler_hits: usize = filler_re.find_iter(&n.content).count();
             if filler_hits >= 2 {
@@ -421,9 +529,25 @@ pub fn run_optimizer_audit_scoped(
                     None,
                 );
             }
+            let hedge_hits: usize = hedge_re.find_iter(&n.content).count();
+            if hedge_hits >= 1 {
+                push_finding(
+                    &mut findings,
+                    "F3",
+                    "warn",
+                    &n.rel_path,
+                    None,
+                    format!("Hedging language in instruction file ({hedge_hits} hits)"),
+                    "Hedging weakens imperative instructions in CLAUDE.md/SKILL.md.".to_string(),
+                    "Rewrite hedged instructions as direct imperatives.".to_string(),
+                    false,
+                    None,
+                    None,
+                );
+            }
         }
 
-        // F4: Chroma Context Rot — oversized Markdown files
+        // F4: Chroma Context Rot — oversized Markdown files & lead-in preamble
         if n.bytes > 100_000 {
             push_finding(
                 &mut findings,
@@ -454,8 +578,24 @@ pub fn run_optimizer_audit_scoped(
                 None,
             );
         }
+        if (n.is_claude_md || n.is_index) && preamble_re.is_match(&n.content) {
+            push_finding(
+                &mut findings,
+                "F4",
+                "info",
+                &n.rel_path,
+                None,
+                "Lead-in preamble delays load-bearing rules".to_string(),
+                "File opens with introductory prose instead of leading with rules/routing."
+                    .to_string(),
+                "Move critical rules or routing table to the top of the file.".to_string(),
+                false,
+                None,
+                None,
+            );
+        }
 
-        // F5: Anthropic Memory — missing frontmatter & naming hygiene
+        // F5: Anthropic Memory — missing frontmatter, generic filenames, topic mono-files
         if !n.content.starts_with("---\n") && !n.content.starts_with("---\r\n") {
             let proposed = normalize_frontmatter(&n.content, &n.rel_path);
             push_finding(
@@ -472,22 +612,86 @@ pub fn run_optimizer_audit_scoped(
                 Some(proposed),
             );
         }
+        if !n.is_index && bad_filename_re.is_match(&n.file_name) {
+            push_finding(
+                &mut findings,
+                "F5",
+                "warn",
+                &n.rel_path,
+                None,
+                format!("Non-descriptive filename \"{}\"", n.file_name),
+                "Generic names like notes.md, untitled.md, or temp.md degrade navigation."
+                    .to_string(),
+                "Rename to a concise, descriptive kebab-case or title filename.".to_string(),
+                true,
+                None,
+                None,
+            );
+        }
+        let h2_count = lines.iter().filter(|l| l.starts_with("## ")).count();
+        if !n.is_index && !n.is_claude_md && h2_count > 5 {
+            push_finding(
+                &mut findings,
+                "F5",
+                "info",
+                &n.rel_path,
+                None,
+                format!("Possible topic mono-file ({h2_count} H2 sections)"),
+                "Notes with more than 5 H2 sections may bundle unrelated topics.".to_string(),
+                "Split unrelated H2 sections into focused atomic notes if appropriate.".to_string(),
+                false,
+                None,
+                None,
+            );
+        }
 
-        // F6: Progressive Disclosure — long SKILL.md without references/ split
-        if n.is_skill_md && lines.len() > 220 {
-            let parent = Path::new(&n.rel_path).parent().unwrap_or(Path::new(""));
-            let has_refs = vault_root.join(parent).join("references").is_dir();
-            if !has_refs {
+        // F6: Progressive Disclosure — SKILL.md size, frontmatter validation, Windows paths
+        if n.is_skill_md {
+            if lines.len() > 500 {
+                push_finding(
+                    &mut findings,
+                    "F6",
+                    "fail",
+                    &n.rel_path,
+                    None,
+                    format!("SKILL.md exceeds 500-line ceiling ({} lines)", lines.len()),
+                    "Source framework F6.1 requires SKILL.md body under 500 lines.".to_string(),
+                    "Extract detailed sections into sibling `references/` files.".to_string(),
+                    true,
+                    None,
+                    None,
+                );
+            } else if lines.len() > 220 {
+                let parent = Path::new(&n.rel_path).parent().unwrap_or(Path::new(""));
+                let has_refs = vault_root.join(parent).join("references").is_dir();
+                if !has_refs {
+                    push_finding(
+                        &mut findings,
+                        "F6",
+                        "warn",
+                        &n.rel_path,
+                        None,
+                        format!("SKILL.md has {} lines without references/", lines.len()),
+                        "Long inline skill instructions increase baseline context cost."
+                            .to_string(),
+                        "Move detailed examples and templates into a sibling `references/` folder."
+                            .to_string(),
+                        true,
+                        None,
+                        None,
+                    );
+                }
+            }
+            if win_path_re.is_match(&n.content) {
                 push_finding(
                     &mut findings,
                     "F6",
                     "warn",
                     &n.rel_path,
                     None,
-                    format!("SKILL.md has {} lines without references/", lines.len()),
-                    "Long inline skill instructions increase baseline context cost.".to_string(),
-                    "Move detailed examples and templates into a sibling `references/` folder."
-                        .to_string(),
+                    "Windows-style backslash path in SKILL.md".to_string(),
+                    "Backslash paths break portability across Linux and macOS.".to_string(),
+                    "Use forward-slash POSIX paths (`references/guide.md`).".to_string(),
                     true,
                     None,
                     None,
@@ -552,7 +756,7 @@ pub fn run_optimizer_audit_scoped(
             );
         }
 
-        // F10: Claude 5 Rule Rewriting — bare prohibitions without rationale
+        // F10: Claude 5 Rule Rewriting — bare prohibitions, retired instructions, aggressive caps
         if n.is_claude_md || n.is_skill_md {
             for (idx, line) in lines.iter().enumerate() {
                 if bare_prohibition_re.is_match(line)
@@ -574,6 +778,38 @@ pub fn run_optimizer_audit_scoped(
                         None,
                     );
                 }
+                if let Some(m) = retired_instr_re.find(line) {
+                    push_finding(
+                        &mut findings,
+                        "F10",
+                        "info",
+                        &n.rel_path,
+                        Some(idx + 1),
+                        format!("Retired instruction candidate (\"{}\")", m.as_str()),
+                        line.trim().to_string(),
+                        "Remove generic self-management instructions; keep only artifact-specific checks with a reason.".to_string(),
+                        false,
+                        None,
+                        None,
+                    );
+                }
+            }
+            let caps_hits = aggressive_caps_re.find_iter(&n.content).count();
+            if caps_hits >= 3 {
+                push_finding(
+                    &mut findings,
+                    "F10",
+                    "warn",
+                    &n.rel_path,
+                    None,
+                    format!("Aggressive all-caps emphasis ({caps_hits} markers)"),
+                    "Excessive all-caps markers dilute true safety boundaries.".to_string(),
+                    "Reserve all-caps for genuinely irreversible safety/security rules."
+                        .to_string(),
+                    false,
+                    None,
+                    None,
+                );
             }
         }
     }
@@ -968,5 +1204,85 @@ mod tests {
         assert_eq!(runs.len(), 1);
         let html = render_html_report(&report);
         assert!(html.contains("2nd Brain — Knowledge Health Report"));
+    }
+
+    #[test]
+    fn optimizer_validates_all_ten_frameworks_and_skips_code_fence_wikilinks() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open_vault(tmp.path()).unwrap();
+
+        // F1 (missing routing + vague rule), F3 (filler + hedge), F4 (preamble),
+        // F10 (bare prohibition + retired instruction + aggressive caps)
+        std::fs::write(
+            tmp.path().join("CLAUDE.md"),
+            "This document explains our vault.\n\
+             Please note that we just want to keep things clean and work properly.\n\
+             I think maybe we should double-check our work.\n\
+             NEVER delete notes.\n\
+             CRITICAL ALWAYS MANDATORY rule.\n",
+        )
+        .unwrap();
+
+        // F2 false-positive check: wikilinks inside code fences and inline code must NOT fail.
+        std::fs::write(
+            tmp.path().join("code-demo.md"),
+            "---\ntitle: Code Demo\ntype: note\n---\n\n\
+             Inline example: `[[Not A Real Link]]`\n\
+             ```markdown\n\
+             [[Also Not A Real Link]]\n\
+             ```\n",
+        )
+        .unwrap();
+
+        // F5: non-descriptive filename + >5 H2 mono-file
+        std::fs::write(
+            tmp.path().join("temp.md"),
+            "## One\n## Two\n## Three\n## Four\n## Five\n## Six\n",
+        )
+        .unwrap();
+
+        // F6: Windows backslash path in SKILL.md
+        std::fs::create_dir_all(tmp.path().join("Skills/demo")).unwrap();
+        std::fs::write(
+            tmp.path().join("Skills/demo/SKILL.md"),
+            "---\nname: demo\ndescription: demo skill\n---\n\nSee references\\guide.md\n",
+        )
+        .unwrap();
+
+        // G7: visible %%comment%%
+        std::fs::write(tmp.path().join("hygiene.md"), "Hello %%hidden%%\n").unwrap();
+
+        // F8: duplicate title across folders
+        std::fs::create_dir_all(tmp.path().join("FolderA")).unwrap();
+        std::fs::create_dir_all(tmp.path().join("FolderB")).unwrap();
+        std::fs::write(tmp.path().join("FolderA/shared.md"), "a").unwrap();
+        std::fs::write(tmp.path().join("FolderB/shared.md"), "b").unwrap();
+
+        let r1 = run_optimizer_audit(&db, tmp.path(), None).unwrap();
+        let r2 = run_optimizer_audit(&db, tmp.path(), None).unwrap();
+
+        // Reproducible score and finding count.
+        assert_eq!(r1.run.score, r2.run.score);
+        assert_eq!(r1.findings.len(), r2.findings.len());
+
+        // Code-fence & inline-code wikilinks must NOT trigger F2 broken link fails.
+        assert!(!r1
+            .findings
+            .iter()
+            .any(|f| f.framework == "F2" && f.evidence.contains("Not A Real Link")));
+
+        for code in ["F1", "F2", "F3", "F4", "F5", "F6", "G7", "F8", "F9", "F10"] {
+            assert!(
+                r1.findings.iter().any(|f| f.framework == code),
+                "expected finding for framework {code}"
+            );
+        }
+
+        // Heuristic findings must NEVER have can_auto_apply = true.
+        assert!(r1
+            .findings
+            .iter()
+            .filter(|f| !f.deterministic)
+            .all(|f| !f.can_auto_apply));
     }
 }
