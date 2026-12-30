@@ -130,6 +130,9 @@ fn parse_global(args: &[String]) -> Result<GlobalOpts, CliError> {
             "--version" | "-V" => opts.version = true,
             "--json" => opts.json = true,
             "--vault" => {
+                if opts.vault.is_some() {
+                    return Err(CliError::usage("duplicate flag \"--vault\""));
+                }
                 i += 1;
                 let v = args
                     .get(i)
@@ -157,6 +160,9 @@ fn parse_global(args: &[String]) -> Result<GlobalOpts, CliError> {
                 opts.session_id = v.trim().to_string();
             }
             "--read-folders" => {
+                if opts.read_folders.is_some() {
+                    return Err(CliError::usage("duplicate flag \"--read-folders\""));
+                }
                 i += 1;
                 let v = args
                     .get(i)
@@ -164,6 +170,9 @@ fn parse_global(args: &[String]) -> Result<GlobalOpts, CliError> {
                 opts.read_folders = Some(parse_folder_list("--read-folders", v)?);
             }
             "--write-folders" => {
+                if opts.write_folders.is_some() {
+                    return Err(CliError::usage("duplicate flag \"--write-folders\""));
+                }
                 i += 1;
                 let v = args
                     .get(i)
@@ -178,6 +187,9 @@ fn parse_global(args: &[String]) -> Result<GlobalOpts, CliError> {
                 let v = args
                     .get(i)
                     .ok_or_else(|| CliError::usage(format!("{a} requires a value")))?;
+                if opts.flags.iter().any(|(k, _)| k == a) {
+                    return Err(CliError::usage(format!("duplicate flag \"{a}\"")));
+                }
                 opts.flags.push((a.to_string(), v.clone()));
             }
             other if other.starts_with('-') => {
@@ -195,6 +207,42 @@ fn flag_val<'a>(opts: &'a GlobalOpts, name: &str) -> Option<&'a str> {
         .iter()
         .find(|(k, _)| k == name)
         .map(|(_, v)| v.as_str())
+}
+
+fn parse_opt_usize(opts: &GlobalOpts, name: &str) -> Result<Option<usize>, CliError> {
+    let Some(raw) = flag_val(opts, name) else {
+        return Ok(None);
+    };
+    let n = raw.parse::<usize>().map_err(|_| {
+        CliError::usage(format!("{name} must be a positive integer, got \"{raw}\""))
+    })?;
+    if n == 0 {
+        return Err(CliError::usage(format!("{name} must be >= 1")));
+    }
+    Ok(Some(n))
+}
+
+fn parse_opt_i64(opts: &GlobalOpts, name: &str) -> Result<Option<i64>, CliError> {
+    let Some(raw) = flag_val(opts, name) else {
+        return Ok(None);
+    };
+    let n = raw.parse::<i64>().map_err(|_| {
+        CliError::usage(format!("{name} must be a positive integer, got \"{raw}\""))
+    })?;
+    if n < 1 {
+        return Err(CliError::usage(format!("{name} must be >= 1")));
+    }
+    Ok(Some(n))
+}
+
+fn expect_exact_args(opts: &GlobalOpts, expected: usize, cmd: &str) -> Result<(), CliError> {
+    if opts.positional.len() > expected {
+        return Err(CliError::usage(format!(
+            "unexpected extra argument \"{}\" for \"{cmd}\"",
+            opts.positional[expected]
+        )));
+    }
+    Ok(())
 }
 
 fn flag_csv(opts: &GlobalOpts, name: &str) -> Vec<String> {
@@ -315,8 +363,9 @@ fn execute(opts: &GlobalOpts) -> Result<Value, CliError> {
             .map_err(|e| CliError::from_str_err(e.to_string()))
         }
         ("notes", "search") => {
+            expect_exact_args(opts, 3, "notes search")?;
             let q = p2.ok_or_else(|| CliError::usage("notes search requires <query>"))?;
-            let lim = flag_val(opts, "--limit").and_then(|s| s.parse::<usize>().ok());
+            let lim = parse_opt_usize(opts, "--limit")?;
             let api = KnowledgeService::new(&mut db, vault_root);
             serde_json::to_value(
                 api.search_notes(&principal, q, lim)
@@ -380,10 +429,11 @@ fn execute(opts: &GlobalOpts) -> Result<Value, CliError> {
             .map_err(|e| CliError::from_str_err(e.to_string()))
         }
         ("projects", "context") => {
+            expect_exact_args(opts, 3, "projects context")?;
             let id = p2.ok_or_else(|| CliError::usage("projects context requires <project-id>"))?;
             let co = ContextOptions {
                 mode: flag_val(opts, "--mode").map(str::to_string),
-                max_bytes: flag_val(opts, "--max-bytes").and_then(|s| s.parse::<usize>().ok()),
+                max_bytes: parse_opt_usize(opts, "--max-bytes")?,
                 ..Default::default()
             };
             serde_json::to_value(
@@ -401,9 +451,10 @@ fn execute(opts: &GlobalOpts) -> Result<Value, CliError> {
             .map_err(|e| CliError::from_str_err(e.to_string()))
         }
         ("tasks", "update") => {
+            expect_exact_args(opts, 4, "tasks update")?;
             let tid = p2.ok_or_else(|| CliError::usage("tasks update requires <task-id>"))?;
             let status = p3.ok_or_else(|| CliError::usage("tasks update requires <status>"))?;
-            let ver = flag_val(opts, "--expected-version").and_then(|s| s.parse::<i64>().ok());
+            let ver = parse_opt_i64(opts, "--expected-version")?;
             projects::update_task_status(&db, &principal, tid, status, ver)
                 .map_err(CliError::from_str_err)?;
             Ok(json!({ "ok": true, "taskId": tid, "status": status }))
@@ -602,7 +653,7 @@ mod tests {
         // Stale SHA update returns conflict (exit code 4).
         let conflict = parse_global(&[
             "--vault".into(),
-            v,
+            v.clone(),
             "--write-folders".into(),
             "Projects".into(),
             "notes".into(),
@@ -615,5 +666,41 @@ mod tests {
         ])
         .unwrap();
         assert_eq!(execute(&conflict).unwrap_err().exit_code, 4);
+
+        // Malformed numeric flags, duplicate flags, and extra positional args must fail with exit 2.
+        let bad_ver = parse_global(&[
+            "--vault".into(),
+            v.clone(),
+            "--write-folders".into(),
+            "Projects".into(),
+            "tasks".into(),
+            "update".into(),
+            "task-1".into(),
+            "done".into(),
+            "--expected-version".into(),
+            "not-a-number".into(),
+        ])
+        .unwrap();
+        assert_eq!(execute(&bad_ver).unwrap_err().exit_code, 2);
+
+        assert!(parse_global(&[
+            "--vault".into(),
+            v.clone(),
+            "--vault".into(),
+            v.clone(),
+            "capabilities".into(),
+        ])
+        .is_err());
+
+        let extra_pos = parse_global(&[
+            "--vault".into(),
+            v,
+            "notes".into(),
+            "search".into(),
+            "hello".into(),
+            "unexpected".into(),
+        ])
+        .unwrap();
+        assert_eq!(execute(&extra_pos).unwrap_err().exit_code, 2);
     }
 }

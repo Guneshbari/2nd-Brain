@@ -162,7 +162,7 @@ pub fn get_project_context(
             }
             if check_read_permission(
                 principal.permission_mode,
-                &principal.allowed_folders,
+                principal.effective_read_folders(),
                 &e.path,
             )
             .is_err()

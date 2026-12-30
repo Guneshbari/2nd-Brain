@@ -371,7 +371,7 @@ pub fn create_project(
     let folder_path = format!("Projects/{slug}");
     check_write_permission(
         principal.permission_mode,
-        &principal.allowed_folders,
+        principal.effective_write_folders(),
         &format!("{folder_path}/README.md"),
     )?;
     let status = match input.status.as_deref() {
@@ -474,7 +474,7 @@ pub fn get_project(
         .map_err(|e| format!("project not found: {e}"))?;
     check_read_permission(
         principal.permission_mode,
-        &principal.allowed_folders,
+        principal.effective_read_folders(),
         &rec.folder_path,
     )?;
     Ok(rec)
@@ -514,7 +514,7 @@ pub fn update_project_status(
     let mut rec = get_project(db, principal, project_id)?;
     check_write_permission(
         principal.permission_mode,
-        &principal.allowed_folders,
+        principal.effective_write_folders(),
         &format!("{}/README.md", rec.folder_path),
     )?;
     if let Some(exp) = expected_version {
@@ -760,7 +760,7 @@ pub fn create_task(
     let proj = get_project(db, principal, project_id)?;
     check_write_permission(
         principal.permission_mode,
-        &principal.allowed_folders,
+        principal.effective_write_folders(),
         &proj.folder_path,
     )?;
     if title.trim().is_empty() {
@@ -868,7 +868,7 @@ pub fn update_task_status(
     let proj = get_project(db, principal, &project_id)?;
     check_write_permission(
         principal.permission_mode,
-        &principal.allowed_folders,
+        principal.effective_write_folders(),
         &proj.folder_path,
     )?;
     if let Some(exp) = expected_version {
@@ -898,7 +898,7 @@ pub fn create_milestone(
     let proj = get_project(db, principal, project_id)?;
     check_write_permission(
         principal.permission_mode,
-        &principal.allowed_folders,
+        principal.effective_write_folders(),
         &proj.folder_path,
     )?;
     let ms = MilestoneRecord {
@@ -979,7 +979,7 @@ pub fn record_decision(
     let proj = get_project(db, principal, project_id)?;
     check_write_permission(
         principal.permission_mode,
-        &principal.allowed_folders,
+        principal.effective_write_folders(),
         &proj.folder_path,
     )?;
     let rec = DecisionRecord {
@@ -1060,7 +1060,7 @@ pub fn record_progress(
     let proj = get_project(db, principal, project_id)?;
     check_write_permission(
         principal.permission_mode,
-        &principal.allowed_folders,
+        principal.effective_write_folders(),
         &proj.folder_path,
     )?;
     let ev = ProgressEvent {
@@ -1138,7 +1138,7 @@ pub fn create_session_handoff(
     let proj = get_project(db, principal, project_id)?;
     check_write_permission(
         principal.permission_mode,
-        &principal.allowed_folders,
+        principal.effective_write_folders(),
         &proj.folder_path,
     )?;
     handoff.id = Uuid::new_v4().to_string();
@@ -1359,5 +1359,91 @@ mod tests {
         assert!(get_latest_handoff(&fresh_db, &writer, &proj.id)
             .unwrap()
             .is_some());
+    }
+
+    #[test]
+    fn nested_independent_write_scope_blocks_sibling_project_mutations() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let admin = AgentPrincipal::desktop("admin");
+        let alpha = create_project(
+            &mut db,
+            tmp.path(),
+            &admin,
+            CreateProjectInput {
+                name: "Alpha".into(),
+                description: "Allowed".into(),
+                status: Some("active".into()),
+                priority: None,
+                owner: None,
+                goals: vec![],
+                repo_links: vec![],
+                stack: vec![],
+            },
+        )
+        .unwrap();
+        let beta = create_project(
+            &mut db,
+            tmp.path(),
+            &admin,
+            CreateProjectInput {
+                name: "Beta".into(),
+                description: "Read-only".into(),
+                status: Some("active".into()),
+                priority: None,
+                owner: None,
+                goals: vec![],
+                repo_links: vec![],
+                stack: vec![],
+            },
+        )
+        .unwrap();
+        let beta_task = create_task(&db, &admin, &beta.id, "Locked", "", None, None).unwrap();
+
+        // Read Projects/*, write ONLY Projects/alpha.
+        let scoped = AgentPrincipal::with_independent_scopes(
+            "nested-agent",
+            "Nested",
+            "mcp-stdio",
+            "s-nest",
+            vec!["Projects".into()],
+            vec!["Projects/alpha".into()],
+        );
+
+        // Reads succeed on both alpha and beta.
+        assert!(get_project(&db, &scoped, &alpha.id).is_ok());
+        assert!(get_project(&db, &scoped, &beta.id).is_ok());
+
+        // Writes succeed on alpha.
+        assert!(record_progress(&db, &scoped, &alpha.id, "update", "ok", None).is_ok());
+
+        // Writes MUST be denied on sibling project beta across EVERY mutable operation.
+        assert!(
+            update_project_status(&mut db, tmp.path(), &scoped, &beta.id, "blocked", None).is_err()
+        );
+        assert!(create_task(&db, &scoped, &beta.id, "sneak", "", None, None).is_err());
+        assert!(update_task_status(&db, &scoped, &beta_task.id, "done", None).is_err());
+        assert!(create_milestone(&db, &scoped, &beta.id, "m", None, "").is_err());
+        assert!(record_decision(&db, &scoped, &beta.id, "d", "x", "y", "", "").is_err());
+        assert!(record_progress(&db, &scoped, &beta.id, "update", "bad", None).is_err());
+        assert!(create_session_handoff(
+            &db,
+            &scoped,
+            &beta.id,
+            SessionHandoff {
+                id: String::new(),
+                project_id: String::new(),
+                completed_work: vec![],
+                current_state: "bad".into(),
+                changed_files: vec![],
+                tests: String::new(),
+                unresolved_issues: vec![],
+                next_steps: vec![],
+                actor: String::new(),
+                session_id: String::new(),
+                ts_ms: 0,
+            },
+        )
+        .is_err());
     }
 }
