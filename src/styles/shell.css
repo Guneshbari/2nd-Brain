@@ -4560,7 +4560,11 @@ input.sb-input,
   .sb-page,
   .sb-dash-page,
   .sb-activity-list,
-  .sb-update-card {
+  .sb-update-card,
+  .sb-tree-row-wrap,
+  .sb-inline-input,
+  .sb-settings-row,
+  .sb-tab {
     animation: none !important;
   }
 
@@ -4578,7 +4582,98 @@ input.sb-input,
   .sb-dash-bar-fill,
   .sb-tree-row-actions,
   .sb-palette-item,
-  .sb-activity-item {
+  .sb-activity-item,
+  .sb-pref-tab {
     transition-duration: 0.01ms !important;
   }
+}
+
+/* ================= Preferences Horizontal Tabs & Item Animations ================= */
+
+.sb-dialog-body-tabbed {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sb-pref-tabs {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 10px 24px;
+  border-bottom: 1px solid var(--sb-divider);
+  background: var(--sb-sidebar);
+  overflow-x: auto;
+}
+
+.sb-pref-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  height: 36px;
+  padding: 0 16px;
+  border-radius: var(--sb-r-pill);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--sb-text-dim);
+  font-size: var(--sb-text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  white-space: nowrap;
+  transition:
+    background var(--sb-fast) var(--sb-ease),
+    border-color var(--sb-fast) var(--sb-ease),
+    color var(--sb-fast) var(--sb-ease),
+    transform 100ms var(--sb-ease);
+}
+
+.sb-pref-tab:hover {
+  background: var(--sb-hover);
+  color: var(--sb-text);
+}
+
+.sb-pref-tab:active {
+  transform: scale(0.97);
+}
+
+.sb-pref-tab.active {
+  background: var(--sb-active);
+  border-color: var(--sb-accent);
+  color: var(--sb-text);
+  font-weight: 700;
+}
+
+@keyframes sb-item-in {
+  from {
+    opacity: 0;
+    transform: translateX(-6px);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes sb-tab-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.sb-tree-row-wrap,
+.sb-inline-input,
+.sb-settings-row {
+  animation: sb-item-in 160ms var(--sb-ease) both;
+}
+
+.sb-tab {
+  animation: sb-tab-in 150ms var(--sb-ease) both;
 }

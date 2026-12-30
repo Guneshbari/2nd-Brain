@@ -15,7 +15,6 @@ import {
   RotateCcw,
   Search,
   Settings,
-  Sparkles,
   Sun,
   Trash2,
   Upload,
@@ -38,10 +37,17 @@ interface DialogFrameProps {
   title: string;
   onClose: () => void;
   wide?: boolean;
+  tabbed?: boolean;
   children: React.ReactNode;
 }
 
-const DialogFrame: React.FC<DialogFrameProps> = ({ title, onClose, wide = false, children }) => {
+const DialogFrame: React.FC<DialogFrameProps> = ({
+  title,
+  onClose,
+  wide = false,
+  tabbed = false,
+  children,
+}) => {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === "Escape") onClose();
@@ -71,7 +77,17 @@ const DialogFrame: React.FC<DialogFrameProps> = ({ title, onClose, wide = false,
             <X size={19} />
           </button>
         </div>
-        <div className={wide ? "sb-dialog-body-wide" : "sb-dialog-body"}>{children}</div>
+        <div
+          className={
+            tabbed
+              ? "sb-dialog-body-tabbed"
+              : wide
+                ? "sb-dialog-body-wide"
+                : "sb-dialog-body"
+          }
+        >
+          {children}
+        </div>
       </div>
     </div>
   );
@@ -97,11 +113,12 @@ import {
   type UiFontId,
 } from "../lib/themePrefs";
 import {
-  BUILT_IN_DASHBOARDS,
-  DashboardThumbnail,
-  setActiveDashboardId,
-  type DashboardCategory,
-} from "./BuiltInDashboards";
+  DASHBOARD_TEMPLATE_CATEGORIES,
+  DASHBOARD_TEMPLATES,
+  templateThumbnailUrl,
+  type DashboardTemplateCategory,
+} from "../lib/dashboardTemplates";
+import { HtmlDashboardGalleryModal } from "./HtmlDashboardGalleryModal";
 import {
   DEFAULT_SHORTCUTS,
   detectShortcutConflicts,
@@ -110,16 +127,10 @@ import {
   type ShortcutActionId,
 } from "../lib/shortcuts";
 
-type AccountTab = "appearance" | "shortcuts" | "vaults" | "about";
+type AccountTab = "appearance" | "shortcuts" | "about";
 
 export const AccountSettingsDialog: React.FC = () => {
-  const {
-    showAccountSettings,
-    setShowAccountSettings,
-    recentVaults,
-    openVaultByPath,
-    pickAndOpenVault,
-  } = useAppState();
+  const { showAccountSettings, setShowAccountSettings } = useAppState();
   const [tab, setTab] = useState<AccountTab>("appearance");
 
   if (!showAccountSettings) return null;
@@ -127,21 +138,22 @@ export const AccountSettingsDialog: React.FC = () => {
   const tabs: Array<{ id: AccountTab; label: string; Icon: LucideIcon }> = [
     { id: "appearance", label: "Appearance", Icon: Palette },
     { id: "shortcuts", label: "Shortcuts", Icon: Keyboard },
-    { id: "vaults", label: "Vaults", Icon: FolderOpen },
     { id: "about", label: "About", Icon: Info },
   ];
 
   return (
-    <DialogFrame title="Preferences" onClose={() => setShowAccountSettings(false)} wide>
-      <nav className="sb-settings-rail" aria-label="Preferences sections">
+    <DialogFrame title="Preferences" onClose={() => setShowAccountSettings(false)} wide tabbed>
+      <nav className="sb-pref-tabs" role="tablist" aria-label="Preferences sections">
         {tabs.map(({ id, label, Icon }) => (
           <button
             key={id}
             type="button"
-            className={`sb-settings-tab${tab === id ? " active" : ""}`}
+            role="tab"
+            aria-selected={tab === id}
+            className={`sb-pref-tab${tab === id ? " active" : ""}`}
             onClick={() => setTab(id)}
           >
-            <Icon size={17} />
+            <Icon size={16} />
             <span>{label}</span>
           </button>
         ))}
@@ -159,53 +171,6 @@ export const AccountSettingsDialog: React.FC = () => {
           <div className="sb-settings-stack">
             <h2 className="sb-settings-heading">Keyboard shortcuts</h2>
             <ShortcutsManager />
-          </div>
-        )}
-
-        {tab === "vaults" && (
-          <div className="sb-settings-stack">
-            <h2 className="sb-settings-heading">Vaults</h2>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <span className="sb-field-label" style={{ margin: 0 }}>
-                Recent Vaults
-              </span>
-              <button
-                type="button"
-                className="sb-btn"
-                onClick={() => {
-                  setShowAccountSettings(false);
-                  void pickAndOpenVault();
-                }}
-              >
-                <FolderOpen size={13} /> Open Folder
-              </button>
-            </div>
-            {recentVaults.length === 0 ? (
-              <p className="sb-settings-help">No recent vaults recorded yet.</p>
-            ) : (
-              <div className="sb-settings-list">
-                {recentVaults.map((v) => (
-                  <div key={v.path} className="sb-settings-row">
-                    <div style={{ minWidth: 0 }}>
-                      <div style={{ fontSize: 13, fontWeight: 600, color: "var(--sb-text)" }}>
-                        {v.name || v.path.split("/").pop()}
-                      </div>
-                      <div className="sb-mono-path">{v.path}</div>
-                    </div>
-                    <button
-                      type="button"
-                      className="sb-btn"
-                      onClick={() => {
-                        void openVaultByPath(v.path);
-                        setShowAccountSettings(false);
-                      }}
-                    >
-                      Open
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
           </div>
         )}
 
@@ -526,8 +491,6 @@ type VaultTab =
   | "vaults"
   | "dashboards"
   | "import-export"
-  | "appearance"
-  | "shortcuts"
   | "config"
   | "trash";
 
@@ -559,13 +522,13 @@ export const VaultSettingsDialog: React.FC = () => {
     refreshTree,
     vaultIcon,
     setVaultIcon,
-    setActiveView,
   } = useAppState();
   const [tab, setTab] = useState<VaultTab>("general");
   const [stats, setStats] = useState<VaultStatsSummary | null>(null);
   const [vaultFilter, setVaultFilter] = useState("");
-  const [dashCategory, setDashCategory] = useState<DashboardCategory>("All styles");
+  const [dashCategory, setDashCategory] = useState<DashboardTemplateCategory>("All styles");
   const [dashQuery, setDashQuery] = useState("");
+  const [showFullGallery, setShowFullGallery] = useState(false);
   const [configText, setConfigText] = useState("");
   const [typesText, setTypesText] = useState("");
   const [trashItems, setTrashItems] = useState<TrashCopyItem[]>([]);
@@ -617,8 +580,6 @@ export const VaultSettingsDialog: React.FC = () => {
     { id: "vaults", label: "Vaults", Icon: HardDrive },
     { id: "dashboards", label: "Dashboards", Icon: LayoutGrid },
     { id: "import-export", label: "Import and export", Icon: Download },
-    { id: "appearance", label: "Appearance", Icon: Palette },
-    { id: "shortcuts", label: "Shortcuts", Icon: Keyboard },
     { id: "config", label: "Config & Types", Icon: Database },
     { id: "trash", label: "Trash", Icon: Trash2 },
   ];
@@ -717,11 +678,15 @@ export const VaultSettingsDialog: React.FC = () => {
     return (v.name ?? "").toLowerCase().includes(q) || v.path.toLowerCase().includes(q);
   });
 
-  const filteredDashboards = BUILT_IN_DASHBOARDS.filter((d) => {
+  const filteredDashboards = DASHBOARD_TEMPLATES.filter((d) => {
     if (dashCategory !== "All styles" && d.category !== dashCategory) return false;
     const q = dashQuery.trim().toLowerCase();
     if (!q) return true;
-    return d.name.toLowerCase().includes(q) || d.description.toLowerCase().includes(q);
+    return (
+      d.name.toLowerCase().includes(q) ||
+      d.category.toLowerCase().includes(q) ||
+      d.vendor.toLowerCase().includes(q)
+    );
   });
 
   return (
@@ -993,13 +958,24 @@ export const VaultSettingsDialog: React.FC = () => {
 
         {tab === "dashboards" && (
           <div className="sb-settings-stack">
-            <h2 className="sb-settings-heading">Dashboards</h2>
-            <p className="sb-settings-help" style={{ margin: 0 }}>
-              Choose a built-in dashboard for your workspace. Runs 100% locally with live vault data.
-            </p>
+            <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 12, flexWrap: "wrap" }}>
+              <div>
+                <h2 className="sb-settings-heading">Dashboards</h2>
+                <p className="sb-settings-help" style={{ margin: "2px 0 0" }}>
+                  Choose from all {DASHBOARD_TEMPLATES.length} standalone HTML templates with real previews.
+                </p>
+              </div>
+              <button
+                type="button"
+                className="sb-btn sb-btn-primary"
+                onClick={() => setShowFullGallery(true)}
+              >
+                <LayoutGrid size={15} /> Create HTML dashboard
+              </button>
+            </div>
             <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 10, flexWrap: "wrap" }}>
               <div style={{ display: "flex", flexWrap: "wrap", gap: 6 }}>
-                {(["All styles", "Minimal", "Workspace OS", "Colorful", "Dark"] as const).map((cat) => (
+                {DASHBOARD_TEMPLATE_CATEGORIES.map((cat) => (
                   <button
                     key={cat}
                     type="button"
@@ -1015,7 +991,7 @@ export const VaultSettingsDialog: React.FC = () => {
                 <Search size={14} className="sb-search-input-icon" />
                 <input
                   className="sb-input"
-                  placeholder="Filter dashboards..."
+                  placeholder="Search templates..."
                   value={dashQuery}
                   onChange={(e) => setDashQuery(e.target.value)}
                   style={{ paddingLeft: 34, height: 32 }}
@@ -1025,31 +1001,28 @@ export const VaultSettingsDialog: React.FC = () => {
             <div className="sb-dash-gallery">
               {filteredDashboards.map((d) => (
                 <div key={d.id} className="sb-dash-tile">
-                  <DashboardThumbnail dash={d} />
+                  <img
+                    src={templateThumbnailUrl(d)}
+                    alt={`${d.name} preview`}
+                    className="sb-dash-thumb-img"
+                    loading="lazy"
+                  />
                   <div className="sb-dash-tile-label">
                     <strong>{d.name}</strong>
-                    <span>{d.useCase}</span>
+                    <span>{d.category}</span>
                   </div>
                   <div className="sb-dash-tile-overlay">
                     <button
                       type="button"
                       className="sb-btn"
-                      onClick={() => {
-                        setActiveDashboardId(d.id);
-                        setActiveView("dashboard");
-                        setShowVaultSettings(false);
-                      }}
+                      onClick={() => setShowFullGallery(true)}
                     >
                       Show preview
                     </button>
                     <button
                       type="button"
                       className="sb-btn sb-btn-primary"
-                      onClick={() => {
-                        setActiveDashboardId(d.id);
-                        setActiveView("dashboard");
-                        setShowVaultSettings(false);
-                      }}
+                      onClick={() => setShowFullGallery(true)}
                     >
                       Use template
                     </button>
@@ -1057,6 +1030,13 @@ export const VaultSettingsDialog: React.FC = () => {
                 </div>
               ))}
             </div>
+            <HtmlDashboardGalleryModal
+              open={showFullGallery}
+              onClose={() => {
+                setShowFullGallery(false);
+                setShowVaultSettings(false);
+              }}
+            />
           </div>
         )}
 
@@ -1099,32 +1079,6 @@ export const VaultSettingsDialog: React.FC = () => {
             {message && (
               <div className={importOk ? "sb-success-banner" : "sb-error-banner"}>{message}</div>
             )}
-          </div>
-        )}
-
-        {tab === "appearance" && (
-          <div className="sb-settings-stack">
-            <h2 className="sb-settings-heading">Appearance</h2>
-            <ThemeCustomizer />
-            <div style={{ paddingTop: 6 }}>
-              <button
-                type="button"
-                className="sb-btn"
-                onClick={() => {
-                  setShowVaultSettings(false);
-                  setActiveView("skills");
-                }}
-              >
-                <Sparkles size={13} /> Open local Skills view
-              </button>
-            </div>
-          </div>
-        )}
-
-        {tab === "shortcuts" && (
-          <div className="sb-settings-stack">
-            <h2 className="sb-settings-heading">Keyboard shortcuts</h2>
-            <ShortcutsManager />
           </div>
         )}
 
