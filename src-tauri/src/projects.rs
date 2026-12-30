@@ -421,6 +421,7 @@ pub fn create_project(
         )
         .map_err(|e| format!("failed to create project: {e}"))?;
     write_project_markdown(db, vault_root, &rec)?;
+    let _ = write_project_snapshot_json(db, vault_root, &rec.id);
     workspace_core::log_audit(
         db,
         &principal.actor_label(),
@@ -541,7 +542,201 @@ pub fn update_project_status(
         )
         .map_err(|e| e.to_string())?;
     write_project_markdown(db, vault_root, &rec)?;
+    let _ = write_project_snapshot_json(db, vault_root, &rec.id);
     Ok(rec)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProjectSnapshot {
+    pub project: ProjectRecord,
+    pub tasks: Vec<TaskRecord>,
+    pub milestones: Vec<MilestoneRecord>,
+    pub decisions: Vec<DecisionRecord>,
+    pub progress_events: Vec<ProgressEvent>,
+    pub handoffs: Vec<SessionHandoff>,
+}
+
+/// Persists a complete canonical snapshot of a project to `Projects/<slug>/project.json`
+/// so all structured project history survives SQLite index loss or rebuild.
+pub fn write_project_snapshot_json(
+    db: &Database,
+    vault_root: &Path,
+    project_id: &str,
+) -> Result<(), String> {
+    let sys = AgentPrincipal::desktop("snapshot-sync");
+    let proj = get_project(db, &sys, project_id)?;
+    let tasks = list_project_tasks(db, &sys, &proj.id)?;
+    let milestones = list_milestones(db, &sys, &proj.id)?;
+    let decisions = list_decisions(db, &sys, &proj.id)?;
+    let progress_events = list_project_activity(db, &sys, &proj.id, 200)?;
+    let mut h_stmt = db
+        .conn()
+        .prepare(
+            "SELECT id, project_id, completed_json, current_state, changed_files_json, tests, unresolved_json, next_steps_json, actor, session_id, ts_ms
+             FROM project_handoffs WHERE project_id = ?1 ORDER BY ts_ms DESC",
+        )
+        .map_err(|e| e.to_string())?;
+    let h_rows = h_stmt
+        .query_map([&proj.id], |r| {
+            let c: String = r.get(2)?;
+            let f: String = r.get(4)?;
+            let u: String = r.get(6)?;
+            let n: String = r.get(7)?;
+            Ok(SessionHandoff {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                completed_work: serde_json::from_str(&c).unwrap_or_default(),
+                current_state: r.get(3)?,
+                changed_files: serde_json::from_str(&f).unwrap_or_default(),
+                tests: r.get(5)?,
+                unresolved_issues: serde_json::from_str(&u).unwrap_or_default(),
+                next_steps: serde_json::from_str(&n).unwrap_or_default(),
+                actor: r.get(8)?,
+                session_id: r.get(9)?,
+                ts_ms: r.get(10)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut handoffs = Vec::new();
+    for r in h_rows {
+        handoffs.push(r.map_err(|e| e.to_string())?);
+    }
+    let snap = ProjectSnapshot {
+        project: proj.clone(),
+        tasks,
+        milestones,
+        decisions,
+        progress_events,
+        handoffs,
+    };
+    let rel = format!("{}/project.json", proj.folder_path);
+    let abs = validate_rel_path(vault_root, &rel)?;
+    let bytes = serde_json::to_vec_pretty(&snap).map_err(|e| e.to_string())?;
+    atomic_write_bytes(&abs, &bytes)
+}
+
+/// Rebuilds all derived SQLite project tables from canonical `Projects/*/project.json` files.
+pub fn reconcile_projects_from_disk(db: &Database, vault_root: &Path) -> Result<usize, String> {
+    ensure_project_tables(db)?;
+    let projects_dir = vault_root.join("Projects");
+    if !projects_dir.is_dir() {
+        return Ok(0);
+    }
+    let mut restored = 0usize;
+    let rd = std::fs::read_dir(&projects_dir).map_err(|e| e.to_string())?;
+    for entry in rd.flatten() {
+        let snap_path = entry.path().join("project.json");
+        if !snap_path.is_file() {
+            continue;
+        }
+        let Ok(raw) = std::fs::read(&snap_path) else {
+            continue;
+        };
+        let Ok(snap) = serde_json::from_slice::<ProjectSnapshot>(&raw) else {
+            continue;
+        };
+        let p = &snap.project;
+        db.conn()
+            .execute(
+                "INSERT OR REPLACE INTO projects
+                    (id, slug, name, description, status, priority, owner, goals_json, repos_json, stack_json, folder_path, version, created_ms, updated_ms, updated_by)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                params![
+                    p.id,
+                    p.slug,
+                    p.name,
+                    p.description,
+                    p.status.as_str(),
+                    p.priority,
+                    p.owner,
+                    serde_json::to_string(&p.goals).unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&p.repo_links).unwrap_or_else(|_| "[]".into()),
+                    serde_json::to_string(&p.stack).unwrap_or_else(|_| "[]".into()),
+                    p.folder_path,
+                    p.version,
+                    p.created_ms,
+                    p.updated_ms,
+                    p.updated_by
+                ],
+            )
+            .map_err(|e| e.to_string())?;
+        for t in &snap.tasks {
+            db.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO project_tasks
+                        (id, project_id, milestone_id, title, description, status, priority, owner, due_date, deps_json, version, created_ms, updated_ms, updated_by)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
+                    params![
+                        t.id, t.project_id, t.milestone_id, t.title, t.description, t.status,
+                        t.priority, t.owner, t.due_date,
+                        serde_json::to_string(&t.dependencies).unwrap_or_else(|_| "[]".into()),
+                        t.version, t.created_ms, t.updated_ms, t.updated_by
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        for m in &snap.milestones {
+            db.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO project_milestones
+                        (id, project_id, title, target_date, completion_criteria, status, updated_ms, updated_by)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![m.id, m.project_id, m.title, m.target_date, m.completion_criteria, m.status, m.updated_ms, m.updated_by],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        for d in &snap.decisions {
+            db.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO project_decisions
+                        (id, project_id, title, decision, rationale, alternatives, consequences, author, ts_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![d.id, d.project_id, d.title, d.decision, d.rationale, d.alternatives, d.consequences, d.author, d.ts_ms],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        for ev in &snap.progress_events {
+            db.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO project_progress_events
+                        (id, project_id, event_type, summary, detail, actor, session_id, ts_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        ev.id,
+                        ev.project_id,
+                        ev.event_type,
+                        ev.summary,
+                        ev.detail,
+                        ev.actor,
+                        ev.session_id,
+                        ev.ts_ms
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        for h in &snap.handoffs {
+            db.conn()
+                .execute(
+                    "INSERT OR REPLACE INTO project_handoffs
+                        (id, project_id, completed_json, current_state, changed_files_json, tests, unresolved_json, next_steps_json, actor, session_id, ts_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        h.id, h.project_id,
+                        serde_json::to_string(&h.completed_work).unwrap_or_else(|_| "[]".into()),
+                        h.current_state,
+                        serde_json::to_string(&h.changed_files).unwrap_or_else(|_| "[]".into()),
+                        h.tests,
+                        serde_json::to_string(&h.unresolved_issues).unwrap_or_else(|_| "[]".into()),
+                        serde_json::to_string(&h.next_steps).unwrap_or_else(|_| "[]".into()),
+                        h.actor, h.session_id, h.ts_ms
+                    ],
+                )
+                .map_err(|e| e.to_string())?;
+        }
+        restored += 1;
+    }
+    Ok(restored)
 }
 
 pub fn archive_project(
@@ -1014,22 +1209,20 @@ pub fn get_latest_handoff(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace_core::PermissionMode;
     use tempfile::TempDir;
 
     #[test]
     fn project_lifecycle_tasks_decisions_progress_and_handoffs() {
         let tmp = TempDir::new().unwrap();
         let mut db = Database::open_vault(tmp.path()).unwrap();
-        let writer = AgentPrincipal {
-            agent_id: "codex".into(),
-            display_name: "Codex".into(),
-            protocol: "mcp-stdio".into(),
-            session_id: "s-100".into(),
-            permission_mode: PermissionMode::ReadWriteScoped,
-            allowed_folders: vec!["Projects".into()],
-            allowed_operations: vec![],
-        };
+        let writer = AgentPrincipal::with_independent_scopes(
+            "codex",
+            "Codex",
+            "mcp-stdio",
+            "s-100",
+            vec!["Projects".into()],
+            vec!["Projects".into()],
+        );
 
         let proj = create_project(
             &mut db,
@@ -1135,5 +1328,36 @@ mod tests {
         let handoff = get_latest_handoff(&db, &writer, &proj.id).unwrap().unwrap();
         assert_eq!(handoff.current_state, "Ready for MCP");
         assert_eq!(handoff.actor, "mcp-stdio:codex");
+
+        // Recover full project state from canonical Projects/<slug>/project.json after SQLite loss.
+        write_project_snapshot_json(&db, tmp.path(), &proj.id).unwrap();
+        drop(db);
+        let _ = std::fs::remove_file(tmp.path().join(".context/index.sqlite"));
+        let fresh_db = Database::open_vault(tmp.path()).unwrap();
+        let restored = reconcile_projects_from_disk(&fresh_db, tmp.path()).unwrap();
+        assert_eq!(restored, 1);
+        assert_eq!(
+            list_project_tasks(&fresh_db, &writer, &proj.id)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            list_milestones(&fresh_db, &writer, &proj.id).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            list_decisions(&fresh_db, &writer, &proj.id).unwrap().len(),
+            1
+        );
+        assert_eq!(
+            list_project_activity(&fresh_db, &writer, &proj.id, 10)
+                .unwrap()
+                .len(),
+            1
+        );
+        assert!(get_latest_handoff(&fresh_db, &writer, &proj.id)
+            .unwrap()
+            .is_some());
     }
 }

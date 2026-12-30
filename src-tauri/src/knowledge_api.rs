@@ -201,7 +201,7 @@ impl<'a> KnowledgeService<'a> {
             .to_string();
         if let Err(err) = check_read_permission(
             principal.permission_mode,
-            &principal.allowed_folders,
+            principal.effective_read_folders(),
             &clean,
         ) {
             self.audit(principal, op, Some(&clean), "deny", "denied", Some(&err));
@@ -223,7 +223,7 @@ impl<'a> KnowledgeService<'a> {
             .to_string();
         if let Err(err) = check_write_permission(
             principal.permission_mode,
-            &principal.allowed_folders,
+            principal.effective_write_folders(),
             &clean,
         ) {
             self.audit(principal, op, Some(&clean), "deny", "denied", Some(&err));
@@ -272,7 +272,7 @@ impl<'a> KnowledgeService<'a> {
             }
             if check_read_permission(
                 principal.permission_mode,
-                &principal.allowed_folders,
+                principal.effective_read_folders(),
                 &e.path,
             )
             .is_err()
@@ -316,7 +316,7 @@ impl<'a> KnowledgeService<'a> {
             .filter(|e| {
                 check_read_permission(
                     principal.permission_mode,
-                    &principal.allowed_folders,
+                    principal.effective_read_folders(),
                     &e.path,
                 )
                 .is_ok()
@@ -344,7 +344,7 @@ impl<'a> KnowledgeService<'a> {
             .filter(|e| {
                 check_read_permission(
                     principal.permission_mode,
-                    &principal.allowed_folders,
+                    principal.effective_read_folders(),
                     &e.path,
                 )
                 .is_ok()
@@ -370,7 +370,7 @@ impl<'a> KnowledgeService<'a> {
             .filter(|h| {
                 check_read_permission(
                     principal.permission_mode,
-                    &principal.allowed_folders,
+                    principal.effective_read_folders(),
                     &h.path,
                 )
                 .is_ok()
@@ -722,26 +722,37 @@ impl<'a> KnowledgeService<'a> {
         limit: usize,
     ) -> Result<Vec<AuditLogEntry>, KnowledgeError> {
         self.require_op(principal, "get_audit_history")?;
-        workspace_core::list_audit_log(self.db, limit).map_err(KnowledgeError::Database)
+        let entries =
+            workspace_core::list_audit_log(self.db, limit).map_err(KnowledgeError::Database)?;
+        let read_scope = principal.effective_read_folders();
+        if read_scope.is_empty() {
+            return Ok(entries);
+        }
+        Ok(entries
+            .into_iter()
+            .filter(|e| match e.target_path.as_deref() {
+                Some(t) => check_read_permission(principal.permission_mode, read_scope, t).is_ok(),
+                None => e.actor == principal.actor_label(),
+            })
+            .collect())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::workspace_core::PermissionMode;
     use tempfile::TempDir;
 
     fn scoped_writer(folders: Vec<&str>) -> AgentPrincipal {
-        AgentPrincipal {
-            agent_id: "test-agent".into(),
-            display_name: "Test Agent".into(),
-            protocol: "mcp-stdio".into(),
-            session_id: "sess-42".into(),
-            permission_mode: PermissionMode::ReadWriteScoped,
-            allowed_folders: folders.into_iter().map(str::to_string).collect(),
-            allowed_operations: Vec::new(),
-        }
+        let list: Vec<String> = folders.into_iter().map(str::to_string).collect();
+        AgentPrincipal::with_independent_scopes(
+            "test-agent",
+            "Test Agent",
+            "mcp-stdio",
+            "sess-42",
+            list.clone(),
+            list,
+        )
     }
 
     #[test]
@@ -804,6 +815,21 @@ mod tests {
         assert!(logs.iter().any(|l| l.actor == "mcp-stdio:test-agent"
             && l.detail.as_deref().unwrap_or("").contains("sess-42")));
         assert!(logs.iter().any(|l| l.decision == "deny"));
+
+        // Independent read/write scopes: reading Daily never implies writing Daily.
+        let mixed = AgentPrincipal::with_independent_scopes(
+            "mixed",
+            "Mixed Agent",
+            "mcp-stdio",
+            "s-mix",
+            vec!["Daily".into(), "Projects".into()],
+            vec!["Projects".into()],
+        );
+        assert!(api.create_note(&mixed, "Projects/ok.md", "# Ok").is_ok());
+        assert!(matches!(
+            api.create_note(&mixed, "Daily/no.md", "# No"),
+            Err(KnowledgeError::PermissionDenied(_))
+        ));
     }
 
     #[test]

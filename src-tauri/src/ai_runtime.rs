@@ -31,6 +31,12 @@ pub fn is_cancelled(flag: &CancellationFlag) -> bool {
 
 /// Identity and least-privilege grant context for any caller of the Knowledge API
 /// (desktop UI, deterministic local operator, MCP client, or CLI).
+///
+/// Read and write folder scopes are independent:
+/// - `read_folders` authorizes reads only (never implies write permission).
+/// - `write_folders` authorizes writes only (must be a subset of read scope for MCP callers).
+/// - For backward compatibility, when `read_folders` and `write_folders` are both empty,
+///   `allowed_folders` is used as the fallback scope.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct AgentPrincipal {
@@ -40,6 +46,10 @@ pub struct AgentPrincipal {
     pub session_id: String,
     pub permission_mode: PermissionMode,
     pub allowed_folders: Vec<String>,
+    #[serde(default)]
+    pub read_folders: Vec<String>,
+    #[serde(default)]
+    pub write_folders: Vec<String>,
     /// Empty means "all operations permitted by permission_mode".
     pub allowed_operations: Vec<String>,
 }
@@ -53,6 +63,8 @@ impl AgentPrincipal {
             session_id: session_id.into(),
             permission_mode: PermissionMode::Maintenance,
             allowed_folders: Vec::new(),
+            read_folders: Vec::new(),
+            write_folders: Vec::new(),
             allowed_operations: Vec::new(),
         }
     }
@@ -62,7 +74,7 @@ impl AgentPrincipal {
         display_name: impl Into<String>,
         protocol: impl Into<String>,
         session_id: impl Into<String>,
-        allowed_folders: Vec<String>,
+        read_folders: Vec<String>,
     ) -> Self {
         Self {
             agent_id: agent_id.into(),
@@ -70,8 +82,55 @@ impl AgentPrincipal {
             protocol: protocol.into(),
             session_id: session_id.into(),
             permission_mode: PermissionMode::ReadOnly,
-            allowed_folders,
+            allowed_folders: read_folders.clone(),
+            read_folders,
+            write_folders: Vec::new(),
             allowed_operations: Vec::new(),
+        }
+    }
+
+    pub fn with_independent_scopes(
+        agent_id: impl Into<String>,
+        display_name: impl Into<String>,
+        protocol: impl Into<String>,
+        session_id: impl Into<String>,
+        read_folders: Vec<String>,
+        write_folders: Vec<String>,
+    ) -> Self {
+        let mode = if write_folders.is_empty() {
+            PermissionMode::ReadOnly
+        } else {
+            PermissionMode::ReadWriteScoped
+        };
+        Self {
+            agent_id: agent_id.into(),
+            display_name: display_name.into(),
+            protocol: protocol.into(),
+            session_id: session_id.into(),
+            permission_mode: mode,
+            allowed_folders: read_folders.clone(),
+            read_folders,
+            write_folders,
+            allowed_operations: Vec::new(),
+        }
+    }
+
+    pub fn effective_read_folders(&self) -> &[String] {
+        if !self.read_folders.is_empty() {
+            &self.read_folders
+        } else {
+            &self.allowed_folders
+        }
+    }
+
+    pub fn effective_write_folders(&self) -> &[String] {
+        if !self.write_folders.is_empty() {
+            &self.write_folders
+        } else if !self.read_folders.is_empty() {
+            // Explicit read_folders without write_folders MUST NOT imply write permission.
+            &[]
+        } else {
+            &self.allowed_folders
         }
     }
 

@@ -15,8 +15,9 @@ use desktop_lib::context_engine::{self, ContextOptions};
 use desktop_lib::db::Database;
 use desktop_lib::knowledge_api::KnowledgeService;
 use desktop_lib::projects::{self, SessionHandoff};
-use desktop_lib::workspace_core::PermissionMode;
+use desktop_lib::workspace_core::validate_rel_folder;
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use uuid::Uuid;
@@ -26,12 +27,32 @@ struct ServerConfig {
     principal: AgentPrincipal,
 }
 
+fn parse_validated_folder_list(flag: &str, raw: &str) -> Result<Vec<String>, String> {
+    if raw.trim().is_empty() {
+        return Err(format!("{flag} cannot be empty"));
+    }
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for part in raw.split(',') {
+        let trimmed = part.trim();
+        if trimmed.is_empty() {
+            return Err(format!("{flag} contains an empty folder entry"));
+        }
+        let clean = validate_rel_folder(trimmed)?;
+        if !seen.insert(clean.clone()) {
+            return Err(format!("{flag} contains duplicate folder \"{clean}\""));
+        }
+        out.push(clean);
+    }
+    Ok(out)
+}
+
 fn parse_args(args: &[String]) -> Result<ServerConfig, String> {
     let mut vault_path: Option<PathBuf> = None;
     let mut agent_id = "external-agent".to_string();
     let mut session_id = format!("mcp-{}", Uuid::new_v4());
-    let mut write_folders: Vec<String> = Vec::new();
-    let mut read_folders: Vec<String> = Vec::new();
+    let mut write_folders: Option<Vec<String>> = None;
+    let mut read_folders: Option<Vec<String>> = None;
 
     let mut i = 0;
     while i < args.len() {
@@ -45,43 +66,47 @@ fn parse_args(args: &[String]) -> Result<ServerConfig, String> {
             }
             "--agent-id" => {
                 i += 1;
-                if let Some(v) = args.get(i) {
-                    agent_id = v.clone();
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| "--agent-id requires a value".to_string())?;
+                if v.trim().is_empty() {
+                    return Err("--agent-id cannot be empty".to_string());
                 }
+                agent_id = v.trim().to_string();
             }
             "--session-id" => {
                 i += 1;
-                if let Some(v) = args.get(i) {
-                    session_id = v.clone();
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| "--session-id requires a value".to_string())?;
+                if v.trim().is_empty() {
+                    return Err("--session-id cannot be empty".to_string());
                 }
+                session_id = v.trim().to_string();
             }
             "--write-folders" => {
                 i += 1;
-                if let Some(v) = args.get(i) {
-                    write_folders = v
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                }
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| "--write-folders requires a comma-separated list".to_string())?;
+                write_folders = Some(parse_validated_folder_list("--write-folders", v)?);
             }
             "--read-folders" => {
                 i += 1;
-                if let Some(v) = args.get(i) {
-                    read_folders = v
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                }
+                let v = args
+                    .get(i)
+                    .ok_or_else(|| "--read-folders requires a comma-separated list".to_string())?;
+                read_folders = Some(parse_validated_folder_list("--read-folders", v)?);
             }
-            _ => {}
+            other => {
+                return Err(format!("unknown CLI argument \"{other}\""));
+            }
         }
         i += 1;
     }
 
     let vault_root = vault_path.ok_or_else(|| {
-        "usage: secondbrain-mcp --vault <path> [--agent-id <id>] [--write-folders f1,f2]"
+        "usage: secondbrain-mcp --vault <path> [--agent-id <id>] [--read-folders f1,f2] [--write-folders f1,f2]"
             .to_string()
     })?;
     if !vault_root.is_dir() {
@@ -91,23 +116,37 @@ fn parse_args(args: &[String]) -> Result<ServerConfig, String> {
         ));
     }
 
-    let (permission_mode, allowed_folders) = if !write_folders.is_empty() {
-        (PermissionMode::ReadWriteScoped, write_folders)
-    } else {
-        (PermissionMode::ReadOnly, read_folders)
+    let wf = write_folders.unwrap_or_default();
+    let rf = match read_folders {
+        Some(explicit_reads) => {
+            // --write-folders MUST NOT silently bypass explicit --read-folders.
+            for w in &wf {
+                let covered = explicit_reads
+                    .iter()
+                    .any(|r| w == r || w.starts_with(&format!("{r}/")));
+                if !covered {
+                    return Err(format!(
+                        "write folder \"{w}\" is outside explicit --read-folders scope"
+                    ));
+                }
+            }
+            explicit_reads
+        }
+        None => wf.clone(),
     };
+
+    let principal = AgentPrincipal::with_independent_scopes(
+        agent_id.clone(),
+        agent_id,
+        "mcp-stdio",
+        session_id,
+        rf,
+        wf,
+    );
 
     Ok(ServerConfig {
         vault_root,
-        principal: AgentPrincipal {
-            agent_id: agent_id.clone(),
-            display_name: agent_id,
-            protocol: "mcp-stdio".to_string(),
-            session_id,
-            permission_mode,
-            allowed_folders,
-            allowed_operations: Vec::new(),
-        },
+        principal,
     })
 }
 
@@ -498,32 +537,64 @@ fn call_tool(
     Ok(out)
 }
 
-fn handle_request(db: &mut Database, cfg: &ServerConfig, req: &Value) -> Option<Value> {
+fn handle_request_with_state(
+    db: &mut Database,
+    cfg: &ServerConfig,
+    req: &Value,
+    initialized: &mut bool,
+) -> Option<Value> {
     let id = req.get("id").cloned();
+    // Validate JSON-RPC 2.0 envelope.
+    if req.get("jsonrpc").and_then(Value::as_str) != Some("2.0") {
+        let err_id = id.unwrap_or(Value::Null);
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": err_id,
+            "error": { "code": -32600, "message": "invalid request: missing or unsupported jsonrpc version" }
+        }));
+    }
     let method = req.get("method").and_then(Value::as_str).unwrap_or("");
     let params = req.get("params").unwrap_or(&Value::Null);
 
     // Notifications (no id) require no response.
     let id = id?;
 
+    if !*initialized && method != "initialize" && method != "ping" {
+        return Some(json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": -32002, "message": "server not initialized: call initialize first" }
+        }));
+    }
+
     let result = match method {
-        "initialize" => Ok(json!({
-            "protocolVersion": "2024-11-05",
-            "capabilities": {
-                "tools": {},
-                "resources": {},
-                "prompts": {}
-            },
-            "serverInfo": {
-                "name": "secondbrain-mcp",
-                "version": env!("CARGO_PKG_VERSION")
-            }
-        })),
+        "initialize" => {
+            *initialized = true;
+            Ok(json!({
+                "protocolVersion": "2024-11-05",
+                "capabilities": {
+                    "tools": {},
+                    "resources": {},
+                    "prompts": {}
+                },
+                "serverInfo": {
+                    "name": "secondbrain-mcp",
+                    "version": env!("CARGO_PKG_VERSION")
+                }
+            }))
+        }
         "ping" => Ok(json!({})),
         "tools/list" => Ok(tool_list_json()),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").unwrap_or(&Value::Null);
+            if !args.is_null() && !args.is_object() {
+                return Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": id,
+                    "error": { "code": -32602, "message": "invalid params: tool arguments must be an object" }
+                }));
+            }
             match call_tool(db, &cfg.vault_root, &cfg.principal, name, args) {
                 Ok(val) => Ok(json!({
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&val).unwrap_or_default() }],
@@ -629,6 +700,7 @@ fn main() {
     let stdin = io::stdin();
     let stdout = io::stdout();
     let mut out = stdout.lock();
+    let mut initialized = false;
 
     for line in stdin.lock().lines() {
         let Ok(raw) = line else {
@@ -648,7 +720,7 @@ fn main() {
             let _ = out.flush();
             continue;
         };
-        if let Some(resp) = handle_request(&mut db, &cfg, &req) {
+        if let Some(resp) = handle_request_with_state(&mut db, &cfg, &req, &mut initialized) {
             let _ = writeln!(out, "{resp}");
             let _ = out.flush();
         }
@@ -658,12 +730,33 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use desktop_lib::workspace_core::PermissionMode;
     use tempfile::TempDir;
 
     #[test]
     fn mcp_stdio_lifecycle_tools_resources_prompts_and_permissions() {
         let tmp = TempDir::new().unwrap();
         let mut db = Database::open_vault(tmp.path()).unwrap();
+
+        // Malformed CLI arguments rejected.
+        assert!(parse_args(&["--unknown".into()]).is_err());
+        assert!(parse_args(&["--vault".into()]).is_err());
+        assert!(parse_args(&[
+            "--vault".into(),
+            tmp.path().to_string_lossy().to_string(),
+            "--write-folders".into(),
+            "Daily,Daily".into(),
+        ])
+        .is_err());
+        assert!(parse_args(&[
+            "--vault".into(),
+            tmp.path().to_string_lossy().to_string(),
+            "--read-folders".into(),
+            "Daily".into(),
+            "--write-folders".into(),
+            "Projects".into(),
+        ])
+        .is_err());
 
         // Read-only by default when --write-folders is omitted.
         let ro_cfg = parse_args(&[
@@ -675,67 +768,128 @@ mod tests {
         .unwrap();
         assert_eq!(ro_cfg.principal.permission_mode, PermissionMode::ReadOnly);
 
-        let init = handle_request(
+        let mut ro_init = false;
+        // Request before initialize rejected (-32002).
+        let uninit = handle_request_with_state(
+            &mut db,
+            &ro_cfg,
+            &json!({"jsonrpc":"2.0","id":0,"method":"tools/list"}),
+            &mut ro_init,
+        )
+        .unwrap();
+        assert_eq!(uninit["error"]["code"], -32002);
+
+        // Notification produces no response.
+        assert!(handle_request_with_state(
+            &mut db,
+            &ro_cfg,
+            &json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+            &mut ro_init,
+        )
+        .is_none());
+
+        // Bad JSON-RPC envelope rejected (-32600).
+        let bad_ver = handle_request_with_state(
+            &mut db,
+            &ro_cfg,
+            &json!({"jsonrpc":"1.0","id":9,"method":"ping"}),
+            &mut ro_init,
+        )
+        .unwrap();
+        assert_eq!(bad_ver["error"]["code"], -32600);
+
+        let init = handle_request_with_state(
             &mut db,
             &ro_cfg,
             &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+            &mut ro_init,
         )
         .unwrap();
         assert_eq!(init["result"]["serverInfo"]["name"], "secondbrain-mcp");
 
-        let tools = handle_request(
+        let tools = handle_request_with_state(
             &mut db,
             &ro_cfg,
             &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}),
+            &mut ro_init,
         )
         .unwrap();
         assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
 
-        let prompts = handle_request(
+        let prompts = handle_request_with_state(
             &mut db,
             &ro_cfg,
             &json!({"jsonrpc":"2.0","id":3,"method":"prompts/list"}),
+            &mut ro_init,
         )
         .unwrap();
         assert_eq!(prompts["result"]["prompts"].as_array().unwrap().len(), 5);
 
         // Read-only agent cannot create notes.
-        let deny = handle_request(
+        let deny = handle_request_with_state(
             &mut db,
             &ro_cfg,
             &json!({
                 "jsonrpc":"2.0","id":4,"method":"tools/call",
                 "params":{"name":"secondbrain_create_note","arguments":{"path":"Daily/x.md","content":"hi"}}
             }),
+            &mut ro_init,
         )
         .unwrap();
         assert_eq!(deny["result"]["isError"], true);
 
-        // Scoped writer can create and read inside Daily/.
+        // Resource URI traversal rejected.
+        let trav = handle_request_with_state(
+            &mut db,
+            &ro_cfg,
+            &json!({"jsonrpc":"2.0","id":7,"method":"resources/read","params":{"uri":"secondbrain://notes/../etc/passwd"}}),
+            &mut ro_init,
+        )
+        .unwrap();
+        assert!(trav.get("error").is_some());
+
+        // Mixed independent scopes: read Daily + Projects, write ONLY Projects.
         let rw_cfg = parse_args(&[
             "--vault".into(),
             tmp.path().to_string_lossy().to_string(),
             "--agent-id".into(),
             "test-rw".into(),
+            "--read-folders".into(),
+            "Daily,Projects".into(),
             "--write-folders".into(),
-            "Daily".into(),
+            "Projects".into(),
         ])
         .unwrap();
-        let ok = handle_request(
+        let mut rw_init = true;
+        let ok = handle_request_with_state(
             &mut db,
             &rw_cfg,
             &json!({
                 "jsonrpc":"2.0","id":5,"method":"tools/call",
-                "params":{"name":"secondbrain_create_note","arguments":{"path":"Daily/hi.md","content":"# Hi"}}
+                "params":{"name":"secondbrain_create_note","arguments":{"path":"Projects/hi.md","content":"# Hi"}}
             }),
+            &mut rw_init,
         )
         .unwrap();
         assert_eq!(ok["result"]["isError"], false);
 
-        let info = handle_request(
+        let deny_daily_write = handle_request_with_state(
+            &mut db,
+            &rw_cfg,
+            &json!({
+                "jsonrpc":"2.0","id":8,"method":"tools/call",
+                "params":{"name":"secondbrain_create_note","arguments":{"path":"Daily/nope.md","content":"# Nope"}}
+            }),
+            &mut rw_init,
+        )
+        .unwrap();
+        assert_eq!(deny_daily_write["result"]["isError"], true);
+
+        let info = handle_request_with_state(
             &mut db,
             &rw_cfg,
             &json!({"jsonrpc":"2.0","id":6,"method":"resources/read","params":{"uri":"secondbrain://vault/info"}}),
+            &mut rw_init,
         )
         .unwrap();
         assert!(info["result"]["contents"][0]["text"]

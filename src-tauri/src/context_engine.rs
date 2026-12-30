@@ -60,6 +60,8 @@ pub struct TruncationInfo {
     pub max_bytes: usize,
     pub returned_bytes: usize,
     pub omitted_notes: usize,
+    pub omitted_sections: Vec<String>,
+    pub omitted_records: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -216,7 +218,7 @@ pub fn get_project_context(
         });
     }
 
-    Ok(ProjectContextResponse {
+    let mut resp = ProjectContextResponse {
         project_status: proj.status,
         objectives: proj.goals.clone(),
         project_identity: proj,
@@ -233,11 +235,82 @@ pub fn get_project_context(
         truncation: TruncationInfo {
             truncated,
             max_bytes,
-            returned_bytes: used_bytes,
+            returned_bytes: 0,
             omitted_notes,
+            omitted_sections: Vec::new(),
+            omitted_records: omitted_notes,
         },
         model_execution: false,
-    })
+    };
+
+    // Enforce max_bytes against the COMPLETE serialized JSON payload.
+    // Never drop project_identity, project_status, or unresolved blockers.
+    let measure = |r: &ProjectContextResponse| -> usize {
+        serde_json::to_vec(r).map(|b| b.len()).unwrap_or(0)
+    };
+    while measure(&resp) > max_bytes && !resp.related_knowledge.is_empty() {
+        resp.related_knowledge.pop();
+        resp.truncation.truncated = true;
+        resp.truncation.omitted_notes += 1;
+        resp.truncation.omitted_records += 1;
+        if !resp
+            .truncation
+            .omitted_sections
+            .iter()
+            .any(|s| s == "related_knowledge")
+        {
+            resp.truncation
+                .omitted_sections
+                .push("related_knowledge".to_string());
+        }
+    }
+    while measure(&resp) > max_bytes && !resp.recent_activity.is_empty() {
+        resp.recent_activity.pop();
+        resp.truncation.truncated = true;
+        resp.truncation.omitted_records += 1;
+        if !resp
+            .truncation
+            .omitted_sections
+            .iter()
+            .any(|s| s == "recent_activity")
+        {
+            resp.truncation
+                .omitted_sections
+                .push("recent_activity".to_string());
+        }
+    }
+    while measure(&resp) > max_bytes && !resp.decisions.is_empty() {
+        resp.decisions.pop();
+        resp.truncation.truncated = true;
+        resp.truncation.omitted_records += 1;
+        if !resp
+            .truncation
+            .omitted_sections
+            .iter()
+            .any(|s| s == "decisions")
+        {
+            resp.truncation
+                .omitted_sections
+                .push("decisions".to_string());
+        }
+    }
+    while measure(&resp) > max_bytes && !resp.completed_work.is_empty() {
+        resp.completed_work.pop();
+        resp.truncation.truncated = true;
+        resp.truncation.omitted_records += 1;
+        if !resp
+            .truncation
+            .omitted_sections
+            .iter()
+            .any(|s| s == "completed_work")
+        {
+            resp.truncation
+                .omitted_sections
+                .push("completed_work".to_string());
+        }
+    }
+    resp.truncation.returned_bytes = measure(&resp);
+    Ok(resp)
 }
 
 pub fn get_workspace_context(
@@ -250,7 +323,8 @@ pub fn get_workspace_context(
     let total = projs.len();
 
     for p in projs {
-        let tasks = projects::list_project_tasks(db, principal, &p.id).unwrap_or_default();
+        // Never silently swallow DB retrieval errors as empty task lists.
+        let tasks = projects::list_project_tasks(db, principal, &p.id)?;
         let open_tasks = tasks
             .iter()
             .filter(|t| t.status == "open" || t.status == "in_progress")
@@ -288,22 +362,20 @@ mod tests {
         create_project, create_session_handoff, create_task, record_decision, CreateProjectInput,
         SessionHandoff,
     };
-    use crate::workspace_core::PermissionMode;
     use tempfile::TempDir;
 
     #[test]
     fn context_engine_assembles_bounded_provenance_rich_project_context() {
         let tmp = TempDir::new().unwrap();
         let mut db = Database::open_vault(tmp.path()).unwrap();
-        let writer = AgentPrincipal {
-            agent_id: "claude".into(),
-            display_name: "Claude".into(),
-            protocol: "mcp-stdio".into(),
-            session_id: "ctx-1".into(),
-            permission_mode: PermissionMode::ReadWriteScoped,
-            allowed_folders: vec!["Projects".into()],
-            allowed_operations: vec![],
-        };
+        let writer = AgentPrincipal::with_independent_scopes(
+            "claude",
+            "Claude",
+            "mcp-stdio",
+            "ctx-1",
+            vec!["Projects".into()],
+            vec!["Projects".into()],
+        );
         let proj = create_project(
             &mut db,
             tmp.path(),
@@ -390,5 +462,22 @@ mod tests {
         let ws = get_workspace_context(&db, &writer).unwrap();
         assert_eq!(ws.active_projects.len(), 1);
         assert!(!ws.model_execution);
+
+        // Complete serialized JSON byte budget check (critical fields stay intact).
+        let tiny_ctx = get_project_context(
+            &db,
+            tmp.path(),
+            &writer,
+            &proj.id,
+            ContextOptions {
+                mode: Some("summary".into()),
+                max_bytes: Some(512),
+                max_notes: Some(12),
+                history_limit: Some(10),
+            },
+        )
+        .unwrap();
+        assert!(tiny_ctx.truncation.truncated);
+        assert_eq!(tiny_ctx.project_status, ProjectStatus::Active);
     }
 }
