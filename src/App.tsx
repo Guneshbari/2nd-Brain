@@ -6,7 +6,6 @@ import {
   ChevronDown,
   ChevronRight,
   ChevronsDownUp,
-  Clock,
   FilePlus,
   FileText,
   Folder,
@@ -54,6 +53,12 @@ import {
   DASHBOARD_CHANGE_EVENT,
   getPinnedDashboardId,
 } from "./components/BuiltInDashboards";
+import {
+  getHomeDashboardPath,
+  HOME_DASHBOARD_EVENT,
+  setHomeDashboardPath,
+} from "./lib/dashboardTemplates";
+import { HtmlDashboardGalleryModal } from "./components/HtmlDashboardGalleryModal";
 const BuiltInDashboardView = lazy(() =>
   import("./components/BuiltInDashboards").then((m) => ({ default: m.BuiltInDashboardView }))
 );
@@ -211,15 +216,25 @@ const WorkspaceShell: React.FC = () => {
   const [newName, setNewName] = useState("");
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [htmlGalleryOpen, setHtmlGalleryOpen] = useState(false);
+  const [homeHtmlPath, setHomeHtmlPath] = useState<string | null>(() =>
+    getHomeDashboardPath(vault?.path)
+  );
   const [homeDashboardId, setHomeDashboardId] = useState<string | null>(() =>
     getPinnedDashboardId()
   );
 
   useEffect(() => {
     setHomeDashboardId(getPinnedDashboardId());
+    setHomeHtmlPath(getHomeDashboardPath(vault?.path));
     const onDashChange = () => setHomeDashboardId(getPinnedDashboardId());
+    const onHomeHtmlChange = () => setHomeHtmlPath(getHomeDashboardPath(vault?.path));
     window.addEventListener(DASHBOARD_CHANGE_EVENT, onDashChange);
-    return () => window.removeEventListener(DASHBOARD_CHANGE_EVENT, onDashChange);
+    window.addEventListener(HOME_DASHBOARD_EVENT, onHomeHtmlChange);
+    return () => {
+      window.removeEventListener(DASHBOARD_CHANGE_EVENT, onDashChange);
+      window.removeEventListener(HOME_DASHBOARD_EVENT, onHomeHtmlChange);
+    };
   }, [vault?.path]);
 
   const homeDashboard = useMemo(
@@ -828,7 +843,45 @@ const WorkspaceShell: React.FC = () => {
 
           <div className="sb-home-section">
             <span className="sb-section-label">Home</span>
-            {homeDashboard ? (
+            {homeHtmlPath ? (
+              <div className="sb-home-pinned">
+                <button
+                  type="button"
+                  className={`sb-home-pinned-open${activeView === "viewer" && activeFile?.path === homeHtmlPath ? " active" : ""}`}
+                  title={`Open ${homeHtmlPath}`}
+                  onClick={() => {
+                    const name = homeHtmlPath.split("/").pop() || homeHtmlPath;
+                    void selectFile({ path: homeHtmlPath, name, isDir: false, ext: "html" });
+                  }}
+                >
+                  <LayoutGrid size={15} style={{ color: "var(--sb-accent)", flexShrink: 0 }} />
+                  <span className="sb-tree-label">
+                    {(homeHtmlPath.split("/").pop() || homeHtmlPath).replace(/\.html?$/i, "")}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  className="sb-icon-btn sb-icon-btn-sm"
+                  aria-label="New dashboard"
+                  title="New dashboard"
+                  onClick={() => setHtmlGalleryOpen(true)}
+                >
+                  <Sparkles size={13} />
+                </button>
+                <button
+                  type="button"
+                  className="sb-icon-btn sb-icon-btn-sm"
+                  aria-label="Remove pinned dashboard"
+                  title="Remove pinned dashboard"
+                  onClick={() => {
+                    setHomeDashboardPath(vault.path, null);
+                    setHomeHtmlPath(null);
+                  }}
+                >
+                  <X size={13} />
+                </button>
+              </div>
+            ) : homeDashboard ? (
               <div className="sb-home-pinned">
                 <button
                   type="button"
@@ -842,9 +895,9 @@ const WorkspaceShell: React.FC = () => {
                 <button
                   type="button"
                   className="sb-icon-btn sb-icon-btn-sm"
-                  aria-label="Change dashboard template"
-                  title="Change dashboard template"
-                  onClick={() => setShowVaultSettings(true, "dashboards")}
+                  aria-label="New dashboard"
+                  title="New dashboard"
+                  onClick={() => setHtmlGalleryOpen(true)}
                 >
                   <Sparkles size={13} />
                 </button>
@@ -865,11 +918,11 @@ const WorkspaceShell: React.FC = () => {
               <button
                 type="button"
                 className="sb-home-btn"
-                title="Create a dashboard for this vault"
-                onClick={() => setShowVaultSettings(true, "dashboards")}
+                title="Create an HTML dashboard for this vault"
+                onClick={() => setHtmlGalleryOpen(true)}
               >
-                <LayoutGrid size={15} />
-                <span>Create dashboard</span>
+                <Home size={15} />
+                <span>Set a home</span>
               </button>
             )}
           </div>
@@ -1127,16 +1180,6 @@ const WorkspaceShell: React.FC = () => {
           <div className="sb-topbar-pill" style={{ position: "relative" }}>
             <button
               type="button"
-              className={`sb-icon-btn sb-icon-btn-sm${rightPanelOpen ? " active" : ""}`}
-              onClick={() => setRightPanelOpen((o) => !o)}
-              title={`Activity (${shortcuts.toggleActivity})`}
-              aria-label="Activity"
-              aria-pressed={rightPanelOpen}
-            >
-              <Clock size={15} />
-            </button>
-            <button
-              type="button"
               className={`sb-icon-btn sb-icon-btn-sm${activeView === "graph" ? " active" : ""}`}
               onClick={() => setActiveView(activeView === "graph" ? "editor" : "graph")}
               title={`Knowledge Graph (${shortcuts.graph})`}
@@ -1187,7 +1230,7 @@ const WorkspaceShell: React.FC = () => {
                 setShowVaultSettings(true, "trash");
               }}
               onOpenGraph={() => setActiveView("graph")}
-              onOpenDashboards={() => setShowVaultSettings(true, "dashboards")}
+              onOpenDashboards={() => setHtmlGalleryOpen(true)}
               onRestored={refreshTree}
             />
           )}
@@ -1195,6 +1238,16 @@ const WorkspaceShell: React.FC = () => {
 
         {statusMessage && <footer className="sb-statusbar">{statusMessage}</footer>}
       </main>
+
+      <HtmlDashboardGalleryModal
+        open={htmlGalleryOpen}
+        onClose={() => setHtmlGalleryOpen(false)}
+        onCreated={(_relPath, targetFolder) => {
+          if (targetFolder) {
+            setExpanded((prev) => ({ ...prev, [targetFolder]: true }));
+          }
+        }}
+      />
 
       <CommandPalette
         open={paletteOpen}

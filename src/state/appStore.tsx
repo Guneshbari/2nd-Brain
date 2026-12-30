@@ -262,7 +262,7 @@ export const AppStateProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       prev.some((t) => t.path === entry.path) ? prev : [...prev, entry]
     );
     const ext = (entry.ext || entry.path.split(".").pop() || "").toLowerCase();
-    if (["docx", "xlsx", "mp3", "wav", "ogg", "csv"].includes(ext)) {
+    if (["docx", "xlsx", "mp3", "wav", "ogg", "csv", "html", "htm"].includes(ext)) {
       setActiveView("viewer");
       return;
     }

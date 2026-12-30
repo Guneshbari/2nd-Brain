@@ -663,6 +663,46 @@ export const XlsxView: React.FC<{ path: string; text?: string | null; sheets?: P
 export { GraphView } from "./GraphView";
 export type { GraphColorMode, GraphShape as GraphLayoutMode } from "./GraphView";
 
+const HtmlDashboardView: React.FC<{ path: string }> = ({ path }) => {
+  const { vault } = useAppState();
+  const [html, setHtml] = useState<string>("");
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setError(null);
+    ipc
+      .readNote(path, vault?.epoch ?? null)
+      .then((content) => {
+        if (!cancelled) setHtml(typeof content === "string" ? content : "");
+      })
+      .catch((err) => {
+        if (!cancelled) setError(String(err));
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [path, vault?.epoch]);
+
+  if (error) {
+    return (
+      <div style={{ padding: 24, color: "var(--sb-danger)" }}>
+        Failed to load HTML dashboard: {error}
+      </div>
+    );
+  }
+  return (
+    <div style={{ width: "100%", height: "100%", display: "flex", flexDirection: "column" }}>
+      <iframe
+        title={path}
+        srcDoc={html}
+        sandbox="allow-scripts"
+        style={{ width: "100%", flex: 1, border: 0, background: "#ffffff" }}
+      />
+    </div>
+  );
+};
+
 export const DocumentViewer: React.FC<{ path?: string }> = ({ path }) => {
   const { activeFile } = useAppState();
   const targetPath = path ?? activeFile?.path ?? null;
@@ -670,6 +710,9 @@ export const DocumentViewer: React.FC<{ path?: string }> = ({ path }) => {
   if (!targetPath) return <div style={{ padding: 24, opacity: 0.7 }}>No document selected.</div>;
 
   const lower = targetPath.toLowerCase();
+  if (lower.endsWith(".html") || lower.endsWith(".htm")) {
+    return <HtmlDashboardView path={targetPath} />;
+  }
   if (lower.endsWith(".csv") || lower.endsWith(".tsv")) {
     return <CsvView path={targetPath} />;
   }
