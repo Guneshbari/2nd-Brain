@@ -13,6 +13,7 @@ import {
   FolderOpen,
   FolderPlus,
   Home,
+  LayoutGrid,
   Network,
   PanelLeft,
   PanelRight,
@@ -20,6 +21,7 @@ import {
   Plus,
   Search,
   Settings,
+  Sparkles,
   Trash2,
   User,
   X,
@@ -861,17 +863,49 @@ const WorkspaceShell: React.FC = () => {
               <button
                 type="button"
                 className="sb-home-btn"
-                onClick={() => {
-                  if (activeFile) setHomeNote(activeFile.path);
-                  else setPickingHome((p) => !p);
-                }}
+                onClick={() => setPickingHome((p) => !p)}
               >
-                <Home size={13} />
+                <Home size={15} />
                 <span>Set a home</span>
               </button>
             )}
             {pickingHome && !homeNotePath && (
               <div className="sb-home-picker">
+                <button
+                  type="button"
+                  className="sb-tree-row sb-home-picker-primary"
+                  onClick={() => {
+                    setPickingHome(false);
+                    setShowVaultSettings(true, "dashboards");
+                  }}
+                >
+                  <LayoutGrid size={15} style={{ flexShrink: 0 }} />
+                  <span className="sb-tree-label">Create dashboard</span>
+                </button>
+                <button
+                  type="button"
+                  className="sb-tree-row"
+                  onClick={() => {
+                    setPickingHome(false);
+                    setActiveView("dashboard");
+                  }}
+                >
+                  <Sparkles size={15} style={{ flexShrink: 0 }} />
+                  <span className="sb-tree-label">Open dashboard view</span>
+                </button>
+                {activeFile && (
+                  <button
+                    type="button"
+                    className="sb-tree-row"
+                    onClick={() => setHomeNote(activeFile.path)}
+                  >
+                    <Home size={15} style={{ flexShrink: 0 }} />
+                    <span className="sb-tree-label">Pin current note</span>
+                  </button>
+                )}
+                {noteEntries.length > 0 && (
+                  <div className="sb-home-picker-divider" />
+                )}
                 {noteEntries.length === 0 ? (
                   <div style={{ fontSize: 12.5, color: "var(--sb-muted)", padding: "6px 8px" }}>
                     No notes yet.
