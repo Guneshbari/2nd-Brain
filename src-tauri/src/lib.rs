@@ -1,3 +1,4 @@
+pub mod ai_runtime;
 pub mod attachments;
 pub mod clipboard;
 pub mod commands;
