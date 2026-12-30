@@ -9,6 +9,7 @@ pub mod extract;
 pub mod folder_safety;
 pub mod index;
 pub mod keychain;
+pub mod knowledge_api;
 pub mod nav_guard;
 pub mod note_id_sync;
 pub mod notefile;
