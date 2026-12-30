@@ -6,6 +6,7 @@ import {
   DASHBOARD_TEMPLATES,
   sanitizeDashboardFileName,
   setHomeDashboardPath,
+  templateThumbnailUrl,
   templateUrl,
   type DashboardTemplateCategory,
   type DashboardTemplateDef,
@@ -19,72 +20,14 @@ interface HtmlDashboardGalleryModalProps {
   onCreated?: (relPath: string, folder: string) => void | Promise<void>;
 }
 
-const TemplateMiniPreview: React.FC<{ template: DashboardTemplateDef }> = ({ template }) => {
-  const cardBg = template.isDark ? "rgba(255,255,255,0.06)" : "rgba(15,23,42,0.05)";
-  const lineBg = template.isDark ? "rgba(255,255,255,0.16)" : "rgba(15,23,42,0.14)";
-  return (
-    <div className="sb-dash-thumb" style={{ background: template.surface }}>
-      <div className="sb-dash-thumb-row">
-        {[template.accent, template.secondary, template.accent, template.secondary].map((c, i) => (
-          <div key={i} className="sb-dash-thumb-kpi" style={{ background: cardBg }}>
-            <span className="sb-dash-thumb-dot" style={{ background: c }} />
-            <span className="sb-dash-thumb-line" style={{ background: lineBg }} />
-          </div>
-        ))}
-      </div>
-      <div className="sb-dash-thumb-main" style={{ background: cardBg }}>
-        <svg viewBox="0 0 120 48" style={{ flex: 1, height: "100%" }} aria-hidden="true">
-          <path
-            d="M4 38 L22 28 L42 32 L62 18 L82 22 L102 10 L116 14 L116 44 L4 44 Z"
-            fill={template.accent}
-            fillOpacity="0.22"
-          />
-          <polyline
-            points="4,38 22,28 42,32 62,18 82,22 102,10 116,14"
-            fill="none"
-            stroke={template.accent}
-            strokeWidth="2.5"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-          />
-          <polyline
-            points="4,41 22,35 42,30 62,27 82,29 102,18 116,21"
-            fill="none"
-            stroke={template.secondary}
-            strokeWidth="1.8"
-            strokeLinecap="round"
-            strokeLinejoin="round"
-            opacity="0.85"
-          />
-        </svg>
-        <svg viewBox="0 0 44 44" style={{ width: 40, height: 40, flexShrink: 0 }} aria-hidden="true">
-          <circle cx="22" cy="22" r="14" fill="none" stroke={lineBg} strokeWidth="6" />
-          <circle
-            cx="22"
-            cy="22"
-            r="14"
-            fill="none"
-            stroke={template.accent}
-            strokeWidth="6"
-            strokeDasharray="48 88"
-            transform="rotate(-90 22 22)"
-          />
-          <circle
-            cx="22"
-            cy="22"
-            r="14"
-            fill="none"
-            stroke={template.secondary}
-            strokeWidth="6"
-            strokeDasharray="24 88"
-            strokeDashoffset="-48"
-            transform="rotate(-90 22 22)"
-          />
-        </svg>
-      </div>
-    </div>
-  );
-};
+const TemplateMiniPreview: React.FC<{ template: DashboardTemplateDef }> = ({ template }) => (
+  <img
+    src={templateThumbnailUrl(template)}
+    alt={`${template.name} preview`}
+    className="sb-dash-thumb-img"
+    loading="lazy"
+  />
+);
 
 export const HtmlDashboardGalleryModal: React.FC<HtmlDashboardGalleryModalProps> = ({
   open,

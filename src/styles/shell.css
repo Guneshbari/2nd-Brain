@@ -2529,6 +2529,15 @@ input.sb-input,
   overflow: hidden;
 }
 
+.sb-dash-thumb-img {
+  width: 100%;
+  height: 148px;
+  object-fit: cover;
+  object-position: top center;
+  display: block;
+  background: var(--sb-surface-2);
+}
+
 .sb-dash-thumb-row {
   display: grid;
   grid-template-columns: repeat(4, minmax(0, 1fr));

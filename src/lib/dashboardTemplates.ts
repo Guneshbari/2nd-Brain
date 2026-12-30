@@ -354,6 +354,10 @@ export function templateUrl(template: DashboardTemplateDef): string {
   return `/dashboard-templates/${template.file}`;
 }
 
+export function templateThumbnailUrl(template: DashboardTemplateDef): string {
+  return `/dashboard-thumbnails/${template.file.replace(/\.html?$/i, ".webp")}`;
+}
+
 export function sanitizeDashboardFileName(name: string): string {
   const cleaned = name
     .replace(/\.html?$/i, "")
