@@ -68,7 +68,7 @@ const DialogFrame: React.FC<DialogFrameProps> = ({ title, onClose, wide = false,
             aria-label="Close"
             title="Close"
           >
-            <X size={16} />
+            <X size={19} />
           </button>
         </div>
         <div className={wide ? "sb-dialog-body-wide" : "sb-dialog-body"}>{children}</div>
@@ -86,8 +86,15 @@ function formatBytes(bytes: number | undefined): string {
 
 import {
   ACCENT_PRESETS,
+  EDITOR_FONT_MAX,
+  EDITOR_FONT_MIN,
+  EDITOR_FONT_OPTIONS,
+  UI_FONT_MAX,
+  UI_FONT_MIN,
+  UI_FONT_OPTIONS,
   type EditorFontId,
   type FontScaleId,
+  type UiFontId,
 } from "../lib/themePrefs";
 import {
   BUILT_IN_DASHBOARDS,
@@ -166,7 +173,7 @@ export const AccountSettingsDialog: React.FC = () => {
             className={`sb-settings-tab${tab === id ? " active" : ""}`}
             onClick={() => setTab(id)}
           >
-            <Icon size={14} />
+            <Icon size={17} />
             <span>{label}</span>
           </button>
         ))}
@@ -316,8 +323,15 @@ const ThemeModeSelector: React.FC<{
 
 const ThemeCustomizer: React.FC = () => {
   const { themeMode, setThemeMode, themePrefs, setThemePrefs, resetThemePrefs } = useAppState();
+  const uiFontObj =
+    UI_FONT_OPTIONS.find((f) => f.id === themePrefs.uiFont) ?? UI_FONT_OPTIONS[1];
+  const editorFontObj =
+    EDITOR_FONT_OPTIONS.find((f) => f.id === themePrefs.editorFont) ?? EDITOR_FONT_OPTIONS[0];
+  const fontScaleFor = (px: number): FontScaleId =>
+    px <= 14 ? "compact" : px >= 18 ? "large" : "comfortable";
+
   return (
-    <div className="sb-settings-stack" style={{ gap: 20 }}>
+    <div className="sb-settings-stack" style={{ gap: 22 }}>
       <div>
         <span className="sb-field-label">Mode</span>
         <p className="sb-settings-help">Follow your OS theme or pin Light or Dark mode.</p>
@@ -343,55 +357,137 @@ const ThemeCustomizer: React.FC = () => {
         </div>
       </div>
 
-      <div>
-        <span className="sb-field-label">Interface font size</span>
-        <div className="sb-theme-group" role="group" aria-label="Font size">
-          {(
-            [
-              { id: "compact", label: "Compact" },
-              { id: "comfortable", label: "Comfortable" },
-              { id: "large", label: "Large" },
-            ] as Array<{ id: FontScaleId; label: string }>
-          ).map((opt) => (
+      <div className="sb-font-control-group">
+        <div className="sb-font-control-head">
+          <span className="sb-field-label" style={{ margin: 0 }}>
+            Interface font size
+          </span>
+          <span className="sb-font-px-badge">{themePrefs.uiFontSize}px</span>
+        </div>
+        <div className="sb-font-slider-row">
+          <span className="sb-font-slider-bound">{UI_FONT_MIN}px</span>
+          <input
+            type="range"
+            className="sb-range"
+            aria-label="Interface font size in pixels"
+            min={UI_FONT_MIN}
+            max={UI_FONT_MAX}
+            step={1}
+            value={themePrefs.uiFontSize}
+            onChange={(e) => {
+              const px = Number(e.target.value);
+              setThemePrefs({ ...themePrefs, uiFontSize: px, fontScale: fontScaleFor(px) });
+            }}
+          />
+          <span className="sb-font-slider-bound">{UI_FONT_MAX}px</span>
+        </div>
+        <div className="sb-theme-group" role="group" aria-label="Interface font size presets">
+          {[14, 16, 18, 20].map((px) => (
             <button
-              key={opt.id}
+              key={px}
               type="button"
-              className={`sb-btn${themePrefs.fontScale === opt.id ? " sb-btn-primary" : ""}`}
-              aria-pressed={themePrefs.fontScale === opt.id}
-              onClick={() => setThemePrefs({ ...themePrefs, fontScale: opt.id })}
+              className={`sb-btn${themePrefs.uiFontSize === px ? " sb-btn-primary" : ""}`}
+              aria-pressed={themePrefs.uiFontSize === px}
+              onClick={() =>
+                setThemePrefs({ ...themePrefs, uiFontSize: px, fontScale: fontScaleFor(px) })
+              }
             >
-              {opt.label}
+              {px}px
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="sb-font-control-group">
+        <div className="sb-font-control-head">
+          <span className="sb-field-label" style={{ margin: 0 }}>
+            Editor font size
+          </span>
+          <span className="sb-font-px-badge">{themePrefs.editorFontSize}px</span>
+        </div>
+        <div className="sb-font-slider-row">
+          <span className="sb-font-slider-bound">{EDITOR_FONT_MIN}px</span>
+          <input
+            type="range"
+            className="sb-range"
+            aria-label="Editor font size in pixels"
+            min={EDITOR_FONT_MIN}
+            max={EDITOR_FONT_MAX}
+            step={1}
+            value={themePrefs.editorFontSize}
+            onChange={(e) =>
+              setThemePrefs({ ...themePrefs, editorFontSize: Number(e.target.value) })
+            }
+          />
+          <span className="sb-font-slider-bound">{EDITOR_FONT_MAX}px</span>
+        </div>
+        <div className="sb-theme-group" role="group" aria-label="Editor font size presets">
+          {[15, 17, 19, 22].map((px) => (
+            <button
+              key={px}
+              type="button"
+              className={`sb-btn${themePrefs.editorFontSize === px ? " sb-btn-primary" : ""}`}
+              aria-pressed={themePrefs.editorFontSize === px}
+              onClick={() => setThemePrefs({ ...themePrefs, editorFontSize: px })}
+            >
+              {px}px
             </button>
           ))}
         </div>
       </div>
 
       <div>
-        <span className="sb-field-label">Editor font family</span>
-        <div className="sb-theme-group" role="group" aria-label="Editor font">
-          {(
-            [
-              { id: "sans", label: "Sans" },
-              { id: "serif", label: "Serif" },
-              { id: "mono", label: "Monospace" },
-            ] as Array<{ id: EditorFontId; label: string }>
-          ).map((opt) => (
+        <span className="sb-field-label">Interface font</span>
+        <div className="sb-font-picker-grid" role="group" aria-label="Interface font family">
+          {UI_FONT_OPTIONS.map((opt) => (
             <button
               key={opt.id}
               type="button"
-              className={`sb-btn${themePrefs.editorFont === opt.id ? " sb-btn-primary" : ""}`}
-              aria-pressed={themePrefs.editorFont === opt.id}
-              onClick={() => setThemePrefs({ ...themePrefs, editorFont: opt.id })}
+              className={`sb-font-option${themePrefs.uiFont === opt.id ? " active" : ""}`}
+              style={{ fontFamily: opt.stack }}
+              aria-pressed={themePrefs.uiFont === opt.id}
+              onClick={() => setThemePrefs({ ...themePrefs, uiFont: opt.id as UiFontId })}
             >
-              {opt.label}
+              <span>{opt.label}</span>
+              <span className="sb-font-option-sample">Aa Bb 123</span>
             </button>
           ))}
+        </div>
+      </div>
+
+      <div>
+        <span className="sb-field-label">Editor font</span>
+        <div className="sb-font-picker-grid" role="group" aria-label="Editor font family">
+          {EDITOR_FONT_OPTIONS.map((opt) => (
+            <button
+              key={opt.id}
+              type="button"
+              className={`sb-font-option${themePrefs.editorFont === opt.id ? " active" : ""}`}
+              style={{ fontFamily: opt.stack }}
+              aria-pressed={themePrefs.editorFont === opt.id}
+              onClick={() =>
+                setThemePrefs({ ...themePrefs, editorFont: opt.id as EditorFontId })
+              }
+            >
+              <span>{opt.label}</span>
+              <span className="sb-font-option-sample">Aa Bb 123</span>
+            </button>
+          ))}
+        </div>
+        <div
+          className="sb-font-live-preview"
+          style={{
+            fontFamily: editorFontObj.id === "sans" ? uiFontObj.stack : editorFontObj.stack,
+            fontSize: `${themePrefs.editorFontSize}px`,
+          }}
+        >
+          The quick brown fox jumps over the lazy dog — 2nd Brain notes ({themePrefs.editorFontSize}px)
         </div>
       </div>
 
       <div>
         <button type="button" className="sb-btn" onClick={resetThemePrefs}>
-          <RefreshCw size={13} /> Reset theme defaults
+          <RefreshCw size={15} /> Reset theme defaults
         </button>
       </div>
     </div>
@@ -708,7 +804,7 @@ export const VaultSettingsDialog: React.FC = () => {
             className={`sb-settings-tab${tab === id ? " active" : ""}`}
             onClick={() => setTab(id)}
           >
-            <Icon size={14} />
+            <Icon size={17} />
             <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
               {label}
             </span>
@@ -752,7 +848,7 @@ export const VaultSettingsDialog: React.FC = () => {
                         })
                       }
                     >
-                      <Icon size={15} />
+                      <Icon size={18} />
                     </button>
                   );
                 })}

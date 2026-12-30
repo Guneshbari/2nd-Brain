@@ -452,6 +452,8 @@ const WorkspaceShell: React.FC = () => {
       const isRenaming = renamingPath === node.path;
       if (node.isDir) {
         const isOpen = !!expanded[node.path];
+        const isActiveFolder =
+          !!activeFile?.path && activeFile.path.startsWith(`${node.path}/`);
         const color = FOLDER_COLORS[(depth + idx) % FOLDER_COLORS.length];
         return (
           <React.Fragment key={node.path}>
@@ -480,20 +482,20 @@ const WorkspaceShell: React.FC = () => {
                 <>
                   <button
                     type="button"
-                    className="sb-tree-row"
+                    className={`sb-tree-row${isActiveFolder ? " active-folder" : ""}`}
                     style={{ paddingLeft: padLeft }}
                     onClick={() => toggleFolder(node.path)}
                     title={node.path}
                   >
                     {isOpen ? (
-                      <ChevronDown size={13} style={{ flexShrink: 0, opacity: 0.55 }} />
+                      <ChevronDown size={15} style={{ flexShrink: 0, opacity: isActiveFolder ? 0.9 : 0.6 }} />
                     ) : (
-                      <ChevronRight size={13} style={{ flexShrink: 0, opacity: 0.55 }} />
+                      <ChevronRight size={15} style={{ flexShrink: 0, opacity: isActiveFolder ? 0.9 : 0.6 }} />
                     )}
                     {isOpen ? (
-                      <FolderOpen size={14} style={{ flexShrink: 0, color }} />
+                      <FolderOpen size={17} style={{ flexShrink: 0, color }} />
                     ) : (
-                      <Folder size={14} style={{ flexShrink: 0, color }} />
+                      <Folder size={17} style={{ flexShrink: 0, color }} />
                     )}
                     <span className="sb-tree-label">{node.name}</span>
                   </button>
@@ -508,7 +510,7 @@ const WorkspaceShell: React.FC = () => {
                         startCreate("note", node.path);
                       }}
                     >
-                      <FilePlus size={12} />
+                      <FilePlus size={14} />
                     </button>
                     <button
                       type="button"
@@ -520,7 +522,7 @@ const WorkspaceShell: React.FC = () => {
                         startCreate("folder", node.path);
                       }}
                     >
-                      <FolderPlus size={12} />
+                      <FolderPlus size={14} />
                     </button>
                     <button
                       type="button"
@@ -533,7 +535,7 @@ const WorkspaceShell: React.FC = () => {
                         setRenameDraft(node.name);
                       }}
                     >
-                      <Pencil size={12} />
+                      <Pencil size={14} />
                     </button>
                     <button
                       type="button"
@@ -545,7 +547,7 @@ const WorkspaceShell: React.FC = () => {
                         void handleDeleteSingle(node.path, true);
                       }}
                     >
-                      <Trash2 size={12} />
+                      <Trash2 size={14} />
                     </button>
                   </div>
                 </>

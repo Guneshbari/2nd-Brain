@@ -15,8 +15,8 @@
         "title": "2nd Brain",
         "width": 1280,
         "height": 840,
-        "minWidth": 800,
-        "minHeight": 600
+        "minWidth": 480,
+        "minHeight": 400
       }
     ],
     "security": {

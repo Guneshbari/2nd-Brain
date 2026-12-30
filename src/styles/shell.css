@@ -52,13 +52,13 @@
   --sb-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji", monospace;
 
   /* Type scale */
-  --sb-text-xs: 12.5px;
-  --sb-text-sm: 14px;
-  --sb-text-base: 15px;
-  --sb-text-md: 16.5px;
-  --sb-text-lg: 20px;
-  --sb-text-xl: 25px;
-  --sb-text-title: 38px;
+  --sb-text-xs: 13px;
+  --sb-text-sm: 14.5px;
+  --sb-text-base: 16px;
+  --sb-text-md: 17.5px;
+  --sb-text-lg: 21px;
+  --sb-text-xl: 26px;
+  --sb-text-title: 40px;
 
   /* Spacing scale */
   --sb-sp-1: 4px;
@@ -89,8 +89,8 @@
   --sb-normal: 180ms;
 
   /* Layout dimensions */
-  --sb-sidebar-w: 272px;
-  --sb-topbar-h: 48px;
+  --sb-sidebar-w: 288px;
+  --sb-topbar-h: 52px;
   --sb-editor-max: 780px;
 
   /* Backward-compat alias for legacy token references */
@@ -153,7 +153,9 @@ body,
 #root {
   margin: 0;
   padding: 0;
+  width: 100%;
   height: 100%;
+  overflow: hidden;
   background: var(--sb-main);
   color: var(--sb-text);
   font-family: var(--sb-font);
@@ -217,9 +219,9 @@ select:focus-visible,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 13px;
+  gap: 7px;
+  height: 38px;
+  padding: 0 15px;
   border-radius: var(--sb-r-md);
   border: 1px solid var(--sb-border-strong);
   background: var(--sb-surface);
@@ -316,8 +318,8 @@ input.sb-input,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 28px;
-  height: 28px;
+  width: 34px;
+  height: 34px;
   border-radius: var(--sb-r-sm);
   border: none;
   background: transparent;
@@ -337,25 +339,26 @@ input.sb-input,
 .sb-icon-btn.active {
   background: var(--sb-active);
   color: var(--sb-accent-text);
+  font-weight: 700;
 }
 
 .sb-icon-btn-sm {
-  width: 24px;
-  height: 24px;
+  width: 28px;
+  height: 28px;
 }
 
 .sb-icon-actions {
   display: flex;
   align-items: center;
-  gap: 2px;
+  gap: 3px;
 }
 
 /* ================= Application Shell ================= */
 
 .sb-shell {
   display: flex;
-  height: 100vh;
-  width: 100vw;
+  height: 100%;
+  width: 100%;
   overflow: hidden;
   background: var(--sb-main);
   color: var(--sb-text);
@@ -555,10 +558,10 @@ input.sb-input,
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  width: 24px;
-  height: 24px;
-  min-width: 24px;
-  min-height: 24px;
+  width: 26px;
+  height: 26px;
+  min-width: 26px;
+  min-height: 26px;
   border: 0;
   border-radius: var(--sb-r-xs);
   background: transparent;
@@ -614,15 +617,15 @@ input.sb-input,
 .sb-tree-row {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 9px;
   width: 100%;
-  height: 31px;
-  padding: 0 8px;
+  height: 36px;
+  padding: 0 10px;
   border-radius: var(--sb-r-sm);
   border: none;
   background: transparent;
   color: var(--sb-text-dim);
-  font-size: 14.5px;
+  font-size: var(--sb-text-base);
   text-align: left;
   cursor: pointer;
   white-space: nowrap;
@@ -639,8 +642,16 @@ input.sb-input,
 
 .sb-tree-row.active {
   background: var(--sb-active);
-  color: var(--sb-accent-text);
-  font-weight: 500;
+  color: var(--sb-text);
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 var(--sb-accent);
+}
+
+.sb-tree-row.active-folder {
+  background: var(--sb-active-neutral);
+  color: var(--sb-text);
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 var(--sb-accent);
 }
 
 .sb-tree-label {
@@ -780,7 +791,7 @@ input.sb-input,
   background: var(--sb-surface);
   border-color: var(--sb-border);
   color: var(--sb-text);
-  font-weight: 500;
+  font-weight: 700;
 }
 
 .sb-tab-close {
@@ -1653,10 +1664,10 @@ input.sb-input,
 
 .sb-dialog-close {
   flex: none;
-  width: 28px;
-  height: 28px;
-  min-width: 28px;
-  min-height: 28px;
+  width: 36px;
+  height: 36px;
+  min-width: 36px;
+  min-height: 36px;
   position: relative;
   z-index: 5;
   color: var(--sb-text-dim);
@@ -1755,6 +1766,7 @@ input.sb-input,
 .sb-palette-item.active {
   background: var(--sb-active);
   color: var(--sb-text);
+  font-weight: 700;
 }
 
 .sb-palette-footer {
@@ -2318,10 +2330,10 @@ input.sb-input,
 /* ================= Tabbed Settings Dialogs (Large Fixed Size) ================= */
 
 .sb-dialog-wide {
-  width: min(1060px, calc(100vw - 48px));
-  height: min(740px, calc(100vh - 48px));
-  max-width: min(1060px, calc(100vw - 48px));
-  max-height: min(740px, calc(100vh - 48px));
+  width: min(1060px, calc(100% - 32px));
+  height: min(760px, calc(100% - 32px));
+  max-width: min(1060px, calc(100% - 32px));
+  max-height: min(760px, calc(100% - 32px));
 }
 
 .sb-dialog-body-wide {
@@ -2345,14 +2357,14 @@ input.sb-input,
 .sb-settings-tab {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 11px;
   width: 100%;
-  padding: 10px 12px;
+  padding: 12px 14px;
   border: 0;
   border-radius: var(--sb-r-md);
   background: transparent;
   color: var(--sb-text-dim);
-  font-size: 15px;
+  font-size: var(--sb-text-base);
   font-weight: 500;
   cursor: pointer;
   text-align: left;
@@ -2367,11 +2379,109 @@ input.sb-input,
 .sb-settings-tab.active {
   background: var(--sb-active);
   color: var(--sb-text);
+  font-weight: 700;
+  box-shadow: inset 3px 0 0 var(--sb-accent);
 }
 
 .sb-settings-pane {
   padding: 28px 36px;
   overflow-y: auto;
+}
+
+.sb-font-control-group {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.sb-font-control-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.sb-font-px-badge {
+  font-family: var(--sb-font-mono);
+  font-size: var(--sb-text-sm);
+  font-weight: 700;
+  color: var(--sb-accent-text);
+  background: var(--sb-accent-soft);
+  padding: 2px 9px;
+  border-radius: var(--sb-r-pill);
+}
+
+.sb-font-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.sb-font-slider-bound {
+  font-family: var(--sb-font-mono);
+  font-size: var(--sb-text-xs);
+  color: var(--sb-muted);
+  min-width: 34px;
+}
+
+.sb-range {
+  flex: 1;
+  accent-color: var(--sb-accent);
+  height: 6px;
+  cursor: pointer;
+}
+
+.sb-font-picker-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(175px, 1fr));
+  gap: 8px;
+}
+
+.sb-font-option {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 2px;
+  padding: 10px 12px;
+  border-radius: var(--sb-r-md);
+  border: 1px solid var(--sb-border-strong);
+  background: var(--sb-surface);
+  color: var(--sb-text-dim);
+  font-size: var(--sb-text-sm);
+  font-weight: 500;
+  cursor: pointer;
+  text-align: left;
+  transition: background var(--sb-fast) var(--sb-ease),
+    border-color var(--sb-fast) var(--sb-ease),
+    color var(--sb-fast) var(--sb-ease);
+}
+
+.sb-font-option:hover {
+  background: var(--sb-surface-2);
+  color: var(--sb-text);
+}
+
+.sb-font-option.active {
+  background: var(--sb-active);
+  border-color: var(--sb-accent);
+  color: var(--sb-text);
+  font-weight: 700;
+}
+
+.sb-font-option-sample {
+  font-size: var(--sb-text-xs);
+  color: var(--sb-muted);
+  font-weight: 400;
+}
+
+.sb-font-live-preview {
+  margin-top: 10px;
+  padding: 12px 14px;
+  border-radius: var(--sb-r-md);
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface-2);
+  color: var(--sb-text);
+  line-height: 1.5;
 }
 
 .sb-settings-heading {
