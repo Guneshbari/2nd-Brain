@@ -836,7 +836,7 @@ const WorkspaceShell: React.FC = () => {
                   title={`Open ${homeDashboard.name} dashboard`}
                   onClick={() => setActiveView("dashboard")}
                 >
-                  <LayoutGrid size={15} style={{ color: homeDashboard.accent, flexShrink: 0 }} />
+                  <LayoutGrid size={15} style={{ color: "var(--sb-accent)", flexShrink: 0 }} />
                   <span className="sb-tree-label">{homeDashboard.name}</span>
                 </button>
                 <button

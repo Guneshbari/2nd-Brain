@@ -10,6 +10,7 @@ const mockState = {
   selectFile: vi.fn(),
   createNoteInVault: vi.fn(),
   refreshTree,
+  setActiveView: vi.fn(),
   setShowVaultSettings: vi.fn(),
 };
 

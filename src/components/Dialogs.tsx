@@ -1094,7 +1094,7 @@ export const VaultSettingsDialog: React.FC = () => {
                   <DashboardThumbnail dash={d} />
                   <div className="sb-dash-tile-label">
                     <strong>{d.name}</strong>
-                    <span>{d.category}</span>
+                    <span>{d.useCase}</span>
                   </div>
                   <div className="sb-dash-tile-overlay">
                     <button
