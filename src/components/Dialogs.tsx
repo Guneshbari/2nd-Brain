@@ -694,19 +694,20 @@ export const VaultSettingsDialog: React.FC = () => {
       title={vault?.name || "Vault Settings"}
       onClose={() => setShowVaultSettings(false)}
       wide
+      tabbed
     >
-      <nav className="sb-settings-rail" aria-label="Vault settings sections">
+      <nav className="sb-pref-tabs" role="tablist" aria-label="Vault settings sections">
         {tabs.map(({ id, label, Icon }) => (
           <button
             key={id}
             type="button"
-            className={`sb-settings-tab${tab === id ? " active" : ""}`}
+            role="tab"
+            aria-selected={tab === id}
+            className={`sb-pref-tab${tab === id ? " active" : ""}`}
             onClick={() => setTab(id)}
           >
-            <Icon size={17} />
-            <span style={{ flex: 1, minWidth: 0, overflow: "hidden", textOverflow: "ellipsis" }}>
-              {label}
-            </span>
+            <Icon size={16} />
+            <span>{label}</span>
           </button>
         ))}
       </nav>

@@ -4602,11 +4602,12 @@ input.sb-input,
   flex: none;
   display: flex;
   align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
   gap: 6px;
   padding: 10px 24px;
   border-bottom: 1px solid var(--sb-divider);
   background: var(--sb-sidebar);
-  overflow-x: auto;
 }
 
 .sb-pref-tab {
