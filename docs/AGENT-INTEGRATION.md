@@ -24,4 +24,10 @@ Connect any compatible external agent to 2nd Brain via MCP stdio (`secondbrain-m
 
 Install `skills/2nd-brain/SKILL.md` into your agent's supported skill directory (`.agents/skills/2nd-brain/SKILL.md` or `.claude/skills/2nd-brain/SKILL.md`).
 
+## Native Setup, Optimizer & Operator Handoffs
+
+- **Setup** initializes structured local vault folders/guides (`setup-state.json` resumable state, explicit conflict handling, Trash-backed overwrites).
+- **Optimizer** runs 10 deterministic audit frameworks locally and gates safe fixes behind explicit user approval.
+- **Operators** execute deterministic local workflows while the desktop app is open and expose copyable **Handoff spec** prompts so external agents (Claude, Codex, Antigravity, Gemini CLI) can perform any reasoning or edits externally.
+
 No API keys, consumer OAuth tokens, or cloud services are required by 2nd Brain.

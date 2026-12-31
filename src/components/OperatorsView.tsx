@@ -12,6 +12,7 @@ interface OperatorRecord {
   instructions: string;
   prompt: string;
   cadence: string;
+  cronExpr?: string | null;
   enabled: boolean;
   permissionMode: string;
   allowedFolders: string[];
@@ -43,6 +44,7 @@ export const OperatorsView: React.FC = () => {
   const [runs, setRuns] = useState<OperatorRunRecord[]>([]);
   const [showCreate, setShowCreate] = useState(false);
   const [promptPreview, setPromptPreview] = useState<OperatorRecord | null>(null);
+  const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<{ text: string; ok: boolean } | null>(null);
 
   const [name, setName] = useState("Daily Knowledge Briefing");
@@ -56,12 +58,16 @@ export const OperatorsView: React.FC = () => {
 
   const loadAll = async () => {
     if (!vault) return;
-    const [ops, rs] = await Promise.all([
-      ipc.operatorList(epoch).catch(() => []),
-      ipc.operatorListRuns(null, 25, epoch).catch(() => []),
-    ]);
-    setOperators(Array.isArray(ops) ? (ops as OperatorRecord[]) : []);
-    setRuns(Array.isArray(rs) ? (rs as OperatorRunRecord[]) : []);
+    try {
+      const [ops, rs] = await Promise.all([
+        ipc.operatorList(epoch),
+        ipc.operatorListRuns(null, 25, epoch),
+      ]);
+      setOperators(Array.isArray(ops) ? (ops as OperatorRecord[]) : []);
+      setRuns(Array.isArray(rs) ? (rs as OperatorRunRecord[]) : []);
+    } catch (err) {
+      setNotice({ text: `Failed to load operators: ${String(err)}`, ok: false });
+    }
   };
 
   useEffect(() => {
@@ -100,7 +106,8 @@ export const OperatorsView: React.FC = () => {
   };
 
   const handleRunNow = async (op: OperatorRecord) => {
-    if (!vault) return;
+    if (!vault || busy) return;
+    setBusy(true);
     setNotice(null);
     try {
       const r = (await ipc.operatorRunNow(op.id, epoch)) as OperatorRunRecord;
@@ -116,9 +123,11 @@ export const OperatorsView: React.FC = () => {
         },
         vault.path
       );
-      setNotice({ text: r.summary || `Finished with status: ${r.status}`, ok: r.status === "succeeded" });
+      setNotice({ text: r.summary || r.error || `Finished with status: ${r.status}`, ok: r.status === "succeeded" });
     } catch (err) {
       setNotice({ text: String(err), ok: false });
+    } finally {
+      setBusy(false);
     }
   };
 
@@ -131,8 +140,9 @@ export const OperatorsView: React.FC = () => {
             Autonomous Knowledge Operators
           </h2>
           <p className="sb-page-subtitle">
-            Local-first recurring workflows with least-privilege permissions (read-only by default).
-            Scheduled jobs tick while 2nd Brain is open.
+            Deterministic local workflows with least-privilege permissions (read-only by default).
+            Schedules tick only while 2nd Brain is open (no OS daemon). Prompt previews provide
+            external-agent handoff specs — zero embedded LLM execution.
           </p>
         </div>
         <button type="button" className="sb-btn sb-btn-primary" onClick={() => setShowCreate((v) => !v)}>
@@ -234,44 +244,82 @@ export const OperatorsView: React.FC = () => {
               <div className="sb-update-card-head">
                 <strong>{op.name}</strong>
                 <span className="sb-dash-usecase-pill">Deterministic (local)</span>
-                <span className="sb-dash-usecase-pill">{op.cadence}</span>
+                <span className="sb-dash-usecase-pill">
+                  {op.cadence === "custom" && op.cronExpr ? `cron: ${op.cronExpr}` : op.cadence}
+                </span>
                 <span className="sb-dash-usecase-pill">{op.permissionMode}</span>
                 <span className="sb-dash-usecase-pill">{op.enabled ? "Active" : "Paused"}</span>
               </div>
               <p>{op.objective}</p>
+              <div className="sb-mono-path">
+                Last run: {op.lastRunMs ? `${new Date(op.lastRunMs).toLocaleString()} (${op.lastStatus ?? "unknown"})` : "Never"}
+                {" · "}
+                Next run: {op.enabled && op.nextRunMs ? new Date(op.nextRunMs).toLocaleString() : "Paused / unset"}
+              </div>
               <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                <button type="button" className="sb-btn sb-btn-primary" onClick={() => void handleRunNow(op)}>
+                <button type="button" className="sb-btn sb-btn-primary" disabled={busy} onClick={() => void handleRunNow(op)}>
                   <Play size={14} /> Run now
                 </button>
                 <button
                   type="button"
                   className="sb-btn"
+                  disabled={busy}
                   onClick={async () => {
-                    await ipc.operatorSetEnabled(op.id, !op.enabled, epoch);
-                    await loadAll();
+                    setBusy(true);
+                    try {
+                      await ipc.operatorSetEnabled(op.id, !op.enabled, epoch);
+                      await loadAll();
+                    } catch (err) {
+                      setNotice({ text: String(err), ok: false });
+                    } finally {
+                      setBusy(false);
+                    }
                   }}
                 >
                   {op.enabled ? <Pause size={14} /> : <Play size={14} />}
                   {op.enabled ? "Pause" : "Resume"}
                 </button>
                 <button type="button" className="sb-btn" onClick={() => setPromptPreview(promptPreview?.id === op.id ? null : op)}>
-                  Prompt
+                  Handoff spec
                 </button>
                 <button
                   type="button"
                   className="sb-btn sb-btn-danger"
+                  disabled={busy}
                   onClick={async () => {
-                    await ipc.operatorDelete(op.id, epoch);
-                    await loadAll();
+                    setBusy(true);
+                    try {
+                      await ipc.operatorDelete(op.id, epoch);
+                      await loadAll();
+                    } catch (err) {
+                      setNotice({ text: String(err), ok: false });
+                    } finally {
+                      setBusy(false);
+                    }
                   }}
                 >
                   <Trash2 size={14} /> Delete
                 </button>
               </div>
               {promptPreview?.id === op.id && (
-                <pre className="sb-mono-box" style={{ maxHeight: 200, overflow: "auto", margin: 0 }}>
-                  {op.prompt}
-                </pre>
+                <div className="sb-settings-stack">
+                  <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                    <span className="sb-section-label">External-Agent Handoff Specification</span>
+                    <button
+                      type="button"
+                      className="sb-btn"
+                      onClick={() => {
+                        void navigator.clipboard?.writeText(op.prompt);
+                        setNotice({ text: "Copied external-agent handoff spec to clipboard.", ok: true });
+                      }}
+                    >
+                      Copy handoff
+                    </button>
+                  </div>
+                  <pre className="sb-mono-box" style={{ maxHeight: 200, overflow: "auto", margin: 0 }}>
+                    {op.prompt}
+                  </pre>
+                </div>
               )}
             </div>
           ))}
@@ -287,9 +335,17 @@ export const OperatorsView: React.FC = () => {
             {runs.map((r) => (
               <div key={r.id} className="sb-settings-row">
                 <div style={{ minWidth: 0 }}>
-                  <div style={{ fontWeight: 600 }}>
-                    {r.summary || r.status}
+                  <div style={{ display: "flex", gap: 8, alignItems: "center", flexWrap: "wrap" }}>
+                    <span className="sb-dash-usecase-pill">{r.status}</span>
+                    <span style={{ fontWeight: 600 }}>
+                      {r.summary || r.error || r.status}
+                    </span>
                   </div>
+                  {r.error && r.summary && (
+                    <div className="sb-mono-path" style={{ color: "var(--sb-danger)" }}>
+                      Error: {r.error}
+                    </div>
+                  )}
                   <div className="sb-mono-path">
                     {new Date(r.startedMs).toLocaleString()} · reads {r.readsUsed} · writes {r.writesUsed}
                   </div>

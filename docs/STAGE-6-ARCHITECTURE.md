@@ -17,8 +17,9 @@
 | **6.4.1** | Independent read/write scopes, JSON-RPC 2.0 hardening, canonical `project.json` recovery, full serialized context budget | Implemented (`7b4e37a`) |
 | **6.5** | Portable `2nd-brain` Agent Skill, standalone headless `secondbrain` CLI, interoperability tests | Implemented (`436d9eb`) |
 | **6.5.1** | Independent project write-scope enforcement and strict CLI flag validation | Implemented (`b9a6d1b`) |
-| **6.6** | Dedicated Project Intelligence dashboard & agent activity timeline | Implemented |
-| **6.7** | Deeper Setup / Optimizer / Operator workflow integration with Project Intelligence | Planned |
+| **6.6** | Dedicated Project Intelligence dashboard & agent activity timeline | Implemented (`ac1da65`) |
+| **6.6.1** | Snapshot persistence savepoints, project-scoped audit isolation, normalized actor/transport attribution, backend-derived KPI aggregates | Implemented (`dd55769`) |
+| **6.7** | Complete native Setup, Optimizer & Operator UX integration (recovery, conflict preview, approval gates, audit delta, external-agent handoff specs) | Implemented |
 | **6.8** | REST/OpenAPI server, authenticated Streamable HTTP MCP, and credential revocation | Planned |
 
 ## Canonical Persistence Model
@@ -47,3 +48,16 @@
   - Write (using `AgentPrincipal::desktop("desktop-ui")`, epoch-guarded, synced to `project.json`): `projects_create`, `projects_update_status`, `projects_create_task`, `projects_update_task_status`, `projects_create_milestone`, `projects_record_decision`, `projects_record_progress`, `projects_create_handoff`.
 - **Activity Timeline:** merges `project_progress_events` (from `projects_get_context.recentActivity`) with `workspace_audit_log` (from `workspace_list_audit_log`), sorted newest-first and filterable by `all`, `desktop`, `external`, `mcp`, `cli`, `progress`, and `audit`.
 - **Refresh Strategy:** manual Refresh button, window `focus` event refresh, and lightweight 30-second polling to pick up external MCP/CLI updates (no background push daemon).
+
+## Stage 6.6.1 — Persistence, Isolation & Metric Hardening
+
+- Snapshot writes in `create_project`, `update_project_status`, and desktop mutation wrappers use SQLite `SAVEPOINT` rollback (`run_mutation_with_snapshot`) so snapshot failures propagate instead of returning misleading success.
+- Project-scoped audit retrieval (`projects_list_audit_log` / `list_audit_log_for_folder`) isolates each project's timeline by canonical folder path; workspace-wide audit entries remain separate in **Workspace Activity**.
+- `classify_actor` normalizes `transport` and `agent_id` across `desktop`, `mcp`, `cli`, `operator`, and `unknown` without fabricating identities for historical rows.
+- `WorkspaceContextResponse` provides backend-derived `openTasksTotal` and `blockedTasksTotal` across all accessible projects in a single deduplicated pass.
+
+## Stage 6.7 — Native Setup, Optimizer & Operator UX
+
+- **Setup (`SetupWizardModal.tsx` / `setup_wizard.rs`):** resumable 5-step wizard across `professional` and `business` modes + presets; surfaces load/save errors, interrupted-setup recovery banner with **Start over**, folder preview list, per-file action badges (`create`/`overwrite`/`skip`), explicit conflict warnings, Trash-backed overwrite opt-in, and detailed completion summary.
+- **Optimizer (`OptimizerView.tsx` / `optimizer.rs`):** 10-framework deterministic audit (`F1–F6, G7, F8, F9, F10`) with explicit empty/loading/error states, latest-vs-previous score & severity delta banner, clickable **Open file** links, distinct badges (`Auto-safe · approval required`, `Manual recommendation`, `Completed remediation`), and two-step inline **Approve & apply fix → Confirm & apply** gating.
+- **Operator (`OperatorsView.tsx` / `operator_engine.rs`):** deterministic local workflows (app-open scheduling only — no OS daemon, zero embedded LLM execution) displaying `lastRunMs`/`lastStatus`/`nextRunMs`, cron expressions, failure reasons in execution history, duplicate-click `busy` guards, explicit error banners, and **Handoff spec** preview with clipboard copy for external agents.

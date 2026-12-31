@@ -107,24 +107,41 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
   const [plan, setPlan] = useState<SetupPlan | null>(null);
   const [previewFile, setPreviewFile] = useState<SetupFilePreview | null>(null);
   const [overwrite, setOverwrite] = useState(false);
+  const [loading, setLoading] = useState(false);
+  const [resumedStep, setResumedStep] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<SetupApplyResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!open || !vault) return;
+    let active = true;
+    setLoading(true);
     setError(null);
     setResult(null);
+    setResumedStep(null);
     void ipc
       .setupGetState(epoch)
       .then((res) => {
+        if (!active) return;
         if (res && typeof res === "object") {
-          setState(res as SetupState);
+          const loaded = res as SetupState;
+          setState(loaded);
+          if (loaded.step > 0 && !loaded.completed) {
+            setResumedStep(loaded.step);
+          }
         }
       })
-      .catch(() => {
-        // use defaults
+      .catch((err) => {
+        if (!active) return;
+        setError(`Failed to load saved setup state: ${String(err)}`);
+      })
+      .finally(() => {
+        if (active) setLoading(false);
       });
+    return () => {
+      active = false;
+    };
   }, [open, vault, epoch]);
 
   useEffect(() => {
@@ -148,7 +165,30 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
     const updated = { ...state, step: Math.max(0, Math.min(STEPS.length - 1, next)) };
     setState(updated);
     if (vault) {
-      await ipc.setupSaveState(updated, epoch).catch(() => null);
+      try {
+        await ipc.setupSaveState(updated, epoch);
+      } catch (err) {
+        setError(`Failed to save setup progress: ${String(err)}`);
+      }
+    }
+  };
+
+  const resetSetup = async () => {
+    const fresh: SetupState = {
+      osMode: "professional",
+      profile: "professional",
+      step: 0,
+      completed: false,
+      updatedMs: 0,
+      answers: EMPTY_ANSWERS,
+      customFolders: [],
+    };
+    setState(fresh);
+    setResumedStep(null);
+    setOverwrite(false);
+    setError(null);
+    if (vault) {
+      await ipc.setupSaveState(fresh, epoch).catch(() => null);
     }
   };
 
@@ -204,19 +244,49 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
         </nav>
 
         <div className="sb-settings-pane">
-          {result ? (
+          {loading ? (
+            <p className="sb-settings-help" style={{ margin: 0 }}>Loading saved setup state...</p>
+          ) : result ? (
             <div className="sb-settings-stack">
               <div className="sb-success-banner">
                 <strong>Workspace initialized!</strong> Created {result.createdFolders.length} folders,{" "}
                 {result.createdFiles.length} new files, updated {result.updatedFiles.length}, skipped{" "}
                 {result.skippedFiles.length} existing files.
               </div>
+              {result.createdFiles.length > 0 && (
+                <div>
+                  <span className="sb-section-label">Created files</span>
+                  <div className="sb-mono-path">{result.createdFiles.join(" · ")}</div>
+                </div>
+              )}
+              {result.updatedFiles.length > 0 && (
+                <div>
+                  <span className="sb-section-label">Updated files (backup saved in Trash)</span>
+                  <div className="sb-mono-path">{result.updatedFiles.join(" · ")}</div>
+                </div>
+              )}
+              {result.skippedFiles.length > 0 && (
+                <div>
+                  <span className="sb-section-label">Skipped existing files</span>
+                  <div className="sb-mono-path">{result.skippedFiles.join(" · ")}</div>
+                </div>
+              )}
               <button type="button" className="sb-btn sb-btn-primary" style={{ alignSelf: "flex-start" }} onClick={onClose}>
                 <Check size={15} /> Done
               </button>
             </div>
           ) : (
             <div className="sb-settings-stack">
+              {resumedStep !== null && (
+                <div className="sb-dash-section" style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 12 }}>
+                  <span className="sb-settings-help" style={{ margin: 0 }}>
+                    Resumed interrupted setup at step {resumedStep + 1} ({STEPS[resumedStep]}).
+                  </span>
+                  <button type="button" className="sb-btn" onClick={() => void resetSetup()}>
+                    Start over
+                  </button>
+                </div>
+              )}
               {state.step === 0 && (
                 <>
                   <h2 className="sb-settings-heading">Choose your workspace mode</h2>
@@ -328,26 +398,47 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
                       <p className="sb-settings-help">
                         {plan.folders.length} folders · {plan.files.length} files · {plan.conflicts} existing conflicts detected.
                       </p>
+                      {plan.conflicts > 0 && (
+                        <div className="sb-error-banner">
+                          {plan.conflicts} existing file(s) conflict with this plan. They will be skipped unless you explicitly opt in to overwrite below.
+                        </div>
+                      )}
+                      <div>
+                        <span className="sb-section-label">Folders to ensure</span>
+                        <div className="sb-mono-path">{plan.folders.join(" · ")}</div>
+                      </div>
                       <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--sb-text-sm)", cursor: "pointer" }}>
                         <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
                         Overwrite existing conflicting files (creates a Trash recovery copy first)
                       </label>
                       <div className="sb-dash-layout">
                         <div className="sb-settings-list" style={{ maxHeight: 280, overflowY: "auto" }}>
-                          {plan.files.map((f) => (
-                            <button
-                              key={f.relPath}
-                              type="button"
-                              className={`sb-tree-row${previewFile?.relPath === f.relPath ? " active" : ""}`}
-                              onClick={() => setPreviewFile(f)}
-                            >
-                              <FolderPlus size={14} style={{ flexShrink: 0 }} />
-                              <span className="sb-tree-label">{f.relPath}</span>
-                              {f.exists && (
-                                <span style={{ fontSize: 12, color: "var(--sb-warning)" }}>exists</span>
-                              )}
-                            </button>
-                          ))}
+                          {plan.files.map((f) => {
+                            const actionLabel = f.exists ? (overwrite ? "overwrite" : "skip") : "create";
+                            return (
+                              <button
+                                key={f.relPath}
+                                type="button"
+                                className={`sb-tree-row${previewFile?.relPath === f.relPath ? " active" : ""}`}
+                                onClick={() => setPreviewFile(f)}
+                              >
+                                <FolderPlus size={14} style={{ flexShrink: 0 }} />
+                                <span className="sb-tree-label">{f.relPath}</span>
+                                <span
+                                  style={{
+                                    fontSize: 12,
+                                    color: f.exists
+                                      ? overwrite
+                                        ? "var(--sb-danger)"
+                                        : "var(--sb-warning)"
+                                      : "var(--sb-folder-2)",
+                                  }}
+                                >
+                                  {actionLabel}
+                                </span>
+                              </button>
+                            );
+                          })}
                         </div>
                         <pre className="sb-mono-box" style={{ maxHeight: 280, overflow: "auto", margin: 0 }}>
                           {previewFile ? previewFile.content : "Select a file to preview"}

@@ -121,6 +121,42 @@ describe("SetupWizardModal", () => {
     expect(await screen.findByText(/Workspace initialized!/i)).toBeTruthy();
     expect(mockRefreshTree).toHaveBeenCalledTimes(1);
   });
+
+  it("shows interrupted-setup recovery banner and lets the user reset", async () => {
+    mockIpc.setupGetState.mockResolvedValue({
+      osMode: "business" as const,
+      profile: "business",
+      step: 2,
+      completed: false,
+      updatedMs: 1700000000000,
+      answers: {
+        name: "Sam",
+        role: "CTO",
+        location: "",
+        pov: "",
+        products: "",
+        promise: "",
+        customer: "",
+        voice: "",
+        positioning: "",
+        priorities: "",
+        projects: "",
+        people: "",
+        stack: "",
+        drains: "",
+        company: "Acme",
+        market: "",
+        departments: "",
+        stakeholders: "",
+      },
+      customFolders: [],
+    });
+    mockIpc.setupSaveState.mockResolvedValue({});
+    render(<SetupWizardModal open={true} onClose={vi.fn()} />);
+    expect(await screen.findByText(/Resumed interrupted setup at step 3/i)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: /Start over/i }));
+    await waitFor(() => expect(mockIpc.setupSaveState).toHaveBeenCalled());
+  });
 });
 
 describe("OptimizerView", () => {
@@ -180,7 +216,8 @@ describe("OptimizerView", () => {
     expect(screen.getByText(/G7 · General Hygiene/i)).toBeTruthy();
     expect(screen.getByText("Trailing whitespace cleanup")).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /Apply safe fix/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Approve & apply fix/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Confirm & apply/i }));
 
     await waitFor(() => {
       expect(mockIpc.optimizerApplyFix).toHaveBeenCalledWith(
@@ -192,6 +229,42 @@ describe("OptimizerView", () => {
         1
       );
     });
+  });
+
+  it("shows empty state, history delta, and surfaces history load errors", async () => {
+    mockIpc.optimizerListRuns.mockResolvedValueOnce([
+      {
+        id: "r2",
+        tsMs: 1700000100000,
+        scope: "vault",
+        totalFiles: 10,
+        totalBytes: 2048,
+        failCount: 0,
+        warnCount: 1,
+        infoCount: 0,
+        score: 94,
+      },
+      {
+        id: "r1",
+        tsMs: 1700000000000,
+        scope: "vault",
+        totalFiles: 10,
+        totalBytes: 2048,
+        failCount: 2,
+        warnCount: 1,
+        infoCount: 0,
+        score: 78,
+      },
+    ]);
+    const { unmount } = render(<OptimizerView />);
+    expect(await screen.findByText(/No audit report loaded yet/i)).toBeTruthy();
+    expect(await screen.findByText(/Latest vs Previous Audit Delta/i)).toBeTruthy();
+    expect(screen.getByText(/Score \+16/i)).toBeTruthy();
+    unmount();
+
+    mockIpc.optimizerListRuns.mockRejectedValueOnce(new Error("db busy"));
+    render(<OptimizerView />);
+    expect(await screen.findByText(/Failed to load audit history: Error: db busy/i)).toBeTruthy();
   });
 });
 
@@ -250,7 +323,8 @@ describe("OperatorsView", () => {
       1
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /^Prompt$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Handoff spec$/i }));
+    expect(await screen.findByText(/External-Agent Handoff Specification/i)).toBeTruthy();
     expect(await screen.findByText(/You are the Daily Knowledge Briefing operator/i)).toBeTruthy();
 
     fireEvent.click(screen.getByRole("button", { name: /Run now/i }));
