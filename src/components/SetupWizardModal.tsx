@@ -156,55 +156,45 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
       .catch((err) => setError(String(err)));
   }, [open, state, vault, epoch]);
 
-  const handleRunDemoSetup = async () => {
+  const handleFillExampleAnswers = async () => {
     if (busy || !vault) return;
-    const demoState: SetupState = {
+    const isBiz = state.osMode === "business";
+    const filledState: SetupState = {
       ...state,
-      osMode: "professional",
-      profile: "developer",
-      step: 4,
       completed: false,
       answers: {
         name: state.answers.name || "Alex Rivera",
-        role: state.answers.role || "Principal Software Engineer",
+        role: state.answers.role || (isBiz ? "Founder & COO" : "Software Engineer & Builder"),
         location: state.answers.location || "San Francisco, CA",
         pov: state.answers.pov || "Local-first tools with durable plain-text knowledge outlast cloud silos.",
-        products: state.answers.products || "2nd Brain Knowledge OS, Developer CLI",
+        products: state.answers.products || "Product engineering, technical writing, systems design",
         promise: state.answers.promise || "Ship reliable software with clear written decisions and fast context recovery.",
-        customer: state.answers.customer || "Engineering teams and independent builders",
+        customer: state.answers.customer || (isBiz ? "Growing product teams and technical leads" : "Engineering teams and independent builders"),
         voice: state.answers.voice || "Concise, direct, evidence-first",
-        positioning: state.answers.positioning || "Pragmatic systems architect focused on clarity and longevity.",
-        priorities: state.answers.priorities || "Ship v1 release, Keep docs synced with code, Automate weekly reviews",
-        projects: state.answers.projects || "Core API, Knowledge Graph, Desktop UI",
+        positioning: state.answers.positioning || "Pragmatic systems thinker focused on clarity and longevity.",
+        priorities: state.answers.priorities || "Ship v1 release\nKeep architecture docs synced with code\nRun a 5-minute weekly review",
+        projects: state.answers.projects || "Core API: Stabilize schema & endpoints\nKnowledge Graph: Improve link discovery\nDesktop UI: Polish editor workflows",
         people: state.answers.people || "Maya (Design), Sam (Backend), Jordan (QA)",
         stack: state.answers.stack || "Rust, TypeScript, React, SQLite, Markdown",
         drains: state.answers.drains || "Context switching, hunting for stale decisions",
         company: state.answers.company || "Independent Studio",
         market: state.answers.market || "Developer productivity & personal knowledge",
-        departments: state.answers.departments || "Engineering, Design, Operations",
+        departments: state.answers.departments || "Engineering\nDesign\nOperations",
         stakeholders: state.answers.stakeholders || "End users, maintainers, contributors",
       },
-      customFolders: Array.from(
-        new Set([
-          ...state.customFolders,
-          "Projects",
-          "Daily",
-          "Knowledge",
-          "People",
-          "Research",
-        ])
-      ),
     };
-    setState(demoState);
+    setState(filledState);
     setError(null);
     setBusy(true);
     try {
-      await ipc.setupSaveState(demoState, epoch);
-      const p = (await ipc.setupPreviewPlan(demoState, epoch)) as SetupPlan;
-      setPlan(p);
-      setPreviewFile(p.files[0] ?? null);
+      await ipc.setupSaveState(filledState, epoch);
+      if (filledState.step === 4) {
+        const p = (await ipc.setupPreviewPlan(filledState, epoch)) as SetupPlan;
+        setPlan(p);
+        setPreviewFile(p.files[0] ?? null);
+      }
     } catch (err) {
-      setError(`Failed to generate demo setup preview: ${String(err)}`);
+      setError(`Failed to save example answers: ${String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -366,80 +356,110 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
               {state.step === 1 && (
                 <>
                   <h2 className="sb-settings-heading">{isBusiness ? "You & Company" : "You & Focus"}</h2>
-                  <p className="sb-settings-help">Share whatever helps personalize your context files. Leave blank to skip.</p>
+                  <p className="sb-settings-help">
+                    Your answers populate <code>Welcome.md</code>, <code>AGENTS.md</code>, and <code>Context/</code> automatically. Leave any field blank to skip.
+                  </p>
                   <div className="sb-dash-layout">
                     <div>
-                      <label className="sb-field-label" htmlFor="setup-name">Name</label>
-                      <input id="setup-name" className="sb-input" value={state.answers.name} onChange={(e) => setAnswer("name", e.target.value)} />
+                      <label className="sb-field-label" htmlFor="setup-name">Name <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Welcome.md</span></label>
+                      <input id="setup-name" className="sb-input" placeholder="e.g. Gunesh" value={state.answers.name} onChange={(e) => setAnswer("name", e.target.value)} />
                     </div>
                     <div>
-                      <label className="sb-field-label" htmlFor="setup-role">Role / Title</label>
-                      <input id="setup-role" className="sb-input" value={state.answers.role} onChange={(e) => setAnswer("role", e.target.value)} />
+                      <label className="sb-field-label" htmlFor="setup-role">Role / Title <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Context/{isBusiness ? "operator" : "me"}.md</span></label>
+                      <input id="setup-role" className="sb-input" placeholder="e.g. Software Engineer, Founder, Researcher" value={state.answers.role} onChange={(e) => setAnswer("role", e.target.value)} />
                     </div>
                     {isBusiness && (
                       <div>
-                        <label className="sb-field-label" htmlFor="setup-company">Company / Team</label>
-                        <input id="setup-company" className="sb-input" value={state.answers.company} onChange={(e) => setAnswer("company", e.target.value)} />
+                        <label className="sb-field-label" htmlFor="setup-company">Company / Team <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Context/organization.md</span></label>
+                        <input id="setup-company" className="sb-input" placeholder="e.g. Acme Labs" value={state.answers.company} onChange={(e) => setAnswer("company", e.target.value)} />
                       </div>
                     )}
                     <div>
-                      <label className="sb-field-label" htmlFor="setup-location">Location</label>
-                      <input id="setup-location" className="sb-input" value={state.answers.location} onChange={(e) => setAnswer("location", e.target.value)} />
+                      <label className="sb-field-label" htmlFor="setup-location">Location / Timezone</label>
+                      <input id="setup-location" className="sb-input" placeholder="e.g. Mumbai, IST" value={state.answers.location} onChange={(e) => setAnswer("location", e.target.value)} />
                     </div>
                   </div>
                   <div>
-                    <label className="sb-field-label" htmlFor="setup-pov">Origin / Mission / Point of view</label>
-                    <textarea id="setup-pov" className="sb-textarea" rows={3} value={state.answers.pov} onChange={(e) => setAnswer("pov", e.target.value)} />
+                    <label className="sb-field-label" htmlFor="setup-pov">Mission / Point of view <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Welcome.md quote</span></label>
+                    <textarea id="setup-pov" className="sb-textarea" rows={2} placeholder="What principle or goal guides your work?" value={state.answers.pov} onChange={(e) => setAnswer("pov", e.target.value)} />
                   </div>
                   <div>
-                    <label className="sb-field-label" htmlFor="setup-products">Offerings / Focus areas</label>
-                    <textarea id="setup-products" className="sb-textarea" rows={2} value={state.answers.products} onChange={(e) => setAnswer("products", e.target.value)} />
+                    <label className="sb-field-label" htmlFor="setup-products">What you build / focus areas <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Context/services.md</span></label>
+                    <textarea id="setup-products" className="sb-textarea" rows={2} placeholder="Products, services, courses, or topics you focus on" value={state.answers.products} onChange={(e) => setAnswer("products", e.target.value)} />
+                  </div>
+                  <div>
+                    <label className="sb-field-label" htmlFor="setup-promise">Core problems you solve / promise <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Context/pain-points.md</span></label>
+                    <textarea id="setup-promise" className="sb-textarea" rows={2} placeholder="What outcome do people count on you for?" value={state.answers.promise} onChange={(e) => setAnswer("promise", e.target.value)} />
                   </div>
                 </>
               )}
 
               {state.step === 2 && (
                 <>
-                  <h2 className="sb-settings-heading">Audience, Voice & Priorities</h2>
+                  <h2 className="sb-settings-heading">Audience, Voice &amp; Priorities</h2>
+                  <p className="sb-settings-help">
+                    Helps structure your <code>Weekly review</code>, daily focus checklist, and <code>AGENTS.md</code> writing style.
+                  </p>
                   <div>
-                    <label className="sb-field-label" htmlFor="setup-customer">Audience / Customers / Stakeholders</label>
-                    <textarea id="setup-customer" className="sb-textarea" rows={2} value={state.answers.customer} onChange={(e) => setAnswer("customer", e.target.value)} />
+                    <label className="sb-field-label" htmlFor="setup-customer">Audience / Customers <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Context/icp.md</span></label>
+                    <textarea id="setup-customer" className="sb-textarea" rows={2} placeholder="Who is your work or writing for?" value={state.answers.customer} onChange={(e) => setAnswer("customer", e.target.value)} />
+                  </div>
+                  {isBusiness && (
+                    <div className="sb-dash-layout">
+                      <div>
+                        <label className="sb-field-label" htmlFor="setup-market">Market / Industry <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Context/market.md</span></label>
+                        <input id="setup-market" className="sb-input" placeholder="e.g. B2B developer tools" value={state.answers.market} onChange={(e) => setAnswer("market", e.target.value)} />
+                      </div>
+                      <div>
+                        <label className="sb-field-label" htmlFor="setup-stakeholders">Key stakeholders <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Context/stakeholders.md</span></label>
+                        <input id="setup-stakeholders" className="sb-input" placeholder="e.g. Founders, clients, partners" value={state.answers.stakeholders} onChange={(e) => setAnswer("stakeholders", e.target.value)} />
+                      </div>
+                    </div>
+                  )}
+                  <div className="sb-dash-layout">
+                    <div>
+                      <label className="sb-field-label" htmlFor="setup-voice">Writing voice &amp; tone <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ AGENTS.md</span></label>
+                      <input id="setup-voice" className="sb-input" placeholder="e.g. Concise, direct, practical" value={state.answers.voice} onChange={(e) => setAnswer("voice", e.target.value)} />
+                    </div>
+                    <div>
+                      <label className="sb-field-label" htmlFor="setup-positioning">Positioning <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Context/brand.md</span></label>
+                      <input id="setup-positioning" className="sb-input" placeholder="How do you want to stand out?" value={state.answers.positioning} onChange={(e) => setAnswer("positioning", e.target.value)} />
+                    </div>
                   </div>
                   <div>
-                    <label className="sb-field-label" htmlFor="setup-voice">Writing voice & tone</label>
-                    <textarea id="setup-voice" className="sb-textarea" rows={2} value={state.answers.voice} onChange={(e) => setAnswer("voice", e.target.value)} />
-                  </div>
-                  <div>
-                    <label className="sb-field-label" htmlFor="setup-priorities">Current priorities / OKRs</label>
-                    <textarea id="setup-priorities" className="sb-textarea" rows={3} value={state.answers.priorities} onChange={(e) => setAnswer("priorities", e.target.value)} />
+                    <label className="sb-field-label" htmlFor="setup-priorities">Current priorities (one per line) <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Welcome.md, Daily note, Weekly review</span></label>
+                    <textarea id="setup-priorities" className="sb-textarea" rows={3} placeholder={"Launch v1 release\nOrganize research notes\nBuild a weekly review habit"} value={state.answers.priorities} onChange={(e) => setAnswer("priorities", e.target.value)} />
                   </div>
                 </>
               )}
 
               {state.step === 3 && (
                 <>
-                  <h2 className="sb-settings-heading">Projects, People & Workflows</h2>
+                  <h2 className="sb-settings-heading">Projects, People &amp; Workflows</h2>
+                  <p className="sb-settings-help">
+                    Each project gets its own folder and README linked straight from <code>Welcome.md</code>, <code>Weekly review.md</code>, and today&apos;s daily note.
+                  </p>
                   <div>
-                    <label className="sb-field-label" htmlFor="setup-projects">Active projects (one per line)</label>
-                    <textarea id="setup-projects" className="sb-textarea" rows={3} placeholder="Website Redesign&#10;Research Paper" value={state.answers.projects} onChange={(e) => setAnswer("projects", e.target.value)} />
+                    <label className="sb-field-label" htmlFor="setup-projects">Active projects (one per line, optional <code>: description</code>)</label>
+                    <textarea id="setup-projects" className="sb-textarea" rows={3} placeholder={"Website Redesign: Refresh landing page copy\nResearch Paper: Literature review & outline"} value={state.answers.projects} onChange={(e) => setAnswer("projects", e.target.value)} />
                   </div>
                   {isBusiness && (
                     <div>
                       <label className="sb-field-label" htmlFor="setup-depts">Departments (one per line)</label>
-                      <textarea id="setup-depts" className="sb-textarea" rows={2} placeholder="Engineering&#10;Marketing" value={state.answers.departments} onChange={(e) => setAnswer("departments", e.target.value)} />
+                      <textarea id="setup-depts" className="sb-textarea" rows={2} placeholder={"Engineering\nMarketing"} value={state.answers.departments} onChange={(e) => setAnswer("departments", e.target.value)} />
                     </div>
                   )}
                   <div>
-                    <label className="sb-field-label" htmlFor="setup-people">People / Team</label>
-                    <textarea id="setup-people" className="sb-textarea" rows={2} value={state.answers.people} onChange={(e) => setAnswer("people", e.target.value)} />
+                    <label className="sb-field-label" htmlFor="setup-people">People / Collaborators <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Context/team.md, Meeting notes</span></label>
+                    <textarea id="setup-people" className="sb-textarea" rows={2} placeholder="Comma-separated or one per line, e.g. Maya (Design), Sam (Backend)" value={state.answers.people} onChange={(e) => setAnswer("people", e.target.value)} />
                   </div>
                   <div>
-                    <label className="sb-field-label" htmlFor="setup-stack">Tools & stack</label>
-                    <textarea id="setup-stack" className="sb-textarea" rows={2} value={state.answers.stack} onChange={(e) => setAnswer("stack", e.target.value)} />
+                    <label className="sb-field-label" htmlFor="setup-stack">Tools &amp; stack <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ AGENTS.md, Reading list</span></label>
+                    <textarea id="setup-stack" className="sb-textarea" rows={2} placeholder="e.g. Rust, TypeScript, React, SQLite, Linear" value={state.answers.stack} onChange={(e) => setAnswer("stack", e.target.value)} />
                   </div>
                   <div>
-                    <label className="sb-field-label" htmlFor="setup-drains">Repetitive workflows to automate</label>
-                    <textarea id="setup-drains" className="sb-textarea" rows={2} value={state.answers.drains} onChange={(e) => setAnswer("drains", e.target.value)} />
+                    <label className="sb-field-label" htmlFor="setup-drains">Repetitive workflows to simplify <span style={{ color: "var(--sb-muted)", fontWeight: 400 }}>→ Ideas inbox</span></label>
+                    <textarea id="setup-drains" className="sb-textarea" rows={2} placeholder="What slows you down each week?" value={state.answers.drains} onChange={(e) => setAnswer("drains", e.target.value)} />
                   </div>
                 </>
               )}
@@ -523,9 +543,10 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
                 type="button"
                 className="sb-btn"
                 disabled={busy}
-                onClick={() => void handleRunDemoSetup()}
+                title="Fill only empty fields with realistic example answers"
+                onClick={() => void handleFillExampleAnswers()}
               >
-                <Sparkles size={15} /> Load Demo Workspace
+                <Sparkles size={15} /> Fill example answers
               </button>
               <button type="button" className="sb-btn" onClick={onClose}>
                 Save &amp; finish later

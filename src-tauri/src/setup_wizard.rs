@@ -205,6 +205,9 @@ fn build_root_claude_md(state: &SetupState, date: &str) -> String {
          # {org_line} — Vault Guide\n\n\
          This vault is a local-first **2nd Brain** workspace made of plain Markdown files.\n\
          Every note uses standard YAML frontmatter, `[[wikilinks]]`, and `#tags`.\n\n\
+         Core context:\n\
+         - Start here: [[Welcome]]\n\
+         - Agent instructions: [[AGENTS]]\n\n\
          ## Ground Rules\n\n\
          - Keep `.context/` and `attachments/` untouched; they are managed by the app.\n\
          - Prefer `[[wikilinks]]` over brittle relative paths so links survive moves.\n\
@@ -213,6 +216,324 @@ fn build_root_claude_md(state: &SetupState, date: &str) -> String {
          {routing}{voice_section}",
         state.os_mode, state.profile
     )
+}
+
+fn build_root_agents_md(state: &SetupState, date: &str) -> String {
+    let is_business = state.os_mode == "business";
+    let org_line = if is_business {
+        non_empty(&state.answers.company).unwrap_or("Workspace")
+    } else {
+        non_empty(&state.answers.name).unwrap_or("Personal Workspace")
+    };
+    let mut routing = String::from(
+        "| What it is | Where it lives | Read first |\n\
+         | --- | --- | --- |\n\
+         | Identity, context & strategy | `Context/` | `Context/CLAUDE.md` |\n\
+         | Active projects | `Projects/` | `Projects/CLAUDE.md` |\n\
+         | Daily notes & briefings | `Daily/` | `Daily/CLAUDE.md` |\n\
+         | Working templates (weekly review, meetings, inbox) | `Examples/` | `Examples/AGENTS.md` |\n\
+         | Meetings, market & decisions | `Intelligence/` | `Intelligence/CLAUDE.md` |\n\
+         | Templates & reference library | `Resources/` | `Resources/CLAUDE.md` |\n\
+         | Reusable playbooks & skills | `Skills/` | `Skills/CLAUDE.md` |\n",
+    );
+    if is_business {
+        routing.push_str(
+            "| Department charters & SOPs | `Departments/` | `Departments/CLAUDE.md` |\n\
+             | Team profiles & tasks | `Team/` | `Team/CLAUDE.md` |\n\
+             | Onboarding guides | `Onboarding/` | `Onboarding/CLAUDE.md` |\n",
+        );
+    }
+
+    let mut owner_block = String::new();
+    if let Some(name) = non_empty(&state.answers.name) {
+        let role_suffix = non_empty(&state.answers.role)
+            .map(|r| format!(" ({r})"))
+            .unwrap_or_default();
+        owner_block.push_str(&format!("- Owner: {name}{role_suffix}\n"));
+    }
+    if let Some(voice) = non_empty(&state.answers.voice) {
+        owner_block.push_str(&format!("- Communication style: {voice}\n"));
+    }
+    if let Some(stack) = non_empty(&state.answers.stack) {
+        owner_block.push_str(&format!("- Core tools & stack: {stack}\n"));
+    }
+    if !owner_block.is_empty() {
+        owner_block = format!("\n## Workspace Context\n\n{owner_block}");
+    }
+
+    format!(
+        "---\n\
+         type: guide\n\
+         status: active\n\
+         tags: [meta, routing, guide]\n\
+         os-mode: {}\n\
+         profile: {}\n\
+         updated: {date}\n\
+         ---\n\n\
+         # {org_line} — Agent & Workspace Guide\n\n\
+         You are working in a **2nd Brain** vault: a folder of plain Markdown files that people and external AI assistants read and edit together.\n\n\
+         - Start here: [[Welcome]]\n\
+         - Weekly ritual: [[Weekly review]]\n\
+         - Capture inbox: [[Ideas inbox]]\n\
+         {owner_block}\n\
+         ## Knowledge Routing\n\n\
+         {routing}\n\
+         ## Working Conventions\n\n\
+         1. Search before creating so you extend existing notes rather than creating duplicates.\n\
+         2. Connect related notes with `[[wikilinks]]` so the graph stays meaningful.\n\
+         3. Put filterable metadata (`tags`, `status`, `date`, `type`) in YAML frontmatter.\n\
+         4. Never invent numbers, dates, names, or quotes.\n",
+        state.os_mode, state.profile
+    )
+}
+
+fn parse_list_lines(raw: &str) -> Vec<String> {
+    raw.lines()
+        .flat_map(|line| {
+            let t = line.trim().trim_start_matches('-').trim();
+            if t.is_empty() {
+                Vec::new()
+            } else {
+                vec![t.to_string()]
+            }
+        })
+        .collect()
+}
+
+fn split_csv_or_lines(raw: &str) -> Vec<String> {
+    let items: Vec<String> = raw
+        .lines()
+        .flat_map(|line| line.split(','))
+        .map(|s| s.trim().trim_start_matches('-').trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+    items
+}
+
+fn build_welcome_md(state: &SetupState, date: &str, project_links: &[(String, String)]) -> String {
+    let is_business = state.os_mode == "business";
+    let a = &state.answers;
+    let greeting_name = non_empty(&a.name).unwrap_or("there");
+    let workspace_label = if is_business {
+        non_empty(&a.company).unwrap_or("Your Team Workspace")
+    } else if let Some(n) = non_empty(&a.name) {
+        n
+    } else {
+        "Your 2nd Brain"
+    };
+
+    let mut out = format!(
+        "---\n\
+         type: home\n\
+         status: active\n\
+         tags: [home, welcome]\n\
+         profile: {}\n\
+         updated: {date}\n\
+         ---\n\n\
+         # Welcome to {workspace_label}\n\n\
+         Hi {greeting_name} — this workspace is your local-first knowledge base of plain Markdown files.\n",
+        state.profile
+    );
+
+    if let Some(role) = non_empty(&a.role) {
+        let loc = non_empty(&a.location)
+            .map(|l| format!(" · {l}"))
+            .unwrap_or_default();
+        out.push_str(&format!("\n**{role}**{loc}\n"));
+    }
+
+    if let Some(pov) = non_empty(&a.pov) {
+        out.push_str(&format!("\n> {pov}\n"));
+    }
+
+    let priorities = parse_list_lines(&a.priorities);
+    if !priorities.is_empty() {
+        out.push_str("\n## Current Priorities\n\n");
+        for p in &priorities {
+            out.push_str(&format!("- [ ] {p}\n"));
+        }
+    }
+
+    if !project_links.is_empty() {
+        out.push_str("\n## Active Projects\n\n");
+        for (title, rel) in project_links {
+            out.push_str(&format!("- [[{rel}|{title}]]\n"));
+        }
+    }
+
+    out.push_str(&format!(
+        "\n## Start Here\n\n\
+         - 📅 [[Daily/{date}|Today's Note ({date})]] — capture focus and progress\n\
+         - 🔁 [[Weekly review]] — five-minute ritual to keep notes and projects connected\n\
+         - 💡 [[Ideas inbox]] — drop quick thoughts here to sort later\n\
+         - 🗒️ [[Meeting notes]] — structured notes for calls and check-ins\n\
+         - 📚 [[Reading list]] — books, articles, and references\n\
+         - 🤖 [[AGENTS]] — workspace routing rules for you and external AI assistants\n"
+    ));
+
+    if is_business {
+        out.push_str("- 🏢 [[Context/organization|Organization Profile]] — mission, market, and stakeholders\n");
+    } else {
+        out.push_str("- 👤 [[Context/me|About Me]] — role, context, and point of view\n");
+    }
+
+    out
+}
+
+fn build_weekly_review_md(
+    state: &SetupState,
+    date: &str,
+    project_links: &[(String, String)],
+) -> String {
+    let priorities = parse_list_lines(&state.answers.priorities);
+    let mut out = format!(
+        "---\n\
+         type: ritual\n\
+         status: active\n\
+         tags: [review, workflow]\n\
+         updated: {date}\n\
+         ---\n\n\
+         # Weekly Review\n\n\
+         A quick ritual to keep your workspace clear, linked, and aligned with what matters.\n\n\
+         ## Checklist\n\n\
+         - [ ] Triage quick captures in [[Ideas inbox]]\n\
+         - [ ] Skim recent notes in [[Daily/{date}|Daily notes]]\n\
+         - [ ] Review decisions and follow-ups from [[Meeting notes]]\n\
+         - [ ] Check [[Reading list]] for notes worth turning into evergreen ideas\n"
+    );
+
+    if !project_links.is_empty() {
+        out.push_str("\n## Project Check-in\n\n");
+        for (title, rel) in project_links {
+            out.push_str(&format!(
+                "- [ ] Update [[{rel}|{title}]] status and next action\n"
+            ));
+        }
+    }
+
+    if !priorities.is_empty() {
+        out.push_str("\n## Priority Check-in\n\n");
+        for p in &priorities {
+            out.push_str(&format!("- [ ] Progress check: {p}\n"));
+        }
+    }
+
+    out.push_str("\nStart from [[Welcome]] and follow the links.\n");
+    out
+}
+
+fn build_ideas_inbox_md(state: &SetupState, date: &str) -> String {
+    let mut out = format!(
+        "---\n\
+         type: inbox\n\
+         status: active\n\
+         tags: [inbox, ideas]\n\
+         updated: {date}\n\
+         ---\n\n\
+         # Ideas Inbox\n\n\
+         Capture raw thoughts here without worrying about structure. Sort them during your [[Weekly review]].\n\n\
+         ## Quick Captures\n\n"
+    );
+
+    if let Some(products) = non_empty(&state.answers.products) {
+        out.push_str(&format!("- [ ] Explore improvements for: {products}\n"));
+    }
+    if let Some(drains) = non_empty(&state.answers.drains) {
+        out.push_str(&format!("- [ ] Design a simpler workflow for: {drains}\n"));
+    }
+    if let Some(promise) = non_empty(&state.answers.promise) {
+        out.push_str(&format!(
+            "- [ ] Write a short note on core promise: {promise}\n"
+        ));
+    }
+    if non_empty(&state.answers.products).is_none()
+        && non_empty(&state.answers.drains).is_none()
+        && non_empty(&state.answers.promise).is_none()
+    {
+        out.push_str("- [ ] Drop your first rough idea here\n");
+    }
+
+    out.push_str("\nBack to [[Welcome]].\n");
+    out
+}
+
+fn build_meeting_notes_md(
+    state: &SetupState,
+    date: &str,
+    project_links: &[(String, String)],
+) -> String {
+    let people = split_csv_or_lines(&state.answers.people);
+    let stakeholders = split_csv_or_lines(&state.answers.stakeholders);
+    let mut attendee_list = people;
+    for s in stakeholders {
+        if !attendee_list.contains(&s) {
+            attendee_list.push(s);
+        }
+    }
+
+    let attendees_line = if attendee_list.is_empty() {
+        "Add attendees here".to_string()
+    } else {
+        attendee_list.join(", ")
+    };
+
+    let related_projects = if project_links.is_empty() {
+        "[[Welcome]]".to_string()
+    } else {
+        project_links
+            .iter()
+            .map(|(title, rel)| format!("[[{rel}|{title}]]"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+
+    format!(
+        "---\n\
+         type: template\n\
+         status: active\n\
+         tags: [meetings, template]\n\
+         updated: {date}\n\
+         ---\n\n\
+         # Meeting Notes\n\n\
+         Copy this structure into `Intelligence/meetings/` for calls, check-ins, and reviews.\n\n\
+         - **Date:** {date}\n\
+         - **People:** {attendees_line}\n\
+         - **Related:** {related_projects}\n\n\
+         ## Agenda\n\n\
+         - [ ] Key update or decision to make\n\
+         - [ ] Open blockers or questions\n\n\
+         ## Notes\n\n\
+         -\n\n\
+         ## Decisions & Next Actions\n\n\
+         - [ ] Capture follow-up tasks and review in [[Weekly review]]\n"
+    )
+}
+
+fn build_reading_list_md(state: &SetupState, date: &str) -> String {
+    let mut out = format!(
+        "---\n\
+         type: reference\n\
+         status: active\n\
+         tags: [reading, learning]\n\
+         updated: {date}\n\
+         ---\n\n\
+         # Reading List\n\n\
+         Track books, articles, talks, and documentation worth revisiting.\n\n\
+         ## To Read\n\n"
+    );
+    if let Some(market) = non_empty(&state.answers.market) {
+        out.push_str(&format!("- [ ] Research landscape & trends in: {market}\n"));
+    }
+    if let Some(stack) = non_empty(&state.answers.stack) {
+        out.push_str(&format!(
+            "- [ ] Bookmark key docs & patterns for: {stack}\n"
+        ));
+    }
+    if non_empty(&state.answers.market).is_none() && non_empty(&state.answers.stack).is_none() {
+        out.push_str("- [ ] Add a book, paper, or article you want to summarize\n");
+    }
+    out.push_str("\n## Completed\n\n-\n\nLinked from [[Welcome]] and [[Weekly review]].\n");
+    out
 }
 
 fn build_folder_index(folder: &str, purpose: &str, date: &str) -> String {
@@ -251,6 +572,7 @@ pub fn build_setup_plan(vault_root: &Path, state: &SetupState) -> SetupPlan {
         "Context".to_string(),
         "Projects".to_string(),
         "Daily".to_string(),
+        "Examples".to_string(),
         "Resources".to_string(),
         "Skills".to_string(),
         "Intelligence/meetings/team-standups".to_string(),
@@ -287,12 +609,93 @@ pub fn build_setup_plan(vault_root: &Path, state: &SetupState) -> SetupPlan {
         }
     }
 
+    // Pre-compute project folders & wikilink targets so Welcome, Weekly Review,
+    // Meeting Notes, and Daily notes cross-link into the actual user projects.
+    let mut project_entries: Vec<(String, String, String)> = Vec::new();
+    for line in parse_list_lines(&a.projects) {
+        let mut parts = line.splitn(2, ':');
+        let title = parts.next().unwrap_or(&line).trim().to_string();
+        let desc = parts
+            .next()
+            .map(|s| s.trim().to_string())
+            .unwrap_or_default();
+        if title.is_empty() {
+            continue;
+        }
+        let slug = slugify(&title);
+        let proj_dir = format!("Projects/{slug}");
+        if !folders.contains(&proj_dir) {
+            folders.push(proj_dir.clone());
+        }
+        project_entries.push((title, format!("{proj_dir}/README"), desc));
+    }
+    let project_links: Vec<(String, String)> = project_entries
+        .iter()
+        .map(|(t, r, _)| (t.clone(), r.clone()))
+        .collect();
+
     let mut files = Vec::new();
+    add_file(
+        vault_root,
+        &mut files,
+        "Welcome.md",
+        build_welcome_md(state, &date, &project_links),
+    );
+    add_file(
+        vault_root,
+        &mut files,
+        "AGENTS.md",
+        build_root_agents_md(state, &date),
+    );
     add_file(
         vault_root,
         &mut files,
         "CLAUDE.md",
         build_root_claude_md(state, &date),
+    );
+    add_file(
+        vault_root,
+        &mut files,
+        "Examples/AGENTS.md",
+        format!(
+            "---\n\
+             type: folder-index\n\
+             folder: Examples\n\
+             updated: {date}\n\
+             ---\n\n\
+             # Examples\n\n\
+             Personalized starter workflows generated during workspace setup.\n\n\
+             | Note | Purpose |\n\
+             | --- | --- |\n\
+             | [[Weekly review]] | Five-minute weekly review with your priorities & projects |\n\
+             | [[Ideas inbox]] | Quick capture inbox for rough ideas |\n\
+             | [[Meeting notes]] | Reusable call & check-in template |\n\
+             | [[Reading list]] | Track books, articles, and reference docs |\n"
+        ),
+    );
+    add_file(
+        vault_root,
+        &mut files,
+        "Examples/Weekly review.md",
+        build_weekly_review_md(state, &date, &project_links),
+    );
+    add_file(
+        vault_root,
+        &mut files,
+        "Examples/Ideas inbox.md",
+        build_ideas_inbox_md(state, &date),
+    );
+    add_file(
+        vault_root,
+        &mut files,
+        "Examples/Meeting notes.md",
+        build_meeting_notes_md(state, &date, &project_links),
+    );
+    add_file(
+        vault_root,
+        &mut files,
+        "Examples/Reading list.md",
+        build_reading_list_md(state, &date),
     );
     add_file(
         vault_root,
@@ -523,27 +926,34 @@ pub fn build_setup_plan(vault_root: &Path, state: &SetupState) -> SetupPlan {
     }
 
     // Create project folders & README.md per non-empty line in `projects`
-    for line in a.projects.lines() {
-        let trimmed = line.trim().trim_start_matches('-').trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        let slug = slugify(trimmed.split(':').next().unwrap_or(trimmed));
-        let proj_dir = format!("Projects/{slug}");
-        if !folders.contains(&proj_dir) {
-            folders.push(proj_dir.clone());
-        }
-        add_file(
-            vault_root,
-            &mut files,
-            &format!("{proj_dir}/README.md"),
-            format!(
-                "---\ntype: project\nstatus: active\ncreated: {date}\nupdated: {date}\n---\n\n\
-                 # {trimmed}\n\n\
-                 ## Next Steps\n\n\
-                 - [ ] Capture initial notes and link related context.\n"
-            ),
+    for (title, rel_no_ext, desc) in &project_entries {
+        let mut readme = format!(
+            "---\n\
+             type: project\n\
+             status: active\n\
+             tags: [project]\n\
+             created: {date}\n\
+             updated: {date}\n\
+             ---\n\n\
+             # {title}\n"
         );
+        if !desc.is_empty() {
+            readme.push_str(&format!("\n{desc}\n"));
+        }
+        if let Some(people) = non_empty(&a.people) {
+            readme.push_str(&format!("\n- **People:** {people}\n"));
+        }
+        if let Some(stack) = non_empty(&a.stack) {
+            readme.push_str(&format!("- **Tools & Stack:** {stack}\n"));
+        }
+        readme.push_str(&format!(
+            "\n## Next Steps\n\n\
+             - [ ] Capture initial notes and link related context.\n\
+             - [ ] Add meeting updates in [[Meeting notes]].\n\
+             - [ ] Review progress during your [[Weekly review]].\n\n\
+             Linked from [[Welcome]] and [[Daily/{date}]].\n"
+        ));
+        add_file(vault_root, &mut files, &format!("{rel_no_ext}.md"), readme);
     }
 
     // Business mode departments
@@ -564,27 +974,37 @@ pub fn build_setup_plan(vault_root: &Path, state: &SetupState) -> SetupPlan {
                 &format!("{dept_dir}/README.md"),
                 format!(
                     "---\ntype: department\nupdated: {date}\n---\n\n# {trimmed}\n\n\
-                     Charter and links to department SOPs.\n"
+                     Charter and links to department SOPs.\n\n\
+                     Linked from [[Welcome]] and [[AGENTS]].\n"
                 ),
             );
         }
     }
 
-    // Initial daily note
+    // Initial daily note personalized with priorities & active projects
     let daily_path = format!("Daily/{date}.md");
-    add_file(
-        vault_root,
-        &mut files,
-        &daily_path,
-        format!(
-            "---\ntype: daily-note\ndate: {date}\n---\n\n# {date}\n\n\
-             ## Session\n\
-             - **Focus**: Workspace setup and onboarding\n\
-             - **Completed**: Initialized `{}` structure via 2nd Brain Setup\n\
-             - **Next Steps**: Open [[CLAUDE]] and add your first active notes\n",
-            state.os_mode
-        ),
+    let mut daily_body = format!(
+        "---\ntype: daily-note\ndate: {date}\ntags: [daily]\n---\n\n# {date}\n\n\
+         ## Session\n\
+         - **Focus**: Workspace setup and onboarding\n\
+         - **Completed**: Initialized `{}` structure via 2nd Brain Setup\n\
+         - **Next Steps**: Open [[Welcome]] and [[Weekly review]]\n",
+        state.os_mode
     );
+    let priorities = parse_list_lines(&a.priorities);
+    if !priorities.is_empty() {
+        daily_body.push_str("\n## Today's Priorities\n\n");
+        for p in &priorities {
+            daily_body.push_str(&format!("- [ ] {p}\n"));
+        }
+    }
+    if !project_links.is_empty() {
+        daily_body.push_str("\n## Active Projects\n\n");
+        for (title, rel) in &project_links {
+            daily_body.push_str(&format!("- [[{rel}|{title}]]\n"));
+        }
+    }
+    add_file(vault_root, &mut files, &daily_path, daily_body);
 
     let conflicts = files.iter().filter(|f| f.exists).count();
     SetupPlan {
@@ -729,7 +1149,18 @@ mod tests {
             "# My Original Notes\n"
         );
         assert!(tmp.path().join("CLAUDE.md").is_file());
+        assert!(tmp.path().join("AGENTS.md").is_file());
+        assert!(tmp.path().join("Welcome.md").is_file());
+        assert!(tmp.path().join("Examples/Weekly review.md").is_file());
+        assert!(tmp.path().join("Examples/Ideas inbox.md").is_file());
+        assert!(tmp.path().join("Examples/Meeting notes.md").is_file());
+        assert!(tmp.path().join("Examples/Reading list.md").is_file());
         assert!(tmp.path().join("Projects/cli-tool/README.md").is_file());
+        let welcome = std::fs::read_to_string(tmp.path().join("Welcome.md")).unwrap();
+        assert!(welcome.contains("Alex"));
+        assert!(welcome.contains("[[Projects/cli-tool/README|CLI Tool]]"));
+        let weekly = std::fs::read_to_string(tmp.path().join("Examples/Weekly review.md")).unwrap();
+        assert!(weekly.contains("[[Projects/cli-tool/README|CLI Tool]]"));
         assert!(load_setup_state(tmp.path()).unwrap().completed);
 
         let logs = workspace_core::list_audit_log(&db, 5).unwrap();
