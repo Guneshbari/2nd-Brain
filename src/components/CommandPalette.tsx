@@ -65,6 +65,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const listRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
     if (open) {
@@ -249,6 +250,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     setActiveIdx(0);
   }, [query]);
 
+  useEffect(() => {
+    if (!open || !listRef.current) return;
+    const activeEl = listRef.current.querySelector<HTMLElement>(".sb-palette-item.active");
+    if (activeEl && typeof activeEl.scrollIntoView === "function") {
+      activeEl.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    }
+  }, [activeIdx, open, items.length]);
+
   if (!open) return null;
 
   const execute = (item: PaletteItem | undefined) => {
@@ -310,7 +319,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </button>
         </div>
 
-        <div className="sb-palette-list">
+        <div className="sb-palette-list" ref={listRef}>
           {items.length === 0 ? (
             <div style={{ padding: "24px 12px", textAlign: "center", color: "var(--sb-muted)", fontSize: 13 }}>
               No matching commands or notes.
