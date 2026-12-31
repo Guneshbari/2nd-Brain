@@ -249,11 +249,11 @@ const WorkspaceShell: React.FC = () => {
   const [tabRenameDraft, setTabRenameDraft] = useState("");
   const [leftWidth, setLeftWidth] = useState<number>(() => {
     const saved = Number(window.localStorage.getItem("sb-left-sidebar-width"));
-    return Number.isFinite(saved) && saved >= 200 && saved <= 440 ? saved : 260;
+    return Number.isFinite(saved) && saved >= 220 && saved <= 460 ? saved : 260;
   });
   const [rightWidth, setRightWidth] = useState<number>(() => {
     const saved = Number(window.localStorage.getItem("sb-right-sidebar-width"));
-    return Number.isFinite(saved) && saved >= 240 && saved <= 480 ? saved : 300;
+    return Number.isFinite(saved) && saved >= 260 && saved <= 520 ? saved : 300;
   });
   const [draggingSide, setDraggingSide] = useState<"left" | "right" | null>(null);
   const vaultMenuRef = useRef<HTMLDivElement | null>(null);
@@ -432,11 +432,11 @@ const WorkspaceShell: React.FC = () => {
     const onMove = (ev: PointerEvent) => {
       const delta = ev.clientX - startX;
       if (side === "left") {
-        const next = Math.min(440, Math.max(200, startWidth + delta));
+        const next = Math.min(460, Math.max(220, startWidth + delta));
         setLeftWidth(next);
         window.localStorage.setItem("sb-left-sidebar-width", String(Math.round(next)));
       } else {
-        const next = Math.min(480, Math.max(240, startWidth - delta));
+        const next = Math.min(520, Math.max(260, startWidth - delta));
         setRightWidth(next);
         window.localStorage.setItem("sb-right-sidebar-width", String(Math.round(next)));
       }

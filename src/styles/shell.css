@@ -350,7 +350,10 @@ input.sb-input,
 .sb-icon-actions {
   display: flex;
   align-items: center;
-  gap: 3px;
+  gap: 2px;
+  flex-shrink: 1;
+  min-width: 0;
+  flex-wrap: wrap;
 }
 
 /* ================= Application Shell ================= */
@@ -366,7 +369,7 @@ input.sb-input,
 
 .sb-sidebar {
   width: var(--sb-sidebar-w);
-  min-width: var(--sb-sidebar-w);
+  min-width: 0;
   max-width: var(--sb-sidebar-w);
   background: var(--sb-sidebar);
   border-right: 1px solid var(--sb-border);
@@ -385,6 +388,8 @@ input.sb-input,
   background: transparent;
   border: none;
   width: 100%;
+  min-width: 0;
+  overflow: hidden;
   text-align: left;
   color: var(--sb-text);
   transition: background var(--sb-fast) var(--sb-ease);
@@ -426,6 +431,8 @@ input.sb-input,
 }
 
 .sb-vault-path {
+  display: block;
+  max-width: 100%;
   font-size: var(--sb-text-xs);
   color: var(--sb-muted);
   white-space: nowrap;
@@ -517,7 +524,15 @@ input.sb-input,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  min-width: 0;
   padding: 12px 12px 6px;
+}
+
+.sb-notes-header .sb-section-label {
+  white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .sb-tree {
@@ -877,17 +892,17 @@ input.sb-input,
 
 .sb-editor-inner {
   width: 100%;
-  max-width: var(--sb-editor-max);
+  max-width: none;
   margin: 0 auto;
-  padding: 44px 48px 96px;
+  padding: 44px clamp(28px, 4vw, 64px) 96px;
   display: flex;
   flex-direction: column;
   flex: 1;
 }
 
 .sb-editor-wrap.focus .sb-editor-inner {
-  max-width: 700px;
-  padding-top: 64px;
+  max-width: none;
+  padding: 64px clamp(32px, 6vw, 96px) 96px;
 }
 
 .sb-breadcrumbs {
@@ -1107,7 +1122,8 @@ input.sb-input,
   line-height: 1.72 !important;
   padding: 0 !important;
   caret-color: var(--sb-accent);
-  max-width: 68ch;
+  width: 100%;
+  max-width: none;
 }
 
 .sb-cm-host .cm-cursor {
@@ -3644,16 +3660,23 @@ body,
   flex: none;
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 6px;
   height: var(--sb-topbar-h);
-  padding: 0 12px;
+  padding: 0 10px;
+  min-width: 0;
+  overflow: hidden;
   border-bottom: 1px solid var(--sb-divider);
+}
+
+.sb-activity-head > .sb-icon-btn {
+  flex-shrink: 0;
 }
 
 .sb-activity-tabs {
   display: inline-flex;
   align-items: center;
   gap: 4px;
+  flex-shrink: 0;
 }
 
 .sb-activity-tab {
@@ -3687,9 +3710,12 @@ body,
   margin: 0;
   flex: 1;
   min-width: 0;
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   color: var(--sb-text);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .sb-activity-body {
@@ -3742,7 +3768,15 @@ body,
   display: flex;
   align-items: center;
   justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+  min-width: 0;
   padding: 2px 4px 8px;
+}
+
+.sb-activity-list-head .sb-section-label,
+.sb-activity-list-head .sb-home-link {
+  white-space: nowrap;
 }
 
 .sb-activity-item {
@@ -4938,6 +4972,8 @@ body,
 .sb-sidebar-footer {
   padding: 14px 12px 6px;
   gap: 10px;
+  min-width: 0;
+  overflow: hidden;
 }
 
 .sb-topbar {
@@ -4947,13 +4983,13 @@ body,
 }
 
 .sb-editor-inner {
-  padding: 48px 56px 96px;
-  max-width: 860px;
+  padding: 44px clamp(28px, 4vw, 64px) 96px;
+  max-width: none;
 }
 
 .sb-right-panel {
-  padding: 16px 18px;
-  gap: 14px;
+  padding: 0;
+  gap: 0;
 }
 
 .sb-page {
