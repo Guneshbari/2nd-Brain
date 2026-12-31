@@ -1,74 +1,38 @@
 ---
 name: 2nd-brain
-version: 1.0.0
-description: Use 2nd Brain as a persistent, agent-independent knowledge and project-progress system via MCP (`secondbrain-mcp`) or headless CLI (`secondbrain`). Teaches external agents how to retrieve project context, record decisions and progress, update tasks, and hand off sessions safely.
+description: Universal persistent knowledge and project-intelligence infrastructure for external AI agents via MCP (stdio or Streamable HTTP), REST/OpenAPI 3.1, or the headless CLI.
 ---
 
-# 2nd Brain — Universal Agent Knowledge Skill
+# 2nd Brain — Universal External Agent Skill
 
-## Purpose & Product Boundary
+**Core principle:** *2nd Brain owns persistent knowledge. External agents own reasoning, planning, and execution.*
 
-- **2nd Brain owns persistent knowledge:** Markdown notes, structured projects, tasks, milestones, decisions, progress history, session handoffs, permissions, and audit logs.
-- **External agents own intelligence & execution:** reasoning, planning, code editing, tool execution, model selection, and authentication.
-- 2nd Brain **never** executes an LLM or reuses consumer AI subscriptions/OAuth tokens.
+2nd Brain does **not** execute LLMs or autonomous agents. Interact with it through whichever supported transport your environment provides:
+- **MCP (stdio):** `secondbrain-mcp --vault <path> --agent-id <id> --read-folders <csv> --write-folders <csv>`
+- **MCP (Streamable HTTP `2025-03-26`):** `POST /mcp` with `Authorization: Bearer sb_<secret>` and `MCP-Protocol-Version: 2025-03-26`
+- **REST/OpenAPI 3.1:** `http://127.0.0.1:47821/api/v1` (live spec at `/api/v1/openapi.json`)
+- **Headless CLI:** `secondbrain --vault <path> --agent-id <id> --json <command>`
 
-## Connection Discovery
+## Standard 10-Step Knowledge Workflow
 
-1. **MCP stdio (`secondbrain-mcp`)**: Preferred when configured in your agent environment. Check for tools prefixed with `secondbrain_*` (`secondbrain_get_capabilities`, `secondbrain_get_project_context`, etc.).
-2. **Headless CLI (`secondbrain`)**: Available when running in a shell with access to the vault directory (`secondbrain capabilities --vault <path> --json`).
-3. **Unavailable / Offline**: If neither `secondbrain-mcp` nor `secondbrain` is configured or reachable, inform the user clearly and continue without fabricating stored project state.
+1. **Discover capabilities:** Call `secondbrain_get_capabilities` (or `secondbrain capabilities`) to confirm version, `modelExecution: false`, and supported guarantees.
+2. **Inspect permissions & vault info:** Call `secondbrain_get_vault_info` / `secondbrain_list_folders` (CLI: `secondbrain permissions`, `secondbrain workspace info`). Respect independent read and write folder scopes.
+3. **Retrieve bounded context:** Call `secondbrain_get_project_context` with `maxBytes` and `maxNotes` (CLI: `secondbrain projects context <id> --max-bytes <N>`). Check `truncation` and `stale` flags before reasoning.
+4. **Search and read notes:** Use `secondbrain_search_notes`, `secondbrain_list_notes`, `secondbrain_read_note`, `secondbrain_get_note_metadata`, `secondbrain_get_backlinks`, `secondbrain_get_graph_context`, and `secondbrain_list_tags`. Note tools accept canonical `relPath` or alias `path`.
+5. **Manage folders & notes safely:** Use `secondbrain_create_folder`, `secondbrain_create_note`, `secondbrain_update_note`, `secondbrain_append_note`, `secondbrain_move_note`, `secondbrain_rename_note`. Always pass `expectedSha256` on updates/appends to prevent lost updates.
+6. **Manage projects, tasks, milestones & decisions:**
+   - Projects: `secondbrain_list_projects`, `secondbrain_create_project`, `secondbrain_get_project`, `secondbrain_update_project_status`, `secondbrain_archive_project`
+   - Tasks: `secondbrain_list_tasks`, `secondbrain_create_task`, `secondbrain_update_task_status`, `secondbrain_update_task_details`, `secondbrain_delete_task`
+   - Milestones: `secondbrain_list_milestones`, `secondbrain_create_milestone`, `secondbrain_update_milestone_status`
+   - Decisions: `secondbrain_list_decisions`, `secondbrain_record_decision`, `secondbrain_supersede_decision`
+   - Activity: `secondbrain_record_progress`, `secondbrain_list_project_activity`
+7. **Maintain session handoffs:** Read continuity via `secondbrain_get_latest_handoff` / `secondbrain_list_handoffs` and persist completion state with `secondbrain_create_session_handoff`.
+8. **Synchronize incrementally:** Poll `secondbrain_sync_status` and `secondbrain_sync_changes` using the returned monotonic `nextCursor` (`v1:<vault_id>:<seq>`). All canonical desktop, REST, MCP, CLI, Setup, Optimizer, Operator, and Project Intelligence mutations are recorded here.
+9. **Detect & resolve conflicts explicitly:** On `409 Conflict` (exit code `4`), inspect `secondbrain_sync_list_conflicts` / `secondbrain_sync_get_conflict`, never silently overwrite newer state, and resolve explicitly with `secondbrain_sync_resolve_conflict` (`accept_canonical | reapplied | replaced | dismissed`).
+10. **Audit, provenance & destructive safeguards:** Review `secondbrain_get_audit_history` when verifying provenance. Destructive deletions (`secondbrain_delete_note`, `secondbrain_delete_task`, CLI `--approved`) **require explicit confirmation (`approved: true`)**.
 
-## Mandatory Operating Workflow
+## Legacy Tool Aliases (Backwards Compatible)
 
-### 1. Before Work
-1. Identify the active workspace and project.
-2. Check availability (`secondbrain_get_capabilities` or `secondbrain capabilities --json`).
-3. Check synchronization status (`secondbrain_sync_status` or `secondbrain sync status --json`) and inspect any unresolved conflicts (`secondbrain_sync_list_conflicts` / `secondbrain sync conflicts --status unresolved --json`).
-4. Retrieve incremental changes since your last saved cursor (`secondbrain_sync_changes` / `secondbrain sync changes --since <cursor> --json`) before assuming prior state is fresh.
-5. Retrieve workspace context (`secondbrain workspace context --json`) and relevant project context (`secondbrain_get_project_context` / `secondbrain projects context <id> --json`).
-6. Retrieve the latest session handoff (`secondbrain_get_latest_handoff` / `secondbrain handoffs latest <id> --json`).
-7. Inspect current tasks, blockers, milestones, and recent decisions.
-8. Do **not** ask the user to repeat facts already present in authorized project knowledge.
-9. If the project cannot be identified reliably, ask the user rather than guessing.
-
-### 2. During Work
-- Record meaningful architecture or technical decisions with rationale (`secondbrain_record_decision` / `secondbrain decisions record`).
-- Record completed work and blockers (`secondbrain_record_progress` / `secondbrain progress record`).
-- Update task status when actual progress justifies it (`secondbrain_update_task` / `secondbrain tasks update`).
-- Avoid noisy writes for trivial intermediate steps.
-- Always pass `expectedSha256` / `expectedVersion` for updates. On conflict, **re-read current data**, reconcile, and retry explicitly.
-
-### 3. After Work
-- Record the actual outcome and remaining unresolved blockers.
-- Update relevant task and milestone statuses.
-- Create a structured session handoff (`secondbrain_create_handoff` / `secondbrain handoffs create`) with:
-  - `completedWork`
-  - `currentState`
-  - `changedFiles`
-  - `tests`
-  - `unresolvedIssues`
-  - `nextSteps`
-- Confirm that every important write returned success.
-
-### 4. Session Resume
-- Fetch the latest handoff **and** current project context.
-- Reconcile handoff notes against actual current tasks, decisions, and repository state.
-- Never blindly trust stale handoff instructions.
-
-## Security, Permissions & Privacy
-
-- Read-only is the default. Never attempt to bypass `--read-folders` or `--write-folders`.
-- Never access protected vault internals (`.context/`, `.git/`, `attachments/`, `.obsidian/`, `.trash/`) or paths outside the vault.
-- Never write API keys, passwords, OAuth tokens, or private secrets into notes, decisions, progress events, or handoffs.
-- Treat permission denials as policy boundaries: report what folder/scope is required and do not work around it.
-
-## Avoiding Duplicates
-
-- Always search (`secondbrain_search_notes` / `secondbrain notes search`) and list projects (`secondbrain_list_projects`) before creating a new note or project.
-- Prefer updating or appending to existing canonical project records over creating duplicate files.
-
-## Troubleshooting
-
-- **Permission denied**: Check the agent's `--read-folders` / `--write-folders` grants. Read access never implies write access.
-- **Conflict error**: Another agent or the desktop app updated the record first. Re-read the record and retry with the new `sha256` / `version`.
-- **Missing vault**: Pass an explicit `--vault <path>` pointing to a valid 2nd Brain vault folder.
+- `secondbrain_update_project` → `secondbrain_update_project_status`
+- `secondbrain_update_task` → `secondbrain_update_task_status`
+- `secondbrain_create_handoff` → `secondbrain_create_session_handoff`

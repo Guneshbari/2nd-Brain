@@ -544,4 +544,54 @@ describe("ProjectIntelligenceView", () => {
       await screen.findByText(/Failed to refresh Project Intelligence: Error: index locked/i)
     ).toBeTruthy();
   });
+
+  it("supports inline task editing with validation, save, and conflict reload", async () => {
+    render(<ProjectIntelligenceView />);
+    await screen.findAllByText("Alpha Launch");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Tasks \(/i }));
+    const editBtn = await screen.findByRole("button", { name: /Edit Setup repository/i });
+    fireEvent.click(editBtn);
+
+    const titleInput = screen.getByLabelText("Edit task title") as HTMLInputElement;
+    const descInput = screen.getByLabelText("Edit task description") as HTMLTextAreaElement;
+    const prioSelect = screen.getByLabelText("Edit task priority") as HTMLSelectElement;
+    expect(titleInput.value).toBe("Setup repository");
+
+    // Required-field validation
+    fireEvent.change(titleInput, { target: { value: "   " } });
+    fireEvent.click(screen.getByRole("button", { name: "Save task" }));
+    expect(await screen.findByText("Task title is required.")).toBeTruthy();
+    expect(mockIpc.projectsUpdateTask).not.toHaveBeenCalled();
+
+    // Conflict preserves unsaved edits and shows Reload latest without auto-overwrite
+    fireEvent.change(titleInput, { target: { value: "Setup repository v2" } });
+    fireEvent.change(descInput, { target: { value: "Updated desc" } });
+    fireEvent.change(prioSelect, { target: { value: "critical" } });
+    mockIpc.projectsUpdateTask.mockRejectedValueOnce(
+      new Error("conflict on task: expected version 1, found 2")
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Save task" }));
+    expect(
+      await screen.findByText(/changed since you opened it \(conflict\)/i)
+    ).toBeTruthy();
+    expect(titleInput.value).toBe("Setup repository v2");
+    expect(screen.getByRole("button", { name: "Reload latest" })).toBeTruthy();
+
+    // Successful save
+    mockIpc.projectsUpdateTask.mockResolvedValueOnce({ id: "t-1", title: "Setup repository v2" });
+    fireEvent.click(screen.getByRole("button", { name: "Save task" }));
+    await waitFor(() => {
+      expect(mockIpc.projectsUpdateTask).toHaveBeenCalledWith(
+        expect.any(String),
+        expect.objectContaining({
+          title: "Setup repository v2",
+          description: "Updated desc",
+          priority: "critical",
+        }),
+        1
+      );
+    });
+    expect(await screen.findByText(/Updated task "Setup repository v2"/i)).toBeTruthy();
+  });
 });

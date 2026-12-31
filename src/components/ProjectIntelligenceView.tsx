@@ -179,6 +179,15 @@ export const ProjectIntelligenceView: React.FC = () => {
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
   const [confirmArchive, setConfirmArchive] = useState(false);
   const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
+  const [editingTaskId, setEditingTaskId] = useState<string | null>(null);
+  const [editTaskTitle, setEditTaskTitle] = useState("");
+  const [editTaskDesc, setEditTaskDesc] = useState("");
+  const [editTaskPriority, setEditTaskPriority] = useState("normal");
+  const [editTaskMilestoneId, setEditTaskMilestoneId] = useState("");
+  const [editTaskVersion, setEditTaskVersion] = useState<number>(1);
+  const [editTaskError, setEditTaskError] = useState<string | null>(null);
+  const [editTaskConflict, setEditTaskConflict] = useState(false);
+  const [editTaskSaving, setEditTaskSaving] = useState(false);
   const [supersedeTargetId, setSupersedeTargetId] = useState<string | null>(null);
   const [handoffHistory, setHandoffHistory] = useState<SessionHandoff[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
@@ -885,78 +894,238 @@ export const ProjectIntelligenceView: React.FC = () => {
                     <p className="sb-settings-help" style={{ margin: 0 }}>No tasks yet.</p>
                   ) : (
                     <div className="sb-settings-list">
-                      {allTasks.map((task) => (
-                        <div key={task.id} className="sb-settings-row">
-                          <div style={{ minWidth: 0 }}>
-                            <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
-                              {task.status === "blocked" ? (
-                                <AlertTriangle size={14} style={{ color: "var(--sb-danger)" }} />
-                              ) : task.status === "done" ? (
-                                <CheckCircle2 size={14} style={{ color: "var(--sb-folder-2)" }} />
-                              ) : null}
-                              <strong>{task.title}</strong>
-                              <span className="sb-dash-usecase-pill">{task.priority}</span>
-                            </div>
-                            <div className="sb-mono-path">
-                              {task.updatedBy} · v{task.version}
-                            </div>
-                          </div>
-                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
-                            <select
-                              className="sb-input"
-                              style={{ width: 140 }}
-                              aria-label={`Status for ${task.title}`}
-                              value={task.status}
-                              onChange={(e) => void handleUpdateTask(task, e.target.value)}
-                            >
-                              <option value="open">open</option>
-                              <option value="in_progress">in_progress</option>
-                              <option value="blocked">blocked</option>
-                              <option value="done">done</option>
-                            </select>
-                            {confirmDeleteTaskId === task.id ? (
-                              <>
-                                <button
-                                  type="button"
-                                  className="sb-btn sb-btn-primary"
-                                  disabled={busy}
-                                  onClick={async () => {
-                                    setConfirmDeleteTaskId(null);
-                                    setBusy(true);
-                                    setError(null);
-                                    try {
-                                      await ipc.projectsDeleteTask(task.id, task.version, true, epoch);
-                                      if (selectedId) await loadDetail(selectedId);
-                                    } catch (err) {
-                                      setError(String(err));
-                                    } finally {
-                                      setBusy(false);
-                                    }
-                                  }}
+                      {allTasks.map((task) => {
+                        const isEditing = editingTaskId === task.id;
+                        return (
+                          <div key={task.id} className="sb-settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 8 }}>
+                            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: 8, width: "100%" }}>
+                              <div style={{ minWidth: 0 }}>
+                                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                                  {task.status === "blocked" ? (
+                                    <AlertTriangle size={14} style={{ color: "var(--sb-danger)" }} />
+                                  ) : task.status === "done" ? (
+                                    <CheckCircle2 size={14} style={{ color: "var(--sb-folder-2)" }} />
+                                  ) : null}
+                                  <strong>{task.title}</strong>
+                                  <span className="sb-dash-usecase-pill">{task.priority}</span>
+                                </div>
+                                {task.description && (
+                                  <div className="sb-settings-help" style={{ margin: "2px 0" }}>
+                                    {task.description}
+                                  </div>
+                                )}
+                                <div className="sb-mono-path">
+                                  {task.updatedBy} · v{task.version}
+                                </div>
+                              </div>
+                              <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                                <select
+                                  className="sb-input"
+                                  style={{ width: 140 }}
+                                  aria-label={`Status for ${task.title}`}
+                                  value={task.status}
+                                  onChange={(e) => void handleUpdateTask(task, e.target.value)}
                                 >
-                                  Confirm
-                                </button>
+                                  <option value="open">open</option>
+                                  <option value="in_progress">in_progress</option>
+                                  <option value="blocked">blocked</option>
+                                  <option value="done">done</option>
+                                </select>
                                 <button
                                   type="button"
                                   className="sb-btn"
-                                  onClick={() => setConfirmDeleteTaskId(null)}
+                                  aria-label={`Edit ${task.title}`}
+                                  onClick={() => {
+                                    if (isEditing) {
+                                      setEditingTaskId(null);
+                                      setEditTaskError(null);
+                                      setEditTaskConflict(false);
+                                    } else {
+                                      setEditingTaskId(task.id);
+                                      setEditTaskTitle(task.title);
+                                      setEditTaskDesc(task.description ?? "");
+                                      setEditTaskPriority(task.priority);
+                                      setEditTaskMilestoneId(task.milestoneId ?? "");
+                                      setEditTaskVersion(task.version);
+                                      setEditTaskError(null);
+                                      setEditTaskConflict(false);
+                                    }
+                                  }}
                                 >
-                                  Cancel
+                                  {isEditing ? "Close" : "Edit"}
                                 </button>
-                              </>
-                            ) : (
-                              <button
-                                type="button"
-                                className="sb-btn"
-                                aria-label={`Delete ${task.title}`}
-                                onClick={() => setConfirmDeleteTaskId(task.id)}
+                                {confirmDeleteTaskId === task.id ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      className="sb-btn sb-btn-primary"
+                                      disabled={busy}
+                                      onClick={async () => {
+                                        setConfirmDeleteTaskId(null);
+                                        setBusy(true);
+                                        setError(null);
+                                        try {
+                                          await ipc.projectsDeleteTask(task.id, task.version, true, epoch);
+                                          if (selectedId) await loadDetail(selectedId);
+                                        } catch (err) {
+                                          setError(String(err));
+                                        } finally {
+                                          setBusy(false);
+                                        }
+                                      }}
+                                    >
+                                      Confirm
+                                    </button>
+                                    <button
+                                      type="button"
+                                      className="sb-btn"
+                                      onClick={() => setConfirmDeleteTaskId(null)}
+                                    >
+                                      Cancel
+                                    </button>
+                                  </>
+                                ) : (
+                                  <button
+                                    type="button"
+                                    className="sb-btn"
+                                    aria-label={`Delete ${task.title}`}
+                                    onClick={() => setConfirmDeleteTaskId(task.id)}
+                                  >
+                                    Delete
+                                  </button>
+                                )}
+                              </div>
+                            </div>
+                            {isEditing && (
+                              <form
+                                className="sb-settings-stack"
+                                aria-label={`Edit task form for ${task.title}`}
+                                style={{ paddingTop: 8, borderTop: "1px solid var(--sb-border)" }}
+                                onSubmit={async (e) => {
+                                  e.preventDefault();
+                                  if (editTaskSaving) return;
+                                  if (!editTaskTitle.trim()) {
+                                    setEditTaskError("Task title is required.");
+                                    setEditTaskConflict(false);
+                                    return;
+                                  }
+                                  setEditTaskSaving(true);
+                                  setEditTaskError(null);
+                                  setEditTaskConflict(false);
+                                  try {
+                                    await ipc.projectsUpdateTask(
+                                      task.id,
+                                      {
+                                        title: editTaskTitle.trim(),
+                                        description: editTaskDesc.trim(),
+                                        priority: editTaskPriority,
+                                        milestoneId: editTaskMilestoneId || null,
+                                        expectedVersion: editTaskVersion,
+                                      },
+                                      epoch
+                                    );
+                                    setEditingTaskId(null);
+                                    setNotice(`Updated task "${editTaskTitle.trim()}".`);
+                                    if (selectedId) await loadDetail(selectedId);
+                                  } catch (err) {
+                                    const msg = String(err);
+                                    const isConflict = /conflict|version mismatch/i.test(msg);
+                                    setEditTaskConflict(isConflict);
+                                    setEditTaskError(
+                                      isConflict
+                                        ? `This task changed since you opened it (conflict). Your edits are preserved. ${msg}`
+                                        : msg
+                                    );
+                                  } finally {
+                                    setEditTaskSaving(false);
+                                  }
+                                }}
                               >
-                                Delete
-                              </button>
+                                <div className="sb-dash-layout">
+                                  <input
+                                    className="sb-input"
+                                    aria-label="Edit task title"
+                                    placeholder="Task title"
+                                    value={editTaskTitle}
+                                    onChange={(e) => setEditTaskTitle(e.target.value)}
+                                  />
+                                  <select
+                                    className="sb-input"
+                                    aria-label="Edit task priority"
+                                    value={editTaskPriority}
+                                    onChange={(e) => setEditTaskPriority(e.target.value)}
+                                  >
+                                    <option value="low">low</option>
+                                    <option value="normal">normal</option>
+                                    <option value="high">high</option>
+                                    <option value="critical">critical</option>
+                                  </select>
+                                </div>
+                                <textarea
+                                  className="sb-textarea"
+                                  rows={2}
+                                  aria-label="Edit task description"
+                                  placeholder="Task description"
+                                  value={editTaskDesc}
+                                  onChange={(e) => setEditTaskDesc(e.target.value)}
+                                />
+                                <select
+                                  className="sb-input"
+                                  aria-label="Edit task milestone"
+                                  value={editTaskMilestoneId}
+                                  onChange={(e) => setEditTaskMilestoneId(e.target.value)}
+                                >
+                                  <option value="">No milestone</option>
+                                  {detail.milestones.map((ms) => (
+                                    <option key={ms.id} value={ms.id}>
+                                      {ms.title}
+                                    </option>
+                                  ))}
+                                </select>
+                                {editTaskError && (
+                                  <div className="sb-error-banner" role="alert">
+                                    {editTaskError}
+                                  </div>
+                                )}
+                                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                                  <button
+                                    type="submit"
+                                    className="sb-btn sb-btn-primary"
+                                    disabled={editTaskSaving}
+                                  >
+                                    {editTaskSaving ? "Saving..." : "Save task"}
+                                  </button>
+                                  {editTaskConflict && (
+                                    <button
+                                      type="button"
+                                      className="sb-btn"
+                                      onClick={async () => {
+                                        if (selectedId) await loadDetail(selectedId);
+                                        setEditTaskConflict(false);
+                                        setEditTaskError(null);
+                                        setEditingTaskId(null);
+                                      }}
+                                    >
+                                      Reload latest
+                                    </button>
+                                  )}
+                                  <button
+                                    type="button"
+                                    className="sb-btn"
+                                    onClick={() => {
+                                      setEditingTaskId(null);
+                                      setEditTaskError(null);
+                                      setEditTaskConflict(false);
+                                    }}
+                                  >
+                                    Cancel edit
+                                  </button>
+                                </div>
+                              </form>
                             )}
                           </div>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                   )}
                 </div>

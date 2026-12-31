@@ -1,44 +1,46 @@
-# 2nd Brain — Authenticated MCP Streamable HTTP (`/mcp`)
+# 2nd Brain — MCP Streamable HTTP & Canonical Contract
 
-Remote MCP Streamable HTTP exposes the **exact same 21 knowledge & synchronization tools** as the local stdio MCP server (`secondbrain-mcp`) over the shared `KnowledgeService`, `projects`, `context_engine`, and `knowledge_sync`.
+2nd Brain exposes **45 canonical MCP tools** generated from a single shared contract (`src-tauri/src/mcp_contract.rs`) across BOTH:
+- **stdio MCP:** `secondbrain-mcp --vault <path> --agent-id <id> --read-folders <csv> --write-folders <csv>`
+- **Streamable HTTP MCP:** `POST /mcp` and `DELETE /mcp` (protocol revision `2025-03-26`)
 
-## Supported Protocol Revision
+## Streamable HTTP Protocol Rules
 
-- **Streamable HTTP:** `2025-03-26` (returned on `initialize` in both the JSON result and `MCP-Protocol-Version` response header).
-- Any request supplying an unsupported `MCP-Protocol-Version` header is rejected with `400 Bad Request`.
-- Sessions are **credential-bound** with a 1-hour idle TTL: non-`initialize` requests must include `Mcp-Session-Id`; cross-credential access/deletion returns `403 Forbidden`; unknown, expired, or deleted sessions return `404 Not Found`.
+- Send `Authorization: Bearer sb_<secret>` on every request.
+- Send `MCP-Protocol-Version: 2025-03-26` (validated by server; unsupported values are rejected).
+- `initialize` returns `Mcp-Session-Id` bound to the issuing credential (1-hour inactivity TTL).
+- Subsequent requests include `Mcp-Session-Id` and `MCP-Protocol-Version: 2025-03-26`.
+- `DELETE /mcp` terminates the session; reusing a deleted session returns `404`.
+- CORS preflight (`OPTIONS`) permits `Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version`.
 
-## Endpoint
+## Canonical Tools (45)
 
-- `POST /mcp` — JSON-RPC 2.0 requests and notifications (notifications return `202 Accepted`).
-- `DELETE /mcp` — closes the session identified by `Mcp-Session-Id`.
-- `GET /mcp` — returns `405 Method Not Allowed` (use `POST`).
+### Discovery, Folders, Notes, Graph & Audit
+- `secondbrain_get_capabilities`, `secondbrain_get_vault_info`, `secondbrain_get_audit_history`
+- `secondbrain_list_folders`, `secondbrain_create_folder`, `secondbrain_list_tags`
+- `secondbrain_list_notes`, `secondbrain_search_notes`, `secondbrain_read_note`, `secondbrain_get_note_metadata`
+- `secondbrain_create_note`, `secondbrain_update_note`, `secondbrain_append_note`
+- `secondbrain_move_note`, `secondbrain_rename_note`, `secondbrain_delete_note` (requires `approved: true`)
+- `secondbrain_get_backlinks`, `secondbrain_get_graph_context`
 
-## Authentication
+Note tools accept canonical `relPath` or legacy alias `path`.
 
-Every `/mcp` request requires:
+### Project Intelligence Lifecycle
+- `secondbrain_list_projects`, `secondbrain_create_project`, `secondbrain_get_project`
+- `secondbrain_get_project_context` (supports `maxBytes` and `maxNotes` on both transports)
+- `secondbrain_update_project_status`, `secondbrain_archive_project`
+- `secondbrain_list_tasks`, `secondbrain_create_task`, `secondbrain_update_task_status`, `secondbrain_update_task_details`, `secondbrain_delete_task` (requires `approved: true`)
+- `secondbrain_list_milestones`, `secondbrain_create_milestone`, `secondbrain_update_milestone_status`
+- `secondbrain_record_decision`, `secondbrain_list_decisions`, `secondbrain_supersede_decision`
+- `secondbrain_record_progress`, `secondbrain_list_project_activity`
+- `secondbrain_create_session_handoff`, `secondbrain_get_latest_handoff`, `secondbrain_list_handoffs`
 
-```http
-Authorization: Bearer sb_<secret>
-Content-Type: application/json
-```
+### Universal Synchronization & Conflicts
+- `secondbrain_sync_status`, `secondbrain_sync_changes`
+- `secondbrain_sync_list_conflicts`, `secondbrain_sync_get_conflict`, `secondbrain_sync_resolve_conflict`
 
-On `initialize`, the server returns an `Mcp-Session-Id` response header.
+## Backwards-Compatible Legacy Aliases
 
-## Client Configuration Example
-
-```json
-{
-  "mcpServers": {
-    "2nd-brain": {
-      "url": "http://127.0.0.1:47821/mcp",
-      "transport": "streamable-http",
-      "headers": {
-        "Authorization": "Bearer <YOUR_SB_TOKEN>"
-      }
-    }
-  }
-}
-```
-
-For remote/LAN access, terminate TLS in front of 2nd Brain (Caddy, nginx, or Tailscale) and keep 2nd Brain bound to `127.0.0.1`.
+- `secondbrain_update_project` → `secondbrain_update_project_status`
+- `secondbrain_update_task` → `secondbrain_update_task_status`
+- `secondbrain_create_handoff` → `secondbrain_create_session_handoff`

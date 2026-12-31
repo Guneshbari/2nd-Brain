@@ -392,6 +392,40 @@ pub fn list_children(
     Ok(entries)
 }
 
+fn create_note_inner(
+    db: &mut Database,
+    root: &std::path::Path,
+    parent: &str,
+    name: &str,
+) -> Result<NoteMeta, String> {
+    let meta = index::create_note(db, root, parent, name)?;
+    if let Err(err) = crate::knowledge_sync::append_change(
+        db,
+        &desktop_principal(),
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "note",
+            entity_id: &meta.id,
+            operation: "create",
+            rel_path: Some(&meta.path),
+            project_id: None,
+            prev_rev: None,
+            new_rev: meta.sha256.as_deref(),
+            source_ref: None,
+            summary: Some(&format!("Created note {}", meta.path)),
+        },
+    ) {
+        if let Err(rb_err) = index::delete_note(db, root, &meta.path) {
+            log::error!(
+                "[commands] create_note rollback failed for \"{}\": {rb_err}",
+                meta.path
+            );
+            return Err(format!("{err}; rollback failed ({rb_err})"));
+        }
+        return Err(err);
+    }
+    Ok(meta)
+}
+
 #[tauri::command]
 pub fn create_note(
     state: State<'_, AppState>,
@@ -402,7 +436,7 @@ pub fn create_note(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    index::create_note(db, &root, &parent, &name)
+    create_note_inner(db, &root, &parent, &name)
 }
 
 #[tauri::command]
@@ -420,6 +454,61 @@ pub fn read_note(
     index::read_note(root, &path)
 }
 
+fn write_note_inner(
+    db: &mut Database,
+    root: &std::path::Path,
+    path: &str,
+    content: &str,
+    doc_id: Option<&str>,
+    expected_sha: Option<&str>,
+) -> Result<NoteMeta, String> {
+    let clean = path.replace('\\', "/").trim_start_matches('/').to_string();
+    let prev_meta = index::get_note_meta(db, &clean).ok().flatten();
+    let prev_sha = prev_meta.as_ref().and_then(|m| m.sha256.clone());
+    let prev_bytes = validate_rel_path(root, &clean)
+        .ok()
+        .filter(|p| p.is_file())
+        .and_then(|p| std::fs::read(p).ok());
+    let meta = index::write_note(db, root, path, content, doc_id, expected_sha)?;
+    let op = if prev_meta.is_some() {
+        "update"
+    } else {
+        "create"
+    };
+    if prev_sha.as_deref() != meta.sha256.as_deref() || op == "create" {
+        if let Err(err) = crate::knowledge_sync::append_change(
+            db,
+            &desktop_principal(),
+            crate::knowledge_sync::AppendChangeInput {
+                entity_type: "note",
+                entity_id: &meta.id,
+                operation: op,
+                rel_path: Some(&meta.path),
+                project_id: None,
+                prev_rev: prev_sha.as_deref(),
+                new_rev: meta.sha256.as_deref(),
+                source_ref: None,
+                summary: Some(&format!(
+                    "{} note {}",
+                    if op == "create" { "Created" } else { "Updated" },
+                    meta.path
+                )),
+            },
+        ) {
+            if let Ok(abs) = validate_rel_path(root, &meta.path) {
+                if let Some(orig) = prev_bytes {
+                    let _ = atomic_write_bytes(&abs, &orig);
+                    let _ = index::index_single_note(db, root, &meta.path, None);
+                } else {
+                    let _ = index::delete_note(db, root, &meta.path);
+                }
+            }
+            return Err(err);
+        }
+    }
+    Ok(meta)
+}
+
 #[tauri::command]
 pub fn write_note(
     state: State<'_, AppState>,
@@ -432,7 +521,7 @@ pub fn write_note(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    index::write_note(
+    write_note_inner(
         db,
         &root,
         &path,
@@ -453,16 +542,65 @@ pub fn write_note_if_missing(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    index::write_note_if_missing(db, &root, &path, &content, doc_id.as_deref())
+    let created = index::write_note_if_missing(db, &root, &path, &content, doc_id.as_deref())?;
+    if created {
+        let clean = path.replace('\\', "/").trim_start_matches('/').to_string();
+        let meta = index::get_note_meta(db, &clean).ok().flatten();
+        let entity_id = meta.as_ref().map(|m| m.id.as_str()).unwrap_or(&clean);
+        let new_sha = meta.as_ref().and_then(|m| m.sha256.as_deref());
+        if let Err(err) = crate::knowledge_sync::append_change(
+            db,
+            &desktop_principal(),
+            crate::knowledge_sync::AppendChangeInput {
+                entity_type: "note",
+                entity_id,
+                operation: "create",
+                rel_path: Some(&clean),
+                project_id: None,
+                prev_rev: None,
+                new_rev: new_sha,
+                source_ref: None,
+                summary: Some(&format!("Created note {clean}")),
+            },
+        ) {
+            let _ = index::delete_note(db, &root, &clean);
+            return Err(err);
+        }
+    }
+    Ok(created)
 }
 
 fn delete_path_inner(db: &mut Database, root: &std::path::Path, path: &str) -> Result<(), String> {
-    let abs = validate_rel_path(root, path)?;
+    let clean = path.replace('\\', "/").trim_start_matches('/').to_string();
+    let abs = validate_rel_path(root, &clean)?;
     folder_safety::validate_delete_target(&abs)?;
-    if abs.is_file() {
-        trash::save_trash_copy(root, path, &abs)?;
+    let prev_meta = index::get_note_meta(db, &clean).ok().flatten();
+    let entity_id = prev_meta
+        .as_ref()
+        .map(|m| m.id.clone())
+        .unwrap_or_else(|| clean.clone());
+    let prev_sha = prev_meta.as_ref().and_then(|m| m.sha256.clone());
+    let is_file = abs.is_file();
+    if is_file {
+        trash::save_trash_copy(root, &clean, &abs)?;
     }
-    index::delete_note(db, root, path)
+    index::delete_note(db, root, &clean)?;
+    crate::knowledge_sync::append_change(
+        db,
+        &desktop_principal(),
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: if is_file { "note" } else { "folder" },
+            entity_id: &entity_id,
+            operation: "delete",
+            rel_path: Some(&clean),
+            project_id: None,
+            prev_rev: prev_sha.as_deref(),
+            new_rev: None,
+            source_ref: None,
+            summary: Some(&format!("Deleted {clean}")),
+        },
+    )?;
+    Ok(())
 }
 
 #[tauri::command]
@@ -567,6 +705,49 @@ pub fn delete_trash_copy(
     trash::delete_trash_copy(root, &stamp, &rel_path)
 }
 
+fn restore_trash_copy_inner(
+    db: &mut Database,
+    root: &std::path::Path,
+    stamp: &str,
+    rel_path: &str,
+) -> Result<String, String> {
+    let restored = trash::restore_trash_copy(root, stamp, rel_path)?;
+    if let Some((parent, _)) = restored.rsplit_once('/') {
+        if !parent.is_empty() {
+            index::upsert_folder_chain(db, parent)?;
+        }
+    }
+    let lower = restored.to_ascii_lowercase();
+    let is_md = lower.ends_with(".md") || lower.ends_with(".markdown");
+    if is_md {
+        index::index_single_note(db, root, &restored, None)?;
+        index::flush_deferred_links(db)?;
+    }
+    let meta = if is_md {
+        index::get_note_meta(db, &restored).ok().flatten()
+    } else {
+        None
+    };
+    let entity_id = meta.as_ref().map(|m| m.id.as_str()).unwrap_or(&restored);
+    let new_sha = meta.as_ref().and_then(|m| m.sha256.as_deref());
+    crate::knowledge_sync::append_change(
+        db,
+        &desktop_principal(),
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: if is_md { "note" } else { "file" },
+            entity_id,
+            operation: "restore",
+            rel_path: Some(&restored),
+            project_id: None,
+            prev_rev: None,
+            new_rev: new_sha,
+            source_ref: Some(stamp),
+            summary: Some(&format!("Restored from Trash: {restored}")),
+        },
+    )?;
+    Ok(restored)
+}
+
 #[tauri::command]
 pub fn restore_trash_copy(
     state: State<'_, AppState>,
@@ -577,18 +758,7 @@ pub fn restore_trash_copy(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    let restored = trash::restore_trash_copy(&root, &stamp, &rel_path)?;
-    if let Some((parent, _)) = restored.rsplit_once('/') {
-        if !parent.is_empty() {
-            index::upsert_folder_chain(db, parent)?;
-        }
-    }
-    let lower = restored.to_ascii_lowercase();
-    if lower.ends_with(".md") || lower.ends_with(".markdown") {
-        index::index_single_note(db, &root, &restored, None)?;
-        index::flush_deferred_links(db)?;
-    }
-    Ok(restored)
+    restore_trash_copy_inner(db, &root, &stamp, &rel_path)
 }
 
 #[tauri::command]
@@ -707,9 +877,10 @@ pub fn create_folder(
     } else {
         format!("{}/{}", parent.trim_end_matches('/'), name)
     };
-    let abs = validate_rel_path(&root, &rel)?;
-    std::fs::create_dir_all(&abs).map_err(|e| format!("failed to create folder: {e}"))?;
-    index::upsert_folder_chain(db, &rel)
+    let mut svc = crate::knowledge_api::KnowledgeService::new(db, &root);
+    svc.create_folder(&desktop_principal(), &rel)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -721,9 +892,10 @@ pub fn ensure_folder(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    let abs = validate_rel_path(&root, &path)?;
-    std::fs::create_dir_all(&abs).map_err(|e| format!("failed to ensure folder: {e}"))?;
-    index::upsert_folder_chain(db, &path)
+    let mut svc = crate::knowledge_api::KnowledgeService::new(db, &root);
+    svc.create_folder(&desktop_principal(), &path)
+        .map(|_| ())
+        .map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -1139,6 +1311,39 @@ pub fn read_binary_file(
     Ok(Response::new(bytes))
 }
 
+fn write_binary_file_inner(
+    db: &mut Database,
+    root: &std::path::Path,
+    rel_path: &str,
+    bytes: &[u8],
+) -> Result<FileStat, String> {
+    let stat = attachments::write_binary_file(db, root, rel_path, bytes)?;
+    let clean = rel_path
+        .replace('\\', "/")
+        .trim_start_matches('/')
+        .to_string();
+    let sha = crate::workspace_core::sha256_bytes(bytes);
+    crate::knowledge_sync::append_change(
+        db,
+        &desktop_principal(),
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "file",
+            entity_id: &clean,
+            operation: "update",
+            rel_path: Some(&clean),
+            project_id: None,
+            prev_rev: None,
+            new_rev: Some(&sha),
+            source_ref: None,
+            summary: Some(&format!(
+                "Updated attachment {clean} ({} bytes)",
+                bytes.len()
+            )),
+        },
+    )?;
+    Ok(stat)
+}
+
 #[tauri::command]
 pub fn write_binary_file(
     state: State<'_, AppState>,
@@ -1149,7 +1354,7 @@ pub fn write_binary_file(
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, meta.expected_epoch)?;
     let (root, db) = open_vault_parts(&mut guard)?;
-    attachments::write_binary_file(db, &root, &meta.rel_path, bytes)
+    write_binary_file_inner(db, &root, &meta.rel_path, bytes)
 }
 
 #[tauri::command]
@@ -2636,5 +2841,138 @@ mod tests {
         assert_eq!(err, "refusing a trash directory behind a symlink");
         // Original note must remain untouched on disk.
         assert!(note.is_file());
+    }
+
+    #[test]
+    fn stage_615a_desktop_mutations_emit_deduped_scoped_ledger_events() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let desktop = desktop_principal();
+        let scoped_ro = crate::ai_runtime::AgentPrincipal::read_only(
+            "reader",
+            "Scoped Reader",
+            "mcp-http",
+            "s-615a",
+            vec!["Projects".into()],
+        );
+
+        // 1. Folder creation via KnowledgeService (idempotent second call emits NO duplicate).
+        {
+            let mut svc = crate::knowledge_api::KnowledgeService::new(&mut db, tmp.path());
+            svc.create_folder(&desktop, "Projects").unwrap();
+            svc.create_folder(&desktop, "Projects").unwrap();
+            svc.create_folder(&desktop, "Private").unwrap();
+        }
+
+        // 2. Desktop create_note, write_note (edit + no-op), delete_path, and Trash restore.
+        let created = create_note_inner(&mut db, tmp.path(), "Projects", "spec.md").unwrap();
+        assert!(created.path.ends_with("spec.md"));
+        let edited = write_note_inner(
+            &mut db,
+            tmp.path(),
+            "Projects/spec.md",
+            "# Spec v1",
+            None,
+            None,
+        )
+        .unwrap();
+        // No-op save with identical bytes must NOT emit a duplicate update event.
+        write_note_inner(
+            &mut db,
+            tmp.path(),
+            "Projects/spec.md",
+            "# Spec v1",
+            None,
+            edited.sha256.as_deref(),
+        )
+        .unwrap();
+        // Private note must stay hidden from scoped_ro.
+        create_note_inner(&mut db, tmp.path(), "Private", "secret.md").unwrap();
+
+        // Delete creates Trash recovery copy + delete tombstone.
+        delete_path_inner(&mut db, tmp.path(), "Projects/spec.md").unwrap();
+        let copies = trash::list_trash_copies(tmp.path()).unwrap();
+        let spec_copy = copies
+            .iter()
+            .find(|c| c.rel_path == "Projects/spec.md")
+            .expect("trash copy must exist");
+        restore_trash_copy_inner(&mut db, tmp.path(), &spec_copy.stamp, &spec_copy.rel_path)
+            .unwrap();
+
+        // 3. Attachment binary write emits metadata-only event (no raw binary bytes).
+        write_binary_file_inner(&mut db, tmp.path(), "Projects/diagram.bin", b"\x00\x01BIN")
+            .unwrap();
+
+        let all = crate::knowledge_sync::get_changes_since(
+            &db,
+            &desktop,
+            None,
+            crate::knowledge_sync::ChangesOptions {
+                limit: Some(50),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let folder_creates = all
+            .changes
+            .iter()
+            .filter(|c| {
+                c.entity_type == "folder"
+                    && c.operation == "create"
+                    && c.rel_path.as_deref() == Some("Projects")
+            })
+            .count();
+        assert_eq!(
+            folder_creates, 1,
+            "idempotent create_folder must not duplicate"
+        );
+
+        let spec_updates = all
+            .changes
+            .iter()
+            .filter(|c| {
+                c.entity_type == "note"
+                    && c.operation == "update"
+                    && c.rel_path.as_deref() == Some("Projects/spec.md")
+            })
+            .count();
+        assert_eq!(
+            spec_updates, 1,
+            "no-op editor save must not emit duplicate update"
+        );
+
+        assert!(all.changes.iter().any(|c| {
+            c.operation == "delete" && c.rel_path.as_deref() == Some("Projects/spec.md")
+        }));
+        assert!(all.changes.iter().any(|c| {
+            c.operation == "restore" && c.rel_path.as_deref() == Some("Projects/spec.md")
+        }));
+        let att_ev = all
+            .changes
+            .iter()
+            .find(|c| {
+                c.entity_type == "file" && c.rel_path.as_deref() == Some("Projects/diagram.bin")
+            })
+            .expect("attachment metadata event missing");
+        assert!(att_ev.summary.as_deref().unwrap_or("").contains("5 bytes"));
+        assert!(!att_ev.summary.as_deref().unwrap_or("").contains("BIN"));
+
+        // Scoped reader MUST see Projects events and MUST NOT see Private events.
+        let scoped = crate::knowledge_sync::get_changes_since(
+            &db,
+            &scoped_ro,
+            None,
+            crate::knowledge_sync::ChangesOptions {
+                limit: Some(50),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(!scoped.changes.is_empty());
+        assert!(scoped.changes.iter().all(|c| c
+            .rel_path
+            .as_deref()
+            .unwrap_or("")
+            .starts_with("Projects")));
     }
 }

@@ -711,8 +711,27 @@ impl<'a> KnowledgeService<'a> {
         let clean = self.authorize_write(principal, "create_folder", &valid)?;
         let abs =
             validate_rel_path(self.vault_root, &clean).map_err(KnowledgeError::InvalidPath)?;
+        let existed = abs.is_dir();
         std::fs::create_dir_all(&abs).map_err(|e| KnowledgeError::Io(e.to_string()))?;
         index::upsert_folder_chain(self.db, &clean).map_err(KnowledgeError::Database)?;
+        if !existed {
+            crate::knowledge_sync::append_change(
+                self.db,
+                principal,
+                crate::knowledge_sync::AppendChangeInput {
+                    entity_type: "folder",
+                    entity_id: &clean,
+                    operation: "create",
+                    rel_path: Some(&clean),
+                    project_id: None,
+                    prev_rev: None,
+                    new_rev: None,
+                    source_ref: None,
+                    summary: Some(&format!("Created folder {clean}")),
+                },
+            )
+            .map_err(KnowledgeError::Database)?;
+        }
         self.audit(
             principal,
             "create_folder",
