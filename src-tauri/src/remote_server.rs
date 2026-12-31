@@ -521,7 +521,7 @@ async fn handle_connection(
             )
             .with_header(
                 "Access-Control-Allow-Headers",
-                "Authorization, Content-Type, Mcp-Session-Id",
+                "Authorization, Content-Type, Mcp-Session-Id, MCP-Protocol-Version",
             );
         resp = apply_cors(resp, origin, &shared.config.allowed_origins);
         write_http_response(&mut stream, &resp).await;
@@ -1501,21 +1501,24 @@ fn mcp_call_tool(
         }
         "secondbrain_read_note" => {
             let svc = KnowledgeService::new(db, &shared.vault_root);
-            svc.read_note(principal, req_str("relPath")?)
+            let rel = req_str("relPath").or_else(|_| req_str("path"))?;
+            svc.read_note(principal, rel)
                 .map(|v| json!(v))
                 .map_err(|e| format!("{e:?}"))
         }
         "secondbrain_create_note" => {
             let mut svc = KnowledgeService::new(db, &shared.vault_root);
-            svc.create_note(principal, req_str("relPath")?, req_str("content")?)
+            let rel = req_str("relPath").or_else(|_| req_str("path"))?;
+            svc.create_note(principal, rel, req_str("content")?)
                 .map(|v| json!(v))
                 .map_err(|e| format!("{e:?}"))
         }
         "secondbrain_update_note" => {
             let mut svc = KnowledgeService::new(db, &shared.vault_root);
+            let rel = req_str("relPath").or_else(|_| req_str("path"))?;
             svc.update_note(
                 principal,
-                req_str("relPath")?,
+                rel,
                 req_str("content")?,
                 args.get("expectedSha256").and_then(|v| v.as_str()),
             )
@@ -1524,9 +1527,10 @@ fn mcp_call_tool(
         }
         "secondbrain_append_note" => {
             let mut svc = KnowledgeService::new(db, &shared.vault_root);
+            let rel = req_str("relPath").or_else(|_| req_str("path"))?;
             svc.append_note(
                 principal,
-                req_str("relPath")?,
+                rel,
                 req_str("addition")?,
                 args.get("expectedSha256").and_then(|v| v.as_str()),
             )
@@ -2125,5 +2129,538 @@ mod tests {
         assert_eq!(st, 413);
 
         handle.stop();
+    }
+
+    #[tokio::test]
+    async fn concurrent_multi_agent_sync_and_conflict_integrity() {
+        use std::collections::BTreeSet;
+
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open_vault(tmp.path()).unwrap();
+        let alpha = create_credential(
+            &db,
+            CreateCredentialInput {
+                agent_id: "agent-alpha".into(),
+                display_name: "Alpha".into(),
+                read_folders: vec!["Shared".into(), "Private".into()],
+                write_folders: vec!["Shared".into(), "Private".into()],
+                expires_in_days: Some(7),
+            },
+        )
+        .unwrap();
+        let beta = create_credential(
+            &db,
+            CreateCredentialInput {
+                agent_id: "agent-beta".into(),
+                display_name: "Beta".into(),
+                read_folders: vec!["Shared".into()],
+                write_folders: vec!["Shared".into()],
+                expires_in_days: Some(7),
+            },
+        )
+        .unwrap();
+        drop(db);
+
+        let free_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg = RemoteAccessConfig {
+            enabled: true,
+            bind_addr: "127.0.0.1".into(),
+            port: free_port,
+            allowed_origins: vec![],
+            allow_network_exposure: false,
+            max_requests_per_min: 1_000,
+            max_body_bytes: 128 * 1024,
+            updated_ms: now_ms(),
+        };
+        let handle = start_server(tmp.path().to_path_buf(), cfg).await.unwrap();
+        let addr = handle.addr;
+        let auth_a = format!("Bearer {}", alpha.secret);
+        let auth_b = format!("Bearer {}", beta.secret);
+
+        // Concurrent REST writes (Alpha) + MCP Streamable HTTP writes (Beta) + Private write (Alpha).
+        let mut tasks = Vec::new();
+        for i in 0..6 {
+            let auth = auth_a.clone();
+            tasks.push(tokio::spawn(async move {
+                let body = serde_json::to_string(&json!({
+                    "relPath": format!("Shared/alpha-{i}.md"),
+                    "content": format!("# Alpha {i}")
+                }))
+                .unwrap();
+                let (st, _, _) = send_raw(
+                    addr,
+                    "POST",
+                    "/api/v1/notes",
+                    &[
+                        ("Authorization", &auth),
+                        ("Content-Type", "application/json"),
+                    ],
+                    &body,
+                )
+                .await;
+                assert_eq!(st, 201, "alpha REST create {i} failed");
+            }));
+        }
+        // Beta writes through MCP Streamable HTTP.
+        let (st, h, _) = send_raw(
+            addr,
+            "POST",
+            "/mcp",
+            &[
+                ("Authorization", &auth_b),
+                ("Content-Type", "application/json"),
+            ],
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}).to_string(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        let beta_sid = h
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("Mcp-Session-Id: ")
+                    .or_else(|| l.strip_prefix("mcp-session-id: "))
+            })
+            .unwrap()
+            .trim()
+            .to_string();
+
+        for i in 0..6 {
+            let auth = auth_b.clone();
+            let sid = beta_sid.clone();
+            tasks.push(tokio::spawn(async move {
+                let body = json!({
+                    "jsonrpc": "2.0",
+                    "id": i + 10,
+                    "method": "tools/call",
+                    "params": {
+                        "name": "secondbrain_create_note",
+                        "arguments": {
+                            "path": format!("Shared/beta-{i}.md"),
+                            "content": format!("# Beta {i}")
+                        }
+                    }
+                })
+                .to_string();
+                let (st, _, resp) = send_raw(
+                    addr,
+                    "POST",
+                    "/mcp",
+                    &[
+                        ("Authorization", &auth),
+                        ("Content-Type", "application/json"),
+                        ("Mcp-Session-Id", &sid),
+                        ("MCP-Protocol-Version", "2025-03-26"),
+                    ],
+                    &body,
+                )
+                .await;
+                assert_eq!(st, 200, "beta MCP create {i} failed: {resp}");
+                let v: Value = serde_json::from_str(&resp).unwrap();
+                assert!(v.get("error").is_none(), "beta MCP error: {v}");
+                assert_ne!(
+                    v["result"]["isError"].as_bool(),
+                    Some(true),
+                    "beta MCP tool error: {v}"
+                );
+            }));
+        }
+        // Alpha writes a Private note that Beta MUST NOT see in sync/changes.
+        let (st, _, _) = send_raw(
+            addr,
+            "POST",
+            "/api/v1/notes",
+            &[
+                ("Authorization", &auth_a),
+                ("Content-Type", "application/json"),
+            ],
+            &json!({"relPath": "Private/secret.md", "content": "# Secret"}).to_string(),
+        )
+        .await;
+        assert_eq!(st, 201);
+
+        for t in tasks {
+            t.await.unwrap();
+        }
+
+        // Paginate /api/v1/sync/changes with small limit=3 for both Alpha and Beta.
+        async fn collect_changes(addr: SocketAddr, auth: &str) -> (Vec<Value>, Vec<i64>) {
+            let mut cursor: Option<String> = None;
+            let mut all = Vec::new();
+            let mut seqs = Vec::new();
+            for _ in 0..20 {
+                let path = match &cursor {
+                    None => "/api/v1/sync/changes?limit=3".to_string(),
+                    Some(c) => format!("/api/v1/sync/changes?since={c}&limit=3"),
+                };
+                let (st, _, body) =
+                    send_raw(addr, "GET", &path, &[("Authorization", auth)], "").await;
+                assert_eq!(st, 200, "sync/changes failed: {body}");
+                let v: Value = serde_json::from_str(&body).unwrap();
+                let changes = v["changes"].as_array().unwrap();
+                for ch in changes {
+                    seqs.push(ch["seq"].as_i64().unwrap());
+                    all.push(ch.clone());
+                }
+                if !v["hasMore"].as_bool().unwrap_or(false) {
+                    break;
+                }
+                cursor = v["nextCursor"].as_str().map(|s| s.to_string());
+            }
+            (all, seqs)
+        }
+
+        let (alpha_changes, alpha_seqs) = collect_changes(addr, &auth_a).await;
+        let (beta_changes, beta_seqs) = collect_changes(addr, &auth_b).await;
+
+        // Strictly increasing sequence numbers with zero duplicates.
+        assert_eq!(alpha_changes.len(), 13, "alpha must see all 13 events");
+        assert_eq!(
+            beta_changes.len(),
+            12,
+            "beta must see only 12 Shared events"
+        );
+        assert!(alpha_seqs.windows(2).all(|w| w[0] < w[1]));
+        assert!(beta_seqs.windows(2).all(|w| w[0] < w[1]));
+        let alpha_paths: BTreeSet<_> = alpha_changes
+            .iter()
+            .filter_map(|c| c["relPath"].as_str())
+            .collect();
+        let beta_paths: BTreeSet<_> = beta_changes
+            .iter()
+            .filter_map(|c| c["relPath"].as_str())
+            .collect();
+        assert!(alpha_paths.contains("Private/secret.md"));
+        assert!(!beta_paths.contains("Private/secret.md"));
+
+        // Stale concurrent update produces 409 Conflict, persists conflict record, and resolves explicitly.
+        let (st, _, _) = send_raw(
+            addr,
+            "PUT",
+            "/api/v1/notes",
+            &[
+                ("Authorization", &auth_b),
+                ("Content-Type", "application/json"),
+            ],
+            &json!({
+                "relPath": "Shared/alpha-0.md",
+                "content": "# Stale overwrite",
+                "expectedSha256": "deadbeef"
+            })
+            .to_string(),
+        )
+        .await;
+        assert_eq!(st, 409);
+
+        let (st, _, conflicts_body) = send_raw(
+            addr,
+            "GET",
+            "/api/v1/sync/conflicts",
+            &[("Authorization", &auth_a)],
+            "",
+        )
+        .await;
+        assert_eq!(st, 200);
+        let conflicts_val: Value = serde_json::from_str(&conflicts_body).unwrap();
+        let conflict_id = conflicts_val
+            .as_array()
+            .and_then(|arr| arr.first())
+            .and_then(|c| c["conflictId"].as_str())
+            .unwrap()
+            .to_string();
+
+        let (st, _, _) = send_raw(
+            addr,
+            "POST",
+            &format!("/api/v1/sync/conflicts/{conflict_id}/resolve"),
+            &[
+                ("Authorization", &auth_a),
+                ("Content-Type", "application/json"),
+            ],
+            &json!({"strategy": "accept_canonical"}).to_string(),
+        )
+        .await;
+        assert_eq!(st, 200);
+
+        handle.stop();
+    }
+
+    #[tokio::test]
+    async fn tls_reverse_proxy_and_forwarded_header_trust_boundaries() {
+        use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName};
+        use tokio_rustls::{TlsAcceptor, TlsConnector};
+
+        #[allow(deprecated)]
+        let _ = rustls::crypto::ring::default_provider().install_default();
+
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open_vault(tmp.path()).unwrap();
+        let cred = create_credential(
+            &db,
+            CreateCredentialInput {
+                agent_id: "tls-agent".into(),
+                display_name: "TLS Agent".into(),
+                read_folders: vec!["Projects".into()],
+                write_folders: vec!["Projects".into()],
+                expires_in_days: Some(7),
+            },
+        )
+        .unwrap();
+        drop(db);
+
+        let free_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg = RemoteAccessConfig {
+            enabled: true,
+            bind_addr: "127.0.0.1".into(),
+            port: free_port,
+            allowed_origins: vec!["https://trusted.example".into()],
+            allow_network_exposure: false,
+            max_requests_per_min: 4,
+            max_body_bytes: 64 * 1024,
+            updated_ms: now_ms(),
+        };
+        let handle = start_server(tmp.path().to_path_buf(), cfg).await.unwrap();
+        let backend_addr = handle.addr;
+        let auth = format!("Bearer {}", cred.secret);
+
+        // 1. CORS preflight advertises MCP-Protocol-Version.
+        let (st, head, _) = send_raw(
+            backend_addr,
+            "OPTIONS",
+            "/mcp",
+            &[("Origin", "https://trusted.example")],
+            "",
+        )
+        .await;
+        assert_eq!(st, 204);
+        assert!(head.contains("MCP-Protocol-Version"));
+
+        // 2. Spoofed forwarded headers MUST NOT alter /health tls=false or bypass rate limiting.
+        let (st, _, health_body) = send_raw(
+            backend_addr,
+            "GET",
+            "/api/v1/health",
+            &[
+                ("X-Forwarded-Proto", "https"),
+                ("X-Forwarded-For", "203.0.113.10"),
+                ("Forwarded", "for=203.0.113.10;proto=https"),
+            ],
+            "",
+        )
+        .await;
+        assert_eq!(st, 200);
+        let hv: Value = serde_json::from_str(&health_body).unwrap();
+        assert_eq!(hv["tls"], false);
+
+        // 3. Spin up a local TLS-terminating reverse proxy in front of backend_addr using rcgen + tokio-rustls.
+        let cert = rcgen::generate_simple_self_signed(vec!["localhost".into()]).unwrap();
+        let cert_der = CertificateDer::from(cert.cert.der().to_vec());
+        let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
+        #[allow(deprecated)]
+        let server_cfg = Arc::new(
+            rustls::ServerConfig::builder()
+                .with_no_client_auth()
+                .with_single_cert(vec![cert_der.clone()], key_der)
+                .unwrap(),
+        );
+        let acceptor = TlsAcceptor::from(server_cfg);
+        let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let proxy_addr = proxy_listener.local_addr().unwrap();
+        let proxy_task = tokio::spawn(async move {
+            for _ in 0..8 {
+                let Ok((client, _)) = proxy_listener.accept().await else {
+                    break;
+                };
+                let acceptor = acceptor.clone();
+                tokio::spawn(async move {
+                    if let Ok(mut tls_stream) = acceptor.accept(client).await {
+                        if let Ok(mut upstream) = TcpStream::connect(backend_addr).await {
+                            let _ =
+                                tokio::io::copy_bidirectional(&mut tls_stream, &mut upstream).await;
+                        }
+                    }
+                });
+            }
+        });
+
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add(cert_der).unwrap();
+        #[allow(deprecated)]
+        let client_cfg = Arc::new(
+            rustls::ClientConfig::builder()
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        );
+        let connector = TlsConnector::from(client_cfg);
+
+        async fn send_tls(
+            proxy_addr: SocketAddr,
+            connector: &TlsConnector,
+            method: &str,
+            path: &str,
+            headers: &[(&str, &str)],
+            body: &str,
+        ) -> (u16, String, String) {
+            let tcp = TcpStream::connect(proxy_addr).await.unwrap();
+            let server_name = ServerName::try_from("localhost").unwrap();
+            let mut tls = connector.connect(server_name, tcp).await.unwrap();
+            let mut req = format!("{method} {path} HTTP/1.1\r\nHost: localhost\r\n");
+            for (k, v) in headers {
+                req.push_str(&format!("{k}: {v}\r\n"));
+            }
+            req.push_str(&format!(
+                "Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            ));
+            tls.write_all(req.as_bytes()).await.unwrap();
+            let mut resp = Vec::new();
+            tls.read_to_end(&mut resp).await.unwrap();
+            let text = String::from_utf8_lossy(&resp).to_string();
+            let (head, b) = text.split_once("\r\n\r\n").unwrap_or((&text, ""));
+            let st = head
+                .lines()
+                .next()
+                .and_then(|l| l.split_whitespace().nth(1))
+                .and_then(|c| c.parse::<u16>().ok())
+                .unwrap_or(0);
+            (st, head.to_string(), b.to_string())
+        }
+
+        // Bearer auth & MCP initialize survive TLS termination.
+        let (st, h, _) = send_tls(
+            proxy_addr,
+            &connector,
+            "POST",
+            "/mcp",
+            &[
+                ("Authorization", &auth),
+                ("Content-Type", "application/json"),
+                ("X-Forwarded-For", "198.51.100.1"),
+            ],
+            &json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}).to_string(),
+        )
+        .await;
+        assert_eq!(st, 200);
+        let sid = h
+            .lines()
+            .find_map(|l| {
+                l.strip_prefix("Mcp-Session-Id: ")
+                    .or_else(|| l.strip_prefix("mcp-session-id: "))
+            })
+            .unwrap()
+            .trim()
+            .to_string();
+
+        // Session routing survives TLS termination.
+        let (st, _, _) = send_tls(
+            proxy_addr,
+            &connector,
+            "POST",
+            "/mcp",
+            &[
+                ("Authorization", &auth),
+                ("Content-Type", "application/json"),
+                ("Mcp-Session-Id", &sid),
+                ("MCP-Protocol-Version", "2025-03-26"),
+                ("X-Forwarded-For", "198.51.100.2"),
+            ],
+            &json!({"jsonrpc":"2.0","id":2,"method":"tools/list"}).to_string(),
+        )
+        .await;
+        assert_eq!(st, 200);
+
+        // Rotating spoofed X-Forwarded-For headers MUST NOT bypass rate_limit_per_min=4.
+        let mut saw_429 = false;
+        for i in 3..8 {
+            let spoof = format!("198.51.100.{i}");
+            let (st, _, _) = send_tls(
+                proxy_addr,
+                &connector,
+                "GET",
+                "/api/v1/notes",
+                &[("Authorization", &auth), ("X-Forwarded-For", &spoof)],
+                "",
+            )
+            .await;
+            if st == 429 {
+                saw_429 = true;
+                break;
+            }
+        }
+        assert!(
+            saw_429,
+            "spoofed X-Forwarded-For must not bypass rate limit"
+        );
+
+        proxy_task.abort();
+        handle.stop();
+    }
+
+    #[tokio::test]
+    async fn external_python_client_validates_all_rest_openapi_and_mcp_http_endpoints() {
+        let tmp = TempDir::new().unwrap();
+        let db = Database::open_vault(tmp.path()).unwrap();
+        let cred = create_credential(
+            &db,
+            CreateCredentialInput {
+                agent_id: "py-http-validator".into(),
+                display_name: "Python External Validator".into(),
+                read_folders: vec!["Projects".into()],
+                write_folders: vec!["Projects".into()],
+                expires_in_days: Some(7),
+            },
+        )
+        .unwrap();
+        drop(db);
+
+        let free_port = std::net::TcpListener::bind("127.0.0.1:0")
+            .unwrap()
+            .local_addr()
+            .unwrap()
+            .port();
+        let cfg = RemoteAccessConfig {
+            enabled: true,
+            bind_addr: "127.0.0.1".into(),
+            port: free_port,
+            allowed_origins: vec![],
+            allow_network_exposure: false,
+            max_requests_per_min: 1_000,
+            max_body_bytes: 128 * 1024,
+            updated_ms: now_ms(),
+        };
+        let handle = start_server(tmp.path().to_path_buf(), cfg).await.unwrap();
+        let base_url = format!("http://127.0.0.1:{}", handle.addr.port());
+        let token = cred.secret.clone();
+
+        let status = tokio::task::spawn_blocking(move || {
+            std::process::Command::new("python3")
+                .args([
+                    "../scripts/validate_interop.py",
+                    "--skip-stdio",
+                    "--base-url",
+                    &base_url,
+                    "--token",
+                    &token,
+                ])
+                .output()
+                .expect("failed to run python3 scripts/validate_interop.py")
+        })
+        .await
+        .unwrap();
+
+        handle.stop();
+        assert!(
+            status.status.success(),
+            "python external validator failed:\nstdout: {}\nstderr: {}",
+            String::from_utf8_lossy(&status.stdout),
+            String::from_utf8_lossy(&status.stderr)
+        );
     }
 }

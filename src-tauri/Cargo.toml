@@ -3,6 +3,7 @@ name = "second-brain-desktop"
 version = "0.1.127"
 description = "2nd Brain — local-first personal knowledge infrastructure desktop app"
 edition = "2021"
+default-run = "second-brain-desktop"
 
 [lib]
 name = "desktop_lib"

@@ -141,6 +141,14 @@ pub struct GraphContextResponse {
     pub backlinks: Vec<JsonValue>,
 }
 
+fn format_rollback_error(primary: &str, rollback_errs: &[String]) -> String {
+    if rollback_errs.is_empty() {
+        primary.to_string()
+    } else {
+        format!("{primary}; rollback failed ({})", rollback_errs.join("; "))
+    }
+}
+
 pub struct KnowledgeService<'a> {
     pub db: &'a mut Database,
     pub vault_root: &'a Path,
@@ -445,13 +453,27 @@ impl<'a> KnowledgeService<'a> {
         atomic_write_bytes(&abs, content.as_bytes()).map_err(KnowledgeError::Io)?;
         let sha256 = workspace_core::sha256_bytes(content.as_bytes());
         if let Err(err) = index::index_single_note(self.db, self.vault_root, &clean, None) {
-            let _ = std::fs::remove_file(&abs);
-            return Err(KnowledgeError::Database(err));
+            let mut rollback_errs = Vec::new();
+            if let Err(e) = std::fs::remove_file(&abs) {
+                rollback_errs.push(format!("remove_file: {e}"));
+            }
+            return Err(KnowledgeError::Database(format_rollback_error(
+                &err,
+                &rollback_errs,
+            )));
         }
         if let Err(err) = index::flush_deferred_links(self.db) {
-            let _ = index::delete_note(self.db, self.vault_root, &clean);
-            let _ = std::fs::remove_file(&abs);
-            return Err(KnowledgeError::Database(err));
+            let mut rollback_errs = Vec::new();
+            if let Err(e) = index::delete_note(self.db, self.vault_root, &clean) {
+                rollback_errs.push(format!("index::delete_note: {e}"));
+            }
+            if let Err(e) = std::fs::remove_file(&abs) {
+                rollback_errs.push(format!("remove_file: {e}"));
+            }
+            return Err(KnowledgeError::Database(format_rollback_error(
+                &err,
+                &rollback_errs,
+            )));
         }
         let doc_id = index::get_note_meta(self.db, &clean)
             .ok()
@@ -474,9 +496,25 @@ impl<'a> KnowledgeService<'a> {
             },
         ) {
             // Roll back both SQLite index entry and newly created file so no ghost note exists without a change event.
-            let _ = index::delete_note(self.db, self.vault_root, &clean);
-            let _ = std::fs::remove_file(&abs);
-            return Err(KnowledgeError::Database(err));
+            let mut rollback_errs = Vec::new();
+            if let Err(e) = index::delete_note(self.db, self.vault_root, &clean) {
+                rollback_errs.push(format!("index::delete_note: {e}"));
+            }
+            if abs.exists() {
+                if let Err(e) = std::fs::remove_file(&abs) {
+                    rollback_errs.push(format!("remove_file: {e}"));
+                }
+            }
+            if !rollback_errs.is_empty() {
+                log::error!(
+                    "[knowledge_api] create_note rollback failed for \"{clean}\": {}",
+                    rollback_errs.join("; ")
+                );
+            }
+            return Err(KnowledgeError::Database(format_rollback_error(
+                &err,
+                &rollback_errs,
+            )));
         }
         self.audit(
             principal,
@@ -557,13 +595,39 @@ impl<'a> KnowledgeService<'a> {
         atomic_write_bytes(&abs, content.as_bytes()).map_err(KnowledgeError::Io)?;
         let new_sha = workspace_core::sha256_bytes(content.as_bytes());
         if let Err(err) = index::index_single_note(self.db, self.vault_root, &clean, None) {
-            let _ = atomic_write_bytes(&abs, &prev_bytes);
-            return Err(KnowledgeError::Database(err));
+            let mut rollback_errs = Vec::new();
+            if let Err(e) = atomic_write_bytes(&abs, &prev_bytes) {
+                rollback_errs.push(format!("restore_file: {e}"));
+            }
+            if !rollback_errs.is_empty() {
+                log::error!(
+                    "[knowledge_api] update_note rollback failed for \"{clean}\": {}",
+                    rollback_errs.join("; ")
+                );
+            }
+            return Err(KnowledgeError::Database(format_rollback_error(
+                &err,
+                &rollback_errs,
+            )));
         }
         if let Err(err) = index::flush_deferred_links(self.db) {
-            let _ = atomic_write_bytes(&abs, &prev_bytes);
-            let _ = index::index_single_note(self.db, self.vault_root, &clean, None);
-            return Err(KnowledgeError::Database(err));
+            let mut rollback_errs = Vec::new();
+            if let Err(e) = atomic_write_bytes(&abs, &prev_bytes) {
+                rollback_errs.push(format!("restore_file: {e}"));
+            }
+            if let Err(e) = index::index_single_note(self.db, self.vault_root, &clean, None) {
+                rollback_errs.push(format!("index::index_single_note: {e}"));
+            }
+            if !rollback_errs.is_empty() {
+                log::error!(
+                    "[knowledge_api] update_note rollback failed for \"{clean}\": {}",
+                    rollback_errs.join("; ")
+                );
+            }
+            return Err(KnowledgeError::Database(format_rollback_error(
+                &err,
+                &rollback_errs,
+            )));
         }
         let doc_id = index::get_note_meta(self.db, &clean)
             .ok()
@@ -586,9 +650,23 @@ impl<'a> KnowledgeService<'a> {
             },
         ) {
             // Restore original file bytes and re-index previous content on ledger failure.
-            let _ = atomic_write_bytes(&abs, &prev_bytes);
-            let _ = index::index_single_note(self.db, self.vault_root, &clean, None);
-            return Err(KnowledgeError::Database(err));
+            let mut rollback_errs = Vec::new();
+            if let Err(e) = atomic_write_bytes(&abs, &prev_bytes) {
+                rollback_errs.push(format!("restore_file: {e}"));
+            }
+            if let Err(e) = index::index_single_note(self.db, self.vault_root, &clean, None) {
+                rollback_errs.push(format!("index::index_single_note: {e}"));
+            }
+            if !rollback_errs.is_empty() {
+                log::error!(
+                    "[knowledge_api] update_note rollback failed for \"{clean}\": {}",
+                    rollback_errs.join("; ")
+                );
+            }
+            return Err(KnowledgeError::Database(format_rollback_error(
+                &err,
+                &rollback_errs,
+            )));
         }
         self.audit(
             principal,
@@ -1036,5 +1114,114 @@ mod tests {
                 panic!("expected Database error for conflict persistence failure, got {other:?}")
             }
         }
+    }
+
+    #[test]
+    fn rollback_failure_is_reported_and_startup_reconciliation_repairs_divergence() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let desktop = AgentPrincipal::desktop("s-610e");
+
+        // Create a real baseline note.
+        let created = {
+            let mut api = KnowledgeService::new(&mut db, tmp.path());
+            api.create_note(&desktop, "Projects/base.md", "# Baseline")
+                .unwrap()
+        };
+
+        // 1) Inject ledger insert failure AND secondary index::delete_note failure during create_note rollback.
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_change_insert BEFORE INSERT ON knowledge_change_log
+                 BEGIN SELECT RAISE(ABORT, 'injected ledger failure'); END;
+                 CREATE TRIGGER fail_note_delete BEFORE DELETE ON notes
+                 BEGIN SELECT RAISE(ABORT, 'injected rollback delete failure'); END;",
+            )
+            .unwrap();
+        {
+            let mut api = KnowledgeService::new(&mut db, tmp.path());
+            let err = api.create_note(&desktop, "Projects/ghost.md", "# Ghost");
+            match err {
+                Err(KnowledgeError::Database(msg)) => {
+                    assert!(
+                        msg.contains("injected ledger failure") && msg.contains("rollback failed"),
+                        "secondary rollback failure must be explicitly reported, got: {msg}"
+                    );
+                }
+                other => panic!("expected Database error with rollback failure, got {other:?}"),
+            }
+        }
+        // The file was removed on rollback, while the SQLite row survived because DELETE was aborted.
+        assert!(!tmp.path().join("Projects/ghost.md").exists());
+        assert!(index::get_note_meta(&db, "Projects/ghost.md")
+            .unwrap()
+            .is_some());
+
+        // 2) Inject ledger failure AND secondary index::index_single_note failure during update_note rollback.
+        // We drop fail_note_delete and add a trigger that aborts only when restoring the original SHA.
+        db.conn()
+            .execute_batch("DROP TRIGGER fail_note_delete;")
+            .unwrap();
+        let orig_sha = created.sha256.clone();
+        db.conn()
+            .execute_batch(&format!(
+                "CREATE TRIGGER fail_note_restore BEFORE UPDATE ON notes
+                 WHEN NEW.path = 'Projects/base.md' AND NEW.sha256 = '{orig_sha}'
+                 BEGIN SELECT RAISE(ABORT, 'injected rollback reindex failure'); END;"
+            ))
+            .unwrap();
+        {
+            let mut api = KnowledgeService::new(&mut db, tmp.path());
+            let err = api.update_note(
+                &desktop,
+                "Projects/base.md",
+                "# Attempted Update",
+                Some(&orig_sha),
+            );
+            match err {
+                Err(KnowledgeError::Database(msg)) => {
+                    assert!(
+                        msg.contains("injected ledger failure")
+                            && msg.contains("rollback failed")
+                            && msg.contains("index::index_single_note"),
+                        "update_note rollback failure must be explicitly reported, got: {msg}"
+                    );
+                }
+                other => {
+                    panic!("expected Database error with update rollback failure, got {other:?}")
+                }
+            }
+        }
+        // On disk the original bytes were restored, while SQLite still holds the attempted update SHA.
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("Projects/base.md")).unwrap(),
+            "# Baseline"
+        );
+        let diverged = index::get_note_meta(&db, "Projects/base.md")
+            .unwrap()
+            .unwrap();
+        assert_ne!(diverged.sha256.as_deref(), Some(orig_sha.as_str()));
+
+        // Drop injected triggers and run startup reconciliation (index_vault).
+        db.conn()
+            .execute_batch("DROP TRIGGER fail_note_restore; DROP TRIGGER fail_change_insert;")
+            .unwrap();
+        drop(db);
+        let mut reopened = Database::open_vault(tmp.path()).unwrap();
+        index::index_vault(&mut reopened, tmp.path()).unwrap();
+        assert!(
+            index::get_note_meta(&reopened, "Projects/ghost.md")
+                .unwrap()
+                .is_none(),
+            "startup reconciliation must prune ghost index entry whose file is missing"
+        );
+        let repaired = index::get_note_meta(&reopened, "Projects/base.md")
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            repaired.sha256.as_deref(),
+            Some(orig_sha.as_str()),
+            "startup reconciliation must restore index SHA to match on-disk bytes"
+        );
     }
 }
