@@ -31,3 +31,10 @@ Install `skills/2nd-brain/SKILL.md` into your agent's supported skill directory 
 - **Operators** execute deterministic local workflows while the desktop app is open and expose copyable **Handoff spec** prompts so external agents (Claude, Codex, Antigravity, Gemini CLI) can perform any reasoning or edits externally.
 
 No API keys, consumer OAuth tokens, or cloud services are required by 2nd Brain.
+
+## Remote Access (REST/OpenAPI & MCP Streamable HTTP)
+
+For remote or HTTP-based agents, enable **Remote Access** inside the desktop app (disabled by default, localhost-only by default):
+- REST API & OpenAPI 3.1: `docs/REST-API.md`, `docs/OPENAPI.md`
+- MCP Streamable HTTP: `docs/MCP-HTTP.md`
+- Security & TLS reverse-proxy guidance: `docs/REMOTE-ACCESS-SECURITY.md`

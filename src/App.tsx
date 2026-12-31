@@ -23,6 +23,7 @@ import {
   Plus,
   Search,
   Settings,
+  ShieldCheck,
   Sparkles,
   Trash2,
   Wand2,
@@ -59,6 +60,11 @@ const OperatorsView = lazy(() =>
 const ProjectIntelligenceView = lazy(() =>
   import("./components/ProjectIntelligenceView").then((m) => ({
     default: m.ProjectIntelligenceView,
+  }))
+);
+const RemoteAccessView = lazy(() =>
+  import("./components/RemoteAccessView").then((m) => ({
+    default: m.RemoteAccessView,
   }))
 );
 const SetupWizardModal = lazy(() =>
@@ -888,6 +894,17 @@ const WorkspaceShell: React.FC = () => {
                 >
                   <Bot size={13} /> Operators
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`sb-popover-item${activeView === "remote" ? " active" : ""}`}
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    setActiveView("remote");
+                  }}
+                >
+                  <ShieldCheck size={14} /> Remote Access
+                </button>
                 <div className="sb-popover-sep" />
                 <button
                   type="button"
@@ -1283,6 +1300,7 @@ const WorkspaceShell: React.FC = () => {
               {activeView === "optimizer" && <OptimizerView />}
               {activeView === "operators" && <OperatorsView />}
               {activeView === "projects" && <ProjectIntelligenceView />}
+              {activeView === "remote" && <RemoteAccessView />}
               {activeView === "viewer" && activeFile && <DocumentViewer path={activeFile.path} />}
             </Suspense>
           </div>

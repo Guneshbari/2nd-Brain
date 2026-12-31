@@ -18,6 +18,8 @@ pub mod oauth;
 pub mod operator_engine;
 pub mod optimizer;
 pub mod projects;
+pub mod remote_auth;
+pub mod remote_server;
 pub mod setup_wizard;
 pub mod skills_sync;
 pub mod starter_vault;
@@ -41,6 +43,7 @@ use tauri::Manager;
 pub fn run() {
     let mut builder = tauri::Builder::default()
         .manage(AppState::default())
+        .manage(remote_server::RemoteServerState::default())
         .manage(ClipboardState::default())
         .manage(DashboardState::default())
         .manage(KeychainState::default())
@@ -256,6 +259,15 @@ pub fn run() {
             commands::projects_record_progress,
             commands::projects_get_latest_handoff,
             commands::projects_create_handoff,
+            commands::remote_get_status,
+            commands::remote_save_config,
+            commands::remote_start_server,
+            commands::remote_stop_server,
+            commands::remote_list_credentials,
+            commands::remote_create_credential,
+            commands::remote_revoke_credential,
+            commands::remote_rotate_credential,
+            commands::remote_list_security_events,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 2nd Brain tauri application");

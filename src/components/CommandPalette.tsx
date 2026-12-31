@@ -12,6 +12,7 @@ import {
   Search,
   Settings,
   Share2,
+  ShieldCheck,
   Sliders,
   Sparkles,
   Sun,
@@ -197,6 +198,14 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
         hint: "Projects",
         icon: <FolderKanban size={14} />,
         run: () => setActiveView("projects"),
+      },
+      {
+        id: "view-remote",
+        group: "Views",
+        label: "Remote Access & Interoperability",
+        hint: "REST / MCP",
+        icon: <ShieldCheck size={14} />,
+        run: () => setActiveView("remote"),
       },
     ];
 

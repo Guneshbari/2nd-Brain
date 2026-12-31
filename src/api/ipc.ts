@@ -571,4 +571,30 @@ export const ipc = {
     handoff: unknown,
     expectedEpoch: number | null = null
   ) => call<unknown>("projects_create_handoff", { projectId, handoff, expectedEpoch }),
+
+  // --- Stage 6.8: Remote Interoperability (REST/OpenAPI + MCP Streamable HTTP) ---
+  remoteGetStatus: (expectedEpoch: number | null = null) =>
+    call<{ config: unknown; server: unknown | null }>("remote_get_status", { expectedEpoch }),
+  remoteSaveConfig: (config: unknown, expectedEpoch: number | null = null) =>
+    call<unknown>("remote_save_config", { config, expectedEpoch }),
+  remoteStartServer: (expectedEpoch: number | null = null) =>
+    call<unknown>("remote_start_server", { expectedEpoch }),
+  remoteStopServer: (expectedEpoch: number | null = null) =>
+    call<void>("remote_stop_server", { expectedEpoch }),
+  remoteListCredentials: (expectedEpoch: number | null = null) =>
+    call<unknown[]>("remote_list_credentials", { expectedEpoch }),
+  remoteCreateCredential: (input: unknown, expectedEpoch: number | null = null) =>
+    call<{ metadata: unknown; secret: string }>("remote_create_credential", {
+      input,
+      expectedEpoch,
+    }),
+  remoteRevokeCredential: (credentialId: string, expectedEpoch: number | null = null) =>
+    call<unknown>("remote_revoke_credential", { credentialId, expectedEpoch }),
+  remoteRotateCredential: (credentialId: string, expectedEpoch: number | null = null) =>
+    call<{ metadata: unknown; secret: string }>("remote_rotate_credential", {
+      credentialId,
+      expectedEpoch,
+    }),
+  remoteListSecurityEvents: (limit = 100, expectedEpoch: number | null = null) =>
+    call<unknown[]>("remote_list_security_events", { limit, expectedEpoch }),
 };

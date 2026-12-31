@@ -19,8 +19,8 @@
 | **6.5.1** | Independent project write-scope enforcement and strict CLI flag validation | Implemented (`b9a6d1b`) |
 | **6.6** | Dedicated Project Intelligence dashboard & agent activity timeline | Implemented (`ac1da65`) |
 | **6.6.1** | Snapshot persistence savepoints, project-scoped audit isolation, normalized actor/transport attribution, backend-derived KPI aggregates | Implemented (`dd55769`) |
-| **6.7** | Complete native Setup, Optimizer & Operator UX integration (recovery, conflict preview, approval gates, audit delta, external-agent handoff specs) | Implemented |
-| **6.8** | REST/OpenAPI server, authenticated Streamable HTTP MCP, and credential revocation | Planned |
+| **6.7** | Complete native Setup, Optimizer & Operator UX integration (recovery, conflict preview, approval gates, audit delta, external-agent handoff specs) | Implemented (`c05f278`) |
+| **6.8** | REST/OpenAPI server, authenticated Streamable HTTP MCP, scoped credentials, rate limiting, and desktop Remote Access administration UI | Implemented |
 
 ## Canonical Persistence Model
 
@@ -61,3 +61,10 @@
 - **Setup (`SetupWizardModal.tsx` / `setup_wizard.rs`):** resumable 5-step wizard across `professional` and `business` modes + presets; surfaces load/save errors, interrupted-setup recovery banner with **Start over**, folder preview list, per-file action badges (`create`/`overwrite`/`skip`), explicit conflict warnings, Trash-backed overwrite opt-in, and detailed completion summary.
 - **Optimizer (`OptimizerView.tsx` / `optimizer.rs`):** 10-framework deterministic audit (`F1–F6, G7, F8, F9, F10`) with explicit empty/loading/error states, latest-vs-previous score & severity delta banner, clickable **Open file** links, distinct badges (`Auto-safe · approval required`, `Manual recommendation`, `Completed remediation`), and two-step inline **Approve & apply fix → Confirm & apply** gating.
 - **Operator (`OperatorsView.tsx` / `operator_engine.rs`):** deterministic local workflows (app-open scheduling only — no OS daemon, zero embedded LLM execution) displaying `lastRunMs`/`lastStatus`/`nextRunMs`, cron expressions, failure reasons in execution history, duplicate-click `busy` guards, explicit error banners, and **Handoff spec** preview with clipboard copy for external agents.
+
+## Stage 6.8 — Universal Remote Interoperability
+
+- **Auth & Config (`src-tauri/src/remote_auth.rs`):** disabled-by-default config in SQLite (`remote_access_config`) + hashed scoped credentials (`agent_credentials`, SHA-256 only, one-time CSPRNG secret, expiration, immediate revocation, rotation, independent read/write scopes, fixed-window rate limiter).
+- **REST/OpenAPI & MCP Streamable HTTP (`src-tauri/src/remote_server.rs`):** zero-new-dep `tokio::net::TcpListener` HTTP/1.1 server serving `/api/v1/*`, `/api/v1/openapi.json` (OpenAPI 3.1.0), and authenticated `POST /mcp` (same 16 tools over the same `KnowledgeService`, `projects`, and `context_engine`).
+- **Desktop UI (`src/components/RemoteAccessView.tsx`):** server config/start/stop with explicit non-loopback confirmation & TLS/reverse-proxy warning, credential lifecycle management with one-time secret display, copyable Claude/Codex/Gemini/generic/REST snippets, and filterable security-event monitoring.
+- **IPC (9 commands):** `remote_get_status`, `remote_save_config`, `remote_start_server`, `remote_stop_server`, `remote_list_credentials`, `remote_create_credential`, `remote_revoke_credential`, `remote_rotate_credential`, `remote_list_security_events`.

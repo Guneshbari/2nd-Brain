@@ -2248,6 +2248,165 @@ pub fn projects_create_handoff(
     })
 }
 
+// --- Stage 6.8: Remote Interoperability (REST/OpenAPI + MCP Streamable HTTP) ---
+
+#[tauri::command]
+pub fn remote_get_status(
+    state: State<'_, AppState>,
+    remote: State<'_, crate::remote_server::RemoteServerState>,
+    expected_epoch: Option<u64>,
+) -> Result<serde_json::Value, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    let config = crate::remote_auth::load_config(db)?;
+    let status = remote
+        .0
+        .lock()
+        .map_err(|e| e.to_string())?
+        .as_ref()
+        .map(|h| h.status());
+    Ok(json!({ "config": config, "server": status }))
+}
+
+#[tauri::command]
+pub fn remote_save_config(
+    state: State<'_, AppState>,
+    config: crate::remote_auth::RemoteAccessConfig,
+    expected_epoch: Option<u64>,
+) -> Result<crate::remote_auth::RemoteAccessConfig, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::remote_auth::save_config(db, config)
+}
+
+#[tauri::command]
+pub async fn remote_start_server(
+    state: State<'_, AppState>,
+    remote: State<'_, crate::remote_server::RemoteServerState>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::remote_server::RemoteServerStatus, String> {
+    let (root, mut config) = {
+        let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+        check_epoch(&guard, expected_epoch)?;
+        let (root, db) = open_vault_parts(&mut guard)?;
+        let cfg = crate::remote_auth::load_config(db)?;
+        (root, cfg)
+    };
+    config.enabled = true;
+    config.validate()?;
+
+    let existing = {
+        let mut slot = remote.0.lock().map_err(|e| e.to_string())?;
+        slot.take()
+    };
+    if let Some(h) = existing {
+        h.stop();
+    }
+
+    let handle = crate::remote_server::start_server(root, config.clone()).await?;
+    let status = handle.status();
+    {
+        let mut slot = remote.0.lock().map_err(|e| e.to_string())?;
+        *slot = Some(handle);
+    }
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    if let Ok((_, db)) = open_vault_parts(&mut guard) {
+        let _ = crate::remote_auth::save_config(db, config);
+    }
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn remote_stop_server(
+    state: State<'_, AppState>,
+    remote: State<'_, crate::remote_server::RemoteServerState>,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    if let Ok((_, db)) = open_vault_parts(&mut guard) {
+        if let Ok(mut cfg) = crate::remote_auth::load_config(db) {
+            cfg.enabled = false;
+            let _ = crate::remote_auth::save_config(db, cfg);
+        }
+    }
+    let existing = remote.0.lock().map_err(|e| e.to_string())?.take();
+    if let Some(h) = existing {
+        h.stop();
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn remote_list_credentials(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::remote_auth::CredentialMetadata>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::remote_auth::list_credentials(db)
+}
+
+#[tauri::command]
+pub fn remote_create_credential(
+    state: State<'_, AppState>,
+    input: crate::remote_auth::CreateCredentialInput,
+    expected_epoch: Option<u64>,
+) -> Result<crate::remote_auth::IssuedCredential, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::remote_auth::create_credential(db, input)
+}
+
+#[tauri::command]
+pub fn remote_revoke_credential(
+    state: State<'_, AppState>,
+    credential_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<crate::remote_auth::CredentialMetadata, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::remote_auth::revoke_credential(db, &credential_id)
+}
+
+#[tauri::command]
+pub fn remote_rotate_credential(
+    state: State<'_, AppState>,
+    credential_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<crate::remote_auth::IssuedCredential, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::remote_auth::rotate_credential(db, &credential_id)
+}
+
+#[tauri::command]
+pub fn remote_list_security_events(
+    state: State<'_, AppState>,
+    limit: Option<usize>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::workspace_core::AuditLogEntry>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    let all = crate::workspace_core::list_audit_log(db, limit.unwrap_or(100))?;
+    Ok(all
+        .into_iter()
+        .filter(|e| {
+            e.module == "remote_auth"
+                || e.transport == "mcp"
+                || e.transport == "rest"
+                || e.decision == "deny"
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

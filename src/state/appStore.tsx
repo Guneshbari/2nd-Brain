@@ -28,6 +28,7 @@ export type ActiveView =
   | "editor"
   | "search"
   | "graph"
+  | "remote"
   | "dashboard"
   | "viewer"
   | "skills"

@@ -216,6 +216,7 @@ pub fn classify_actor(actor: &str) -> (String, Option<String>) {
         let transport = match prefix.trim().to_ascii_lowercase().as_str() {
             "desktop" => "desktop",
             "mcp-stdio" | "mcp-http" | "mcp" => "mcp",
+            "rest" => "rest",
             "cli" => "cli",
             "operator" => "operator",
             _ => "unknown",
