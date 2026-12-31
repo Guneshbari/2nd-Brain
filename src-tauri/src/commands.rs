@@ -2307,14 +2307,19 @@ pub async fn remote_start_server(
 
     let handle = crate::remote_server::start_server(root, config.clone()).await?;
     let status = handle.status();
-    {
-        let mut slot = remote.0.lock().map_err(|e| e.to_string())?;
-        *slot = Some(handle);
+    let persist_res = {
+        let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+        let (_, db) = open_vault_parts(&mut guard)?;
+        crate::remote_auth::save_config(db, config)
+    };
+    if let Err(err) = persist_res {
+        handle.stop();
+        return Err(format!(
+            "remote server started but failed to persist config (stopped for safety): {err}"
+        ));
     }
-    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
-    if let Ok((_, db)) = open_vault_parts(&mut guard) {
-        let _ = crate::remote_auth::save_config(db, config);
-    }
+    let mut slot = remote.0.lock().map_err(|e| e.to_string())?;
+    *slot = Some(handle);
     Ok(status)
 }
 
@@ -2326,16 +2331,14 @@ pub fn remote_stop_server(
 ) -> Result<(), String> {
     let mut guard = state.0.lock().map_err(|e| e.to_string())?;
     check_epoch(&guard, expected_epoch)?;
-    if let Ok((_, db)) = open_vault_parts(&mut guard) {
-        if let Ok(mut cfg) = crate::remote_auth::load_config(db) {
-            cfg.enabled = false;
-            let _ = crate::remote_auth::save_config(db, cfg);
-        }
-    }
     let existing = remote.0.lock().map_err(|e| e.to_string())?.take();
     if let Some(h) = existing {
         h.stop();
     }
+    let (_, db) = open_vault_parts(&mut guard)?;
+    let mut cfg = crate::remote_auth::load_config(db)?;
+    cfg.enabled = false;
+    crate::remote_auth::save_config(db, cfg)?;
     Ok(())
 }
 

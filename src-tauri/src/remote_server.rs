@@ -20,7 +20,7 @@ use crate::remote_auth::{
 use crate::workspace_core::{log_audit, now_ms};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,8 +32,17 @@ use tokio::sync::{watch, Semaphore};
 use uuid::Uuid;
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
-const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
+/// Streamable HTTP MCP transport revision (introduced in 2025-03-26).
+const MCP_PROTOCOL_VERSION: &str = "2025-03-26";
+const SUPPORTED_MCP_VERSIONS: &[&str] = &["2025-03-26"];
+const MCP_SESSION_TTL_MS: i64 = 60 * 60 * 1_000; // 1 hour
 const SERVER_VERSION: &str = env!("CARGO_PKG_VERSION");
+
+#[derive(Debug, Clone)]
+struct McpSession {
+    credential_id: String,
+    expires_ms: i64,
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -57,7 +66,7 @@ struct ServerShared {
     config: RemoteAccessConfig,
     rate_limiter: RateLimiter,
     active_connections: AtomicUsize,
-    mcp_sessions: Mutex<HashSet<String>>,
+    mcp_sessions: Mutex<HashMap<String, McpSession>>,
     /// Serializes SQLite operations per vault across concurrent HTTP tasks.
     db_lock: Mutex<()>,
 }
@@ -75,11 +84,15 @@ pub struct RemoteServerHandle {
 impl RemoteServerHandle {
     pub fn status(&self) -> RemoteServerStatus {
         let base = format!("http://{}:{}", self.addr.ip(), self.addr.port());
+        let now = now_ms();
         let sessions = self
             .shared
             .mcp_sessions
             .lock()
-            .map(|s| s.len())
+            .map(|mut s| {
+                s.retain(|_, v| v.expires_ms > now);
+                s.len()
+            })
             .unwrap_or(0);
         RemoteServerStatus {
             running: true,
@@ -119,7 +132,7 @@ pub async fn start_server(
         config: config.clone(),
         rate_limiter: RateLimiter::new(),
         active_connections: AtomicUsize::new(0),
-        mcp_sessions: Mutex::new(HashSet::new()),
+        mcp_sessions: Mutex::new(HashMap::new()),
         db_lock: Mutex::new(()),
     });
     let sem = Arc::new(Semaphore::new(DEFAULT_MAX_CONNECTIONS));
@@ -297,28 +310,100 @@ async fn read_http_request(
     let head = String::from_utf8_lossy(&buf[..header_end]);
     let mut lines = head.split("\r\n");
     let request_line = lines.next().unwrap_or("");
-    let mut parts = request_line.split_whitespace();
-    let (Some(method), Some(target), Some(_version)) = (parts.next(), parts.next(), parts.next())
-    else {
+    let parts: Vec<&str> = request_line.split_whitespace().collect();
+    if parts.len() != 3 {
         return Err(HttpResponse::error(
             400,
             "Bad Request",
             "bad_request_line",
             "malformed HTTP request line",
         ));
-    };
-
-    let mut headers = HashMap::new();
-    for line in lines {
-        if let Some((k, v)) = line.split_once(':') {
-            headers.insert(k.trim().to_ascii_lowercase(), v.trim().to_string());
-        }
+    }
+    let (method, target, version) = (parts[0], parts[1], parts[2]);
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return Err(HttpResponse::error(
+            505,
+            "HTTP Version Not Supported",
+            "unsupported_http_version",
+            "only HTTP/1.0 and HTTP/1.1 are supported",
+        ));
     }
 
-    let content_len = headers
-        .get("content-length")
-        .and_then(|v| v.parse::<usize>().ok())
-        .unwrap_or(0);
+    let mut headers: HashMap<String, String> = HashMap::new();
+    for line in lines {
+        if line.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = line.split_once(':') else {
+            return Err(HttpResponse::error(
+                400,
+                "Bad Request",
+                "malformed_header",
+                "malformed HTTP header line",
+            ));
+        };
+        let key = k.trim().to_ascii_lowercase();
+        let val = v.trim().to_string();
+        if key.is_empty() {
+            return Err(HttpResponse::error(
+                400,
+                "Bad Request",
+                "malformed_header",
+                "empty HTTP header name",
+            ));
+        }
+        // Reject duplicate security-sensitive / framing headers to prevent request smuggling.
+        if matches!(
+            key.as_str(),
+            "content-length"
+                | "transfer-encoding"
+                | "authorization"
+                | "host"
+                | "origin"
+                | "mcp-session-id"
+                | "mcp-protocol-version"
+        ) && headers.contains_key(&key)
+        {
+            return Err(HttpResponse::error(
+                400,
+                "Bad Request",
+                "duplicate_header",
+                &format!("duplicate header \"{key}\" is not allowed"),
+            ));
+        }
+        headers.insert(key, val);
+    }
+
+    if headers.contains_key("transfer-encoding") {
+        return Err(HttpResponse::error(
+            501,
+            "Not Implemented",
+            "unsupported_transfer_encoding",
+            "Transfer-Encoding is not supported; send a fixed Content-Length",
+        ));
+    }
+
+    let content_len = match headers.get("content-length") {
+        None => 0usize,
+        Some(raw) => {
+            if raw.is_empty() || !raw.bytes().all(|b| b.is_ascii_digit()) {
+                return Err(HttpResponse::error(
+                    400,
+                    "Bad Request",
+                    "invalid_content_length",
+                    "Content-Length must be a non-negative base-10 integer",
+                ));
+            }
+            raw.parse::<usize>().map_err(|_| {
+                HttpResponse::error(
+                    400,
+                    "Bad Request",
+                    "invalid_content_length",
+                    "Content-Length overflow",
+                )
+            })?
+        }
+    };
     if content_len > max_body_bytes {
         return Err(HttpResponse::error(
             413,
@@ -542,7 +627,7 @@ async fn handle_connection(
                             "rate limit exceeded for credential",
                         )
                     } else if req.path == "/mcp" {
-                        handle_mcp_http(&mut db, &shared, &principal, &req)
+                        handle_mcp_http(&mut db, &shared, &principal, &cred.id, &req)
                     } else if req.path.starts_with("/api/v1/") {
                         handle_rest(&mut db, &shared, &principal, &req)
                     } else {
@@ -1021,19 +1106,80 @@ fn handle_rest(
     HttpResponse::error(404, "Not Found", "not_found", "unknown REST endpoint")
 }
 
+fn validate_mcp_session(
+    shared: &ServerShared,
+    credential_id: &str,
+    req: &HttpRequest,
+    remove: bool,
+) -> Result<(), HttpResponse> {
+    let Some(sid) = req.headers.get("mcp-session-id") else {
+        return Err(HttpResponse::error(
+            400,
+            "Bad Request",
+            "missing_session_id",
+            "Mcp-Session-Id header is required for established MCP sessions",
+        ));
+    };
+    let now = now_ms();
+    let mut map = shared.mcp_sessions.lock().map_err(|_| {
+        HttpResponse::error(
+            500,
+            "Internal Server Error",
+            "lock_error",
+            "session lock error",
+        )
+    })?;
+    map.retain(|_, s| s.expires_ms > now);
+    let Some(sess) = map.get_mut(sid) else {
+        return Err(HttpResponse::error(
+            404,
+            "Not Found",
+            "session_not_found",
+            "MCP session not found, expired, or terminated",
+        ));
+    };
+    if sess.credential_id != credential_id {
+        return Err(HttpResponse::error(
+            403,
+            "Forbidden",
+            "session_forbidden",
+            "MCP session does not belong to the authenticated credential",
+        ));
+    }
+    if remove {
+        map.remove(sid);
+    } else {
+        sess.expires_ms = now + MCP_SESSION_TTL_MS;
+    }
+    Ok(())
+}
+
 fn handle_mcp_http(
     db: &mut Database,
     shared: &ServerShared,
     principal: &AgentPrincipal,
+    credential_id: &str,
     req: &HttpRequest,
 ) -> HttpResponse {
-    if req.method == "DELETE" {
-        if let Some(sid) = req.headers.get("mcp-session-id") {
-            if let Ok(mut s) = shared.mcp_sessions.lock() {
-                s.remove(sid);
-            }
+    if let Some(proto) = req.headers.get("mcp-protocol-version") {
+        if !SUPPORTED_MCP_VERSIONS.contains(&proto.as_str()) {
+            return HttpResponse::error(
+                400,
+                "Bad Request",
+                "unsupported_protocol_version",
+                &format!(
+                    "unsupported MCP-Protocol-Version \"{proto}\"; supported: {}",
+                    SUPPORTED_MCP_VERSIONS.join(", ")
+                ),
+            );
         }
-        return HttpResponse::empty(204, "No Content");
+    }
+
+    if req.method == "DELETE" {
+        return match validate_mcp_session(shared, credential_id, req, true) {
+            Ok(()) => HttpResponse::empty(204, "No Content"),
+            Err(resp) => resp,
+        };
     }
     if req.method == "GET" {
         return HttpResponse::error(
@@ -1089,18 +1235,29 @@ fn handle_mcp_http(
         );
     };
 
+    if method != "initialize" {
+        if let Err(resp) = validate_mcp_session(shared, credential_id, req, false) {
+            return resp;
+        }
+    }
+
     let id = msg.get("id").cloned();
     // Notifications have no id -> 202 Accepted with empty body.
     if id.is_none() || method.starts_with("notifications/") {
         return HttpResponse::empty(202, "Accepted");
     }
     let id = id.unwrap();
-    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
 
     if method == "initialize" {
         let sid = format!("mcp_{}", Uuid::new_v4().simple());
         if let Ok(mut s) = shared.mcp_sessions.lock() {
-            s.insert(sid.clone());
+            s.insert(
+                sid.clone(),
+                McpSession {
+                    credential_id: credential_id.to_string(),
+                    expires_ms: now_ms() + MCP_SESSION_TTL_MS,
+                },
+            );
         }
         return HttpResponse::json(
             200,
@@ -1122,8 +1279,10 @@ fn handle_mcp_http(
                 }
             }),
         )
-        .with_header("Mcp-Session-Id", sid);
+        .with_header("Mcp-Session-Id", sid)
+        .with_header("MCP-Protocol-Version", MCP_PROTOCOL_VERSION);
     }
+    let params = msg.get("params").cloned().unwrap_or_else(|| json!({}));
 
     let result = match method {
         "ping" => Ok(json!({})),
@@ -1636,7 +1795,7 @@ mod tests {
         .await;
         assert_eq!(st, 403);
 
-        // 6. RO credential can read via MCP Streamable HTTP but cannot write.
+        // 6. RO credential initializes Streamable HTTP MCP (2025-03-26) and gets a credential-bound session ID.
         let auth_ro = format!("Bearer {}", ro.secret);
         let (st, head, init_body) = send_raw(
             addr,
@@ -1646,17 +1805,84 @@ mod tests {
                 ("Authorization", &auth_ro),
                 ("Content-Type", "application/json"),
             ],
-            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+            r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26"}}"#,
         )
         .await;
         assert_eq!(st, 200, "body: {init_body}");
-        assert!(head.to_ascii_lowercase().contains("mcp-session-id:"));
+        assert!(init_body.contains("\"protocolVersion\":\"2025-03-26\""));
+        let session_id = head
+            .lines()
+            .find_map(|l| {
+                let (k, v) = l.split_once(':')?;
+                k.eq_ignore_ascii_case("mcp-session-id")
+                    .then(|| v.trim().to_string())
+            })
+            .expect("missing Mcp-Session-Id header");
+
+        // Unsupported MCP-Protocol-Version header is rejected.
+        let (st, _, _) = send_raw(
+            addr,
+            "POST",
+            "/mcp",
+            &[
+                ("Authorization", &auth_ro),
+                ("Content-Type", "application/json"),
+                ("Mcp-Session-Id", &session_id),
+                ("MCP-Protocol-Version", "1999-01-01"),
+            ],
+            r#"{"jsonrpc":"2.0","id":9,"method":"ping"}"#,
+        )
+        .await;
+        assert_eq!(st, 400);
+
+        // Missing Mcp-Session-Id on non-initialize call is rejected.
+        let (st, _, _) = send_raw(
+            addr,
+            "POST",
+            "/mcp",
+            &[
+                ("Authorization", &auth_ro),
+                ("Content-Type", "application/json"),
+            ],
+            r#"{"jsonrpc":"2.0","id":10,"method":"ping"}"#,
+        )
+        .await;
+        assert_eq!(st, 400);
+
+        // Cross-credential session use & deletion are denied with 403.
+        let (st, _, _) = send_raw(
+            addr,
+            "POST",
+            "/mcp",
+            &[
+                ("Authorization", &auth_rw),
+                ("Content-Type", "application/json"),
+                ("Mcp-Session-Id", &session_id),
+            ],
+            r#"{"jsonrpc":"2.0","id":11,"method":"ping"}"#,
+        )
+        .await;
+        assert_eq!(st, 403);
+        let (st, _, _) = send_raw(
+            addr,
+            "DELETE",
+            "/mcp",
+            &[("Authorization", &auth_rw), ("Mcp-Session-Id", &session_id)],
+            "",
+        )
+        .await;
+        assert_eq!(st, 403);
 
         let (st, _, read_body) = send_raw(
             addr,
             "POST",
             "/mcp",
-            &[("Authorization", &auth_ro), ("Content-Type", "application/json")],
+            &[
+                ("Authorization", &auth_ro),
+                ("Content-Type", "application/json"),
+                ("Mcp-Session-Id", &session_id),
+                ("MCP-Protocol-Version", "2025-03-26"),
+            ],
             r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"secondbrain_read_note","arguments":{"relPath":"Projects/hello.md"}}}"#,
         )
         .await;
@@ -1667,7 +1893,11 @@ mod tests {
             addr,
             "POST",
             "/mcp",
-            &[("Authorization", &auth_ro), ("Content-Type", "application/json")],
+            &[
+                ("Authorization", &auth_ro),
+                ("Content-Type", "application/json"),
+                ("Mcp-Session-Id", &session_id),
+            ],
             r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"secondbrain_create_note","arguments":{"relPath":"Projects/ro.md","content":"no"}}}"#,
         )
         .await;
@@ -1677,7 +1907,71 @@ mod tests {
             "body: {write_body}"
         );
 
-        // 7. Revoking RO immediately blocks access.
+        // Owning credential DELETE terminates session; subsequent calls return 404.
+        let (st, _, _) = send_raw(
+            addr,
+            "DELETE",
+            "/mcp",
+            &[("Authorization", &auth_ro), ("Mcp-Session-Id", &session_id)],
+            "",
+        )
+        .await;
+        assert_eq!(st, 204);
+        let (st, _, _) = send_raw(
+            addr,
+            "POST",
+            "/mcp",
+            &[
+                ("Authorization", &auth_ro),
+                ("Content-Type", "application/json"),
+                ("Mcp-Session-Id", &session_id),
+            ],
+            r#"{"jsonrpc":"2.0","id":12,"method":"ping"}"#,
+        )
+        .await;
+        assert_eq!(st, 404);
+
+        // 7. Strict HTTP framing / smuggling guards.
+        let (st, _, _) = send_raw(
+            addr,
+            "GET",
+            "/api/v1/health",
+            &[("Transfer-Encoding", "chunked")],
+            "",
+        )
+        .await;
+        assert_eq!(st, 501);
+
+        let mut dup_cl = TcpStream::connect(addr).await.unwrap();
+        dup_cl
+            .write_all(b"GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: 0\r\nContent-Length: 5\r\n\r\n")
+            .await
+            .unwrap();
+        let mut raw_buf = Vec::new();
+        dup_cl.read_to_end(&mut raw_buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&raw_buf).starts_with("HTTP/1.1 400 "));
+
+        let mut bad_cl = TcpStream::connect(addr).await.unwrap();
+        bad_cl
+            .write_all(
+                b"GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Length: abc\r\n\r\n",
+            )
+            .await
+            .unwrap();
+        raw_buf.clear();
+        bad_cl.read_to_end(&mut raw_buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&raw_buf).starts_with("HTTP/1.1 400 "));
+
+        let mut bad_ver = TcpStream::connect(addr).await.unwrap();
+        bad_ver
+            .write_all(b"GET /api/v1/health HTTP/2.0\r\nHost: 127.0.0.1\r\n\r\n")
+            .await
+            .unwrap();
+        raw_buf.clear();
+        bad_ver.read_to_end(&mut raw_buf).await.unwrap();
+        assert!(String::from_utf8_lossy(&raw_buf).starts_with("HTTP/1.1 505 "));
+
+        // 8. Revoking RO immediately blocks access.
         let db = Database::open_vault(tmp.path()).unwrap();
         revoke_credential(&db, &ro.metadata.id).unwrap();
         drop(db);

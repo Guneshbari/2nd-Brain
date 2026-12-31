@@ -2,6 +2,12 @@
 
 Remote MCP Streamable HTTP exposes the **exact same 16 knowledge tools** as the local stdio MCP server (`secondbrain-mcp`) over the shared `KnowledgeService`, `projects`, and `context_engine`.
 
+## Supported Protocol Revision
+
+- **Streamable HTTP:** `2025-03-26` (returned on `initialize` in both the JSON result and `MCP-Protocol-Version` response header).
+- Any request supplying an unsupported `MCP-Protocol-Version` header is rejected with `400 Bad Request`.
+- Sessions are **credential-bound** with a 1-hour idle TTL: non-`initialize` requests must include `Mcp-Session-Id`; cross-credential access/deletion returns `403 Forbidden`; unknown, expired, or deleted sessions return `404 Not Found`.
+
 ## Endpoint
 
 - `POST /mcp` — JSON-RPC 2.0 requests and notifications (notifications return `202 Accepted`).
