@@ -77,6 +77,11 @@ pub fn canonical_tools_list() -> Value {
         json!({ "name": "secondbrain_sync_list_conflicts", "description": "List persistent synchronization conflicts.", "inputSchema": { "type": "object", "properties": { "status": { "type": "string" }, "limit": { "type": "integer" } } } }),
         json!({ "name": "secondbrain_sync_get_conflict", "description": "Get details for a specific synchronization conflict.", "inputSchema": { "type": "object", "properties": { "conflictId": { "type": "string" } }, "required": ["conflictId"] } }),
         json!({ "name": "secondbrain_sync_resolve_conflict", "description": "Explicitly resolve or dismiss a conflict with write permission.", "inputSchema": { "type": "object", "properties": { "conflictId": { "type": "string" }, "strategy": { "type": "string" }, "expectedActualRev": { "type": "string" } }, "required": ["conflictId", "strategy"] } }),
+        json!({ "name": "secondbrain_update_task_details", "description": "Edit a task's title, description, priority, or milestone assignment with optimistic concurrency.", "inputSchema": { "type": "object", "properties": { "taskId": { "type": "string" }, "title": { "type": "string" }, "description": { "type": "string" }, "priority": { "type": "string" }, "milestoneId": { "type": "string" }, "expectedVersion": { "type": "integer" } }, "required": ["taskId"] } }),
+        json!({ "name": "secondbrain_delete_task", "description": "Delete a project task (requires approved=true).", "inputSchema": { "type": "object", "properties": { "taskId": { "type": "string" }, "expectedVersion": { "type": "integer" }, "approved": { "type": "boolean" } }, "required": ["taskId"] } }),
+        json!({ "name": "secondbrain_update_milestone_status", "description": "Transition a milestone status (planned|in_progress|completed|cancelled).", "inputSchema": { "type": "object", "properties": { "milestoneId": { "type": "string" }, "status": { "type": "string" } }, "required": ["milestoneId", "status"] } }),
+        json!({ "name": "secondbrain_supersede_decision", "description": "Supersede an active decision with a new linked decision record.", "inputSchema": { "type": "object", "properties": { "decisionId": { "type": "string" }, "title": { "type": "string" }, "decision": { "type": "string" }, "rationale": { "type": "string" } }, "required": ["decisionId", "title", "decision"] } }),
+        json!({ "name": "secondbrain_list_handoffs", "description": "List session handoff history for a project (newest first).", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" }, "limit": { "type": "integer" } }, "required": ["projectId"] } }),
     ]);
     json!({ "tools": tools })
 }
@@ -462,6 +467,86 @@ pub fn dispatch_canonical_tool(
             args.get("expectedActualRev").and_then(Value::as_str),
         )
         .map(|v| json!(v)),
+        "secondbrain_update_task_details" => {
+            let task_id = req_str("taskId")?;
+            let actual_pid = projects::resolve_project_id_for_task(db, task_id)?;
+            let input = projects::UpdateTaskInput {
+                title: args.get("title").and_then(Value::as_str).map(String::from),
+                description: args
+                    .get("description")
+                    .and_then(Value::as_str)
+                    .map(String::from),
+                priority: args
+                    .get("priority")
+                    .and_then(Value::as_str)
+                    .map(String::from),
+                milestone_id: args
+                    .get("milestoneId")
+                    .map(|v| v.as_str().map(String::from)),
+                expected_version: args.get("expectedVersion").and_then(Value::as_i64),
+            };
+            projects::run_mutation_with_snapshot(db, vault_root, &actual_pid, || {
+                projects::update_task(db, principal, task_id, input)
+            })
+            .map(|v| json!(v))
+        }
+        "secondbrain_delete_task" => {
+            let task_id = req_str("taskId")?;
+            let approved = args
+                .get("approved")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let actual_pid = projects::resolve_project_id_for_task(db, task_id)?;
+            projects::run_mutation_with_snapshot(db, vault_root, &actual_pid, || {
+                projects::delete_task(
+                    db,
+                    principal,
+                    task_id,
+                    args.get("expectedVersion").and_then(Value::as_i64),
+                    approved,
+                )
+            })
+            .map(|()| json!({ "ok": true }))
+        }
+        "secondbrain_update_milestone_status" => {
+            let ms_id = req_str("milestoneId")?;
+            let status = req_str("status")?;
+            let actual_pid = projects::resolve_project_id_for_milestone(db, ms_id)?;
+            projects::run_mutation_with_snapshot(db, vault_root, &actual_pid, || {
+                projects::update_milestone_status(db, principal, ms_id, status)
+            })
+            .map(|v| json!(v))
+        }
+        "secondbrain_supersede_decision" => {
+            let old_id = req_str("decisionId")?;
+            let actual_pid = projects::resolve_project_id_for_decision(db, old_id)?;
+            projects::run_mutation_with_snapshot(db, vault_root, &actual_pid, || {
+                projects::supersede_decision(
+                    db,
+                    principal,
+                    old_id,
+                    req_str("title")?,
+                    req_str("decision")?,
+                    args.get("rationale").and_then(Value::as_str).unwrap_or(""),
+                    args.get("alternatives")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                    args.get("consequences")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                )
+            })
+            .map(|v| json!(v))
+        }
+        "secondbrain_list_handoffs" => {
+            let limit = args
+                .get("limit")
+                .and_then(Value::as_u64)
+                .map(|n| n as usize)
+                .unwrap_or(50);
+            projects::list_session_handoffs(db, principal, req_str("projectId")?, limit)
+                .map(|v| json!(v))
+        }
         other => Err(format!("unknown tool \"{other}\"")),
     }
 }
@@ -475,7 +560,7 @@ mod tests {
     fn canonical_tool_list_has_unique_names_and_valid_aliases() {
         let list = canonical_tools_list();
         let tools = list["tools"].as_array().expect("tools must be an array");
-        assert_eq!(tools.len(), 40);
+        assert_eq!(tools.len(), 45);
         let mut names = BTreeSet::new();
         for t in tools {
             let name = t["name"].as_str().unwrap();

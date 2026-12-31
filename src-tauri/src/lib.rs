@@ -1,3 +1,5 @@
+#![recursion_limit = "256"]
+
 pub mod ai_runtime;
 pub mod attachments;
 pub mod clipboard;
@@ -260,6 +262,11 @@ pub fn run() {
             commands::projects_list_audit_log,
             commands::projects_record_progress,
             commands::projects_get_latest_handoff,
+            commands::projects_list_handoffs,
+            commands::projects_update_task,
+            commands::projects_delete_task,
+            commands::projects_update_milestone_status,
+            commands::projects_supersede_decision,
             commands::projects_create_handoff,
             commands::remote_get_status,
             commands::remote_save_config,

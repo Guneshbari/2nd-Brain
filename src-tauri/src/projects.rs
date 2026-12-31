@@ -135,6 +135,16 @@ pub struct MilestoneRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct UpdateTaskInput {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub priority: Option<String>,
+    pub milestone_id: Option<Option<String>>,
+    pub expected_version: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DecisionRecord {
     pub id: String,
     pub project_id: String,
@@ -145,6 +155,16 @@ pub struct DecisionRecord {
     pub consequences: String,
     pub author: String,
     pub ts_ms: i64,
+    #[serde(default = "default_decision_status")]
+    pub status: String, // "active" | "superseded"
+    #[serde(default)]
+    pub superseded_by_id: Option<String>,
+    #[serde(default)]
+    pub supersedes_id: Option<String>,
+}
+
+fn default_decision_status() -> String {
+    "active".to_string()
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -262,7 +282,10 @@ pub fn ensure_project_tables(db: &Database) -> Result<(), String> {
                 alternatives TEXT NOT NULL DEFAULT '',
                 consequences TEXT NOT NULL DEFAULT '',
                 author TEXT NOT NULL,
-                ts_ms INTEGER NOT NULL
+                ts_ms INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'active',
+                superseded_by_id TEXT,
+                supersedes_id TEXT
             );
             CREATE INDEX IF NOT EXISTS idx_project_decisions_proj ON project_decisions (project_id, ts_ms DESC);
 
@@ -294,7 +317,37 @@ pub fn ensure_project_tables(db: &Database) -> Result<(), String> {
             CREATE INDEX IF NOT EXISTS idx_project_handoffs_proj ON project_handoffs (project_id, ts_ms DESC);
             ",
         )
-        .map_err(|e| format!("failed to initialize project tables: {e}"))
+        .map_err(|e| format!("failed to initialize project tables: {e}"))?;
+
+    // Additive Stage 6.13 migration for existing databases created before decision linking.
+    for (col, ddl) in [
+        (
+            "status",
+            "ALTER TABLE project_decisions ADD COLUMN status TEXT NOT NULL DEFAULT 'active'",
+        ),
+        (
+            "superseded_by_id",
+            "ALTER TABLE project_decisions ADD COLUMN superseded_by_id TEXT",
+        ),
+        (
+            "supersedes_id",
+            "ALTER TABLE project_decisions ADD COLUMN supersedes_id TEXT",
+        ),
+    ] {
+        let mut stmt = db
+            .conn()
+            .prepare("PRAGMA table_info(project_decisions)")
+            .map_err(|e| e.to_string())?;
+        let exists = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| e.to_string())?
+            .filter_map(Result::ok)
+            .any(|name| name == col);
+        if !exists {
+            db.conn().execute(ddl, []).map_err(|e| e.to_string())?;
+        }
+    }
+    Ok(())
 }
 
 fn render_project_readme(p: &ProjectRecord) -> String {
@@ -1034,6 +1087,282 @@ pub fn update_task_status(
     Ok(())
 }
 
+/// Stage 6.13 — Edit a task's title, description, priority, or milestone assignment
+/// with optimistic concurrency (`expected_version`) and change-ledger attribution.
+pub fn update_task(
+    db: &Database,
+    principal: &AgentPrincipal,
+    task_id: &str,
+    input: UpdateTaskInput,
+) -> Result<TaskRecord, String> {
+    let (project_id, cur_version, cur_title, cur_desc, cur_prio, cur_ms): (
+        String,
+        i64,
+        String,
+        String,
+        String,
+        Option<String>,
+    ) = db
+        .conn()
+        .query_row(
+            "SELECT project_id, version, title, description, priority, milestone_id
+             FROM project_tasks WHERE id = ?1",
+            [task_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                ))
+            },
+        )
+        .map_err(|e| format!("task not found: {e}"))?;
+    let proj = get_project(db, principal, &project_id)?;
+    check_write_permission(
+        principal.permission_mode,
+        principal.effective_write_folders(),
+        &proj.folder_path,
+    )?;
+    if let Some(exp) = input.expected_version {
+        if exp != cur_version {
+            if let Err(err) = crate::knowledge_sync::record_conflict(
+                db,
+                principal,
+                crate::knowledge_sync::RecordConflictInput {
+                    entity_type: "task",
+                    entity_id: task_id,
+                    rel_path: Some(&proj.folder_path),
+                    project_id: Some(&proj.id),
+                    expected_rev: &format!("v{exp}"),
+                    actual_rev: &format!("v{cur_version}"),
+                    category: "stale_task_version",
+                    detail: Some("task version mismatch on edit"),
+                },
+            ) {
+                return Err(format!(
+                    "conflict on task \"{task_id}\": expected version {exp}, found {cur_version} (and failed to persist conflict record: {err})"
+                ));
+            }
+            return Err(format!(
+                "conflict on task \"{task_id}\": expected version {exp}, found {cur_version}"
+            ));
+        }
+    }
+    let next_title = input
+        .title
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cur_title);
+    let next_desc = input
+        .description
+        .map(|s| s.trim().to_string())
+        .unwrap_or(cur_desc);
+    let next_prio = input
+        .priority
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(cur_prio);
+    if !matches!(next_prio.as_str(), "low" | "normal" | "high" | "critical") {
+        return Err(format!("invalid task priority \"{next_prio}\""));
+    }
+    let next_ms = input.milestone_id.unwrap_or(cur_ms);
+    let next_version = cur_version + 1;
+    let now = now_ms();
+    let actor = principal.actor_label();
+
+    db.conn()
+        .execute(
+            "UPDATE project_tasks
+             SET title = ?1, description = ?2, priority = ?3, milestone_id = ?4,
+                 version = ?5, updated_ms = ?6, updated_by = ?7
+             WHERE id = ?8",
+            params![
+                next_title,
+                next_desc,
+                next_prio,
+                next_ms,
+                next_version,
+                now,
+                actor,
+                task_id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "task",
+            entity_id: task_id,
+            operation: "update",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&proj.id),
+            prev_rev: Some(&format!("v{cur_version}")),
+            new_rev: Some(&format!("v{next_version}")),
+            source_ref: None,
+            summary: Some(&format!("Updated task: {next_title}")),
+        },
+    )?;
+    let tasks = list_project_tasks(db, principal, &proj.id)?;
+    tasks
+        .into_iter()
+        .find(|t| t.id == task_id)
+        .ok_or_else(|| "updated task missing".to_string())
+}
+
+/// Stage 6.13 — Delete a task with explicit approval and optional optimistic concurrency check.
+pub fn delete_task(
+    db: &Database,
+    principal: &AgentPrincipal,
+    task_id: &str,
+    expected_version: Option<i64>,
+    approved: bool,
+) -> Result<(), String> {
+    if !approved {
+        return Err("approval required: set approved=true to delete a task".to_string());
+    }
+    let (project_id, cur_version, title): (String, i64, String) = db
+        .conn()
+        .query_row(
+            "SELECT project_id, version, title FROM project_tasks WHERE id = ?1",
+            [task_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| format!("task not found: {e}"))?;
+    let proj = get_project(db, principal, &project_id)?;
+    check_write_permission(
+        principal.permission_mode,
+        principal.effective_write_folders(),
+        &proj.folder_path,
+    )?;
+    if let Some(exp) = expected_version {
+        if exp != cur_version {
+            if let Err(err) = crate::knowledge_sync::record_conflict(
+                db,
+                principal,
+                crate::knowledge_sync::RecordConflictInput {
+                    entity_type: "task",
+                    entity_id: task_id,
+                    rel_path: Some(&proj.folder_path),
+                    project_id: Some(&proj.id),
+                    expected_rev: &format!("v{exp}"),
+                    actual_rev: &format!("v{cur_version}"),
+                    category: "stale_task_version",
+                    detail: Some("task version mismatch on delete"),
+                },
+            ) {
+                return Err(format!(
+                    "conflict on task \"{task_id}\": expected version {exp}, found {cur_version} (and failed to persist conflict record: {err})"
+                ));
+            }
+            return Err(format!(
+                "conflict on task \"{task_id}\": expected version {exp}, found {cur_version}"
+            ));
+        }
+    }
+    db.conn()
+        .execute("DELETE FROM project_tasks WHERE id = ?1", [task_id])
+        .map_err(|e| e.to_string())?;
+    let _ = crate::workspace_core::log_audit(
+        db,
+        &principal.actor_label(),
+        "projects",
+        "delete_task",
+        Some(task_id),
+        "allow",
+        "ok",
+        Some(&format!("Deleted task \"{title}\" from {}", proj.slug)),
+    );
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "task",
+            entity_id: task_id,
+            operation: "delete",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&proj.id),
+            prev_rev: Some(&format!("v{cur_version}")),
+            new_rev: None,
+            source_ref: None,
+            summary: Some(&format!("Deleted task: {title}")),
+        },
+    )?;
+    Ok(())
+}
+
+pub fn resolve_project_id_for_milestone(
+    db: &Database,
+    milestone_id: &str,
+) -> Result<String, String> {
+    db.conn()
+        .query_row(
+            "SELECT project_id FROM project_milestones WHERE id = ?1",
+            [milestone_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("milestone not found: {e}"))
+}
+
+/// Stage 6.13 — Transition a milestone's status (`planned` | `in_progress` | `completed` | `cancelled`).
+pub fn update_milestone_status(
+    db: &Database,
+    principal: &AgentPrincipal,
+    milestone_id: &str,
+    new_status: &str,
+) -> Result<MilestoneRecord, String> {
+    if !matches!(
+        new_status,
+        "planned" | "in_progress" | "completed" | "cancelled"
+    ) {
+        return Err(format!("invalid milestone status \"{new_status}\""));
+    }
+    let (project_id, title, prev_status): (String, String, String) = db
+        .conn()
+        .query_row(
+            "SELECT project_id, title, status FROM project_milestones WHERE id = ?1",
+            [milestone_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| format!("milestone not found: {e}"))?;
+    let proj = get_project(db, principal, &project_id)?;
+    check_write_permission(
+        principal.permission_mode,
+        principal.effective_write_folders(),
+        &proj.folder_path,
+    )?;
+    let now = now_ms();
+    let actor = principal.actor_label();
+    db.conn()
+        .execute(
+            "UPDATE project_milestones SET status = ?1, updated_ms = ?2, updated_by = ?3 WHERE id = ?4",
+            params![new_status, now, actor, milestone_id],
+        )
+        .map_err(|e| e.to_string())?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "milestone",
+            entity_id: milestone_id,
+            operation: "status_change",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&proj.id),
+            prev_rev: Some(&prev_status),
+            new_rev: Some(new_status),
+            source_ref: None,
+            summary: Some(&format!("Milestone \"{title}\" -> {new_status}")),
+        },
+    )?;
+    let all = list_milestones(db, principal, &proj.id)?;
+    all.into_iter()
+        .find(|m| m.id == milestone_id)
+        .ok_or_else(|| "updated milestone missing".to_string())
+}
+
 pub fn create_milestone(
     db: &Database,
     principal: &AgentPrincipal,
@@ -1154,6 +1483,9 @@ pub fn record_decision(
         consequences: consequences.trim().to_string(),
         author: principal.actor_label(),
         ts_ms: now_ms(),
+        status: "active".to_string(),
+        superseded_by_id: None,
+        supersedes_id: None,
     };
     db.conn()
         .execute(
@@ -1200,7 +1532,8 @@ pub fn list_decisions(
     let mut stmt = db
         .conn()
         .prepare(
-            "SELECT id, project_id, title, decision, rationale, alternatives, consequences, author, ts_ms
+            "SELECT id, project_id, title, decision, rationale, alternatives, consequences, author, ts_ms,
+                    status, superseded_by_id, supersedes_id
              FROM project_decisions WHERE project_id = ?1 ORDER BY ts_ms DESC",
         )
         .map_err(|e| e.to_string())?;
@@ -1216,6 +1549,11 @@ pub fn list_decisions(
                 consequences: r.get(6)?,
                 author: r.get(7)?,
                 ts_ms: r.get(8)?,
+                status: r
+                    .get::<_, Option<String>>(9)?
+                    .unwrap_or_else(default_decision_status),
+                superseded_by_id: r.get(10)?,
+                supersedes_id: r.get(11)?,
             })
         })
         .map_err(|e| e.to_string())?;
@@ -1224,6 +1562,125 @@ pub fn list_decisions(
         out.push(r.map_err(|e| e.to_string())?);
     }
     Ok(out)
+}
+
+pub fn resolve_project_id_for_decision(db: &Database, decision_id: &str) -> Result<String, String> {
+    db.conn()
+        .query_row(
+            "SELECT project_id FROM project_decisions WHERE id = ?1",
+            [decision_id],
+            |r| r.get(0),
+        )
+        .map_err(|e| format!("decision not found: {e}"))
+}
+
+/// Stage 6.13 — Supersede an active decision with a new linked decision record.
+#[allow(clippy::too_many_arguments)]
+pub fn supersede_decision(
+    db: &Database,
+    principal: &AgentPrincipal,
+    old_decision_id: &str,
+    title: &str,
+    decision: &str,
+    rationale: &str,
+    alternatives: &str,
+    consequences: &str,
+) -> Result<DecisionRecord, String> {
+    let (project_id, cur_status, old_title): (String, String, String) = db
+        .conn()
+        .query_row(
+            "SELECT project_id, status, title FROM project_decisions WHERE id = ?1",
+            [old_decision_id],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .map_err(|e| format!("decision not found: {e}"))?;
+    if cur_status == "superseded" {
+        return Err(format!(
+            "decision \"{old_decision_id}\" is already superseded"
+        ));
+    }
+    let proj = get_project(db, principal, &project_id)?;
+    check_write_permission(
+        principal.permission_mode,
+        principal.effective_write_folders(),
+        &proj.folder_path,
+    )?;
+    let new_rec = DecisionRecord {
+        id: Uuid::new_v4().to_string(),
+        project_id: proj.id.clone(),
+        title: title.trim().to_string(),
+        decision: decision.trim().to_string(),
+        rationale: rationale.trim().to_string(),
+        alternatives: alternatives.trim().to_string(),
+        consequences: consequences.trim().to_string(),
+        author: principal.actor_label(),
+        ts_ms: now_ms(),
+        status: "active".to_string(),
+        superseded_by_id: None,
+        supersedes_id: Some(old_decision_id.to_string()),
+    };
+    db.conn()
+        .execute(
+            "INSERT INTO project_decisions
+                (id, project_id, title, decision, rationale, alternatives, consequences, author, ts_ms, status, superseded_by_id, supersedes_id)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'active', NULL, ?10)",
+            params![
+                new_rec.id,
+                new_rec.project_id,
+                new_rec.title,
+                new_rec.decision,
+                new_rec.rationale,
+                new_rec.alternatives,
+                new_rec.consequences,
+                new_rec.author,
+                new_rec.ts_ms,
+                old_decision_id
+            ],
+        )
+        .map_err(|e| e.to_string())?;
+    db.conn()
+        .execute(
+            "UPDATE project_decisions SET status = 'superseded', superseded_by_id = ?1 WHERE id = ?2",
+            params![new_rec.id, old_decision_id],
+        )
+        .map_err(|e| e.to_string())?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "decision",
+            entity_id: old_decision_id,
+            operation: "supersede",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&proj.id),
+            prev_rev: Some("active"),
+            new_rev: Some("superseded"),
+            source_ref: Some(&new_rec.id),
+            summary: Some(&format!(
+                "Superseded \"{old_title}\" with \"{}\"",
+                new_rec.title
+            )),
+        },
+    )?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "decision",
+            entity_id: &new_rec.id,
+            operation: "create",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&proj.id),
+            prev_rev: None,
+            new_rev: None,
+            source_ref: Some(old_decision_id),
+            summary: Some(&format!(
+                "Recorded decision (supersedes {old_decision_id}): {}",
+                new_rec.title
+            )),
+        },
+    )?;
+    Ok(new_rec)
 }
 
 /// Returns the owning `project_id` for a task so callers never snapshot the wrong project.
@@ -1477,6 +1934,51 @@ pub fn get_latest_handoff(
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(e) => Err(e.to_string()),
     }
+}
+
+/// Stage 6.13 — List session handoffs for a project, newest first.
+pub fn list_session_handoffs(
+    db: &Database,
+    principal: &AgentPrincipal,
+    project_id: &str,
+    limit: usize,
+) -> Result<Vec<SessionHandoff>, String> {
+    let proj = get_project(db, principal, project_id)?;
+    let lim = limit.clamp(1, 200) as i64;
+    let mut stmt = db
+        .conn()
+        .prepare(
+            "SELECT id, project_id, completed_json, current_state, changed_files_json, tests,
+                    unresolved_json, next_steps_json, actor, session_id, ts_ms
+             FROM project_handoffs WHERE project_id = ?1 ORDER BY ts_ms DESC LIMIT ?2",
+        )
+        .map_err(|e| e.to_string())?;
+    let rows = stmt
+        .query_map(params![proj.id, lim], |r| {
+            let c: String = r.get(2)?;
+            let f: String = r.get(4)?;
+            let u: String = r.get(6)?;
+            let n: String = r.get(7)?;
+            Ok(SessionHandoff {
+                id: r.get(0)?,
+                project_id: r.get(1)?,
+                completed_work: serde_json::from_str(&c).unwrap_or_default(),
+                current_state: r.get(3)?,
+                changed_files: serde_json::from_str(&f).unwrap_or_default(),
+                tests: r.get(5)?,
+                unresolved_issues: serde_json::from_str(&u).unwrap_or_default(),
+                next_steps: serde_json::from_str(&n).unwrap_or_default(),
+                actor: r.get(8)?,
+                session_id: r.get(9)?,
+                ts_ms: r.get(10)?,
+            })
+        })
+        .map_err(|e| e.to_string())?;
+    let mut out = Vec::new();
+    for r in rows {
+        out.push(r.map_err(|e| e.to_string())?);
+    }
+    Ok(out)
 }
 
 #[cfg(test)]
@@ -1800,5 +2302,151 @@ mod tests {
         assert!(beta_logs
             .iter()
             .all(|l| l.target_path.as_deref() == Some("Projects/beta")));
+    }
+
+    #[test]
+    fn stage_613_task_edit_delete_milestone_status_decision_supersede_and_handoff_history() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let writer = AgentPrincipal::with_independent_scopes(
+            "agent-613",
+            "Agent 613",
+            "mcp-http",
+            "s-613",
+            vec!["Projects".into()],
+            vec!["Projects".into()],
+        );
+        let proj = create_project(
+            &mut db,
+            tmp.path(),
+            &writer,
+            CreateProjectInput {
+                name: "Lifecycle".into(),
+                description: "Stage 6.13 test".into(),
+                status: Some("active".into()),
+                priority: None,
+                owner: None,
+                goals: vec![],
+                repo_links: vec![],
+                stack: vec![],
+            },
+        )
+        .unwrap();
+
+        // 1. Milestone status transitions.
+        let ms =
+            create_milestone(&db, &writer, &proj.id, "Beta Release", None, "All green").unwrap();
+        let ms_ip = update_milestone_status(&db, &writer, &ms.id, "in_progress").unwrap();
+        assert_eq!(ms_ip.status, "in_progress");
+        let ms_done = update_milestone_status(&db, &writer, &ms.id, "completed").unwrap();
+        assert_eq!(ms_done.status, "completed");
+        assert!(update_milestone_status(&db, &writer, &ms.id, "bogus").is_err());
+
+        // 2. Task editing with optimistic concurrency & conflict recording.
+        let task = create_task(&db, &writer, &proj.id, "Draft", "", None, Some("normal")).unwrap();
+        let edited = update_task(
+            &db,
+            &writer,
+            &task.id,
+            UpdateTaskInput {
+                title: Some("Draft v2".into()),
+                description: Some("Updated details".into()),
+                priority: Some("high".into()),
+                milestone_id: Some(Some(ms.id.clone())),
+                expected_version: Some(task.version),
+            },
+        )
+        .unwrap();
+        assert_eq!(edited.title, "Draft v2");
+        assert_eq!(edited.priority, "high");
+        assert_eq!(edited.version, task.version + 1);
+        assert!(update_task(
+            &db,
+            &writer,
+            &task.id,
+            UpdateTaskInput {
+                title: Some("Stale".into()),
+                description: None,
+                priority: None,
+                milestone_id: None,
+                expected_version: Some(task.version),
+            },
+        )
+        .is_err());
+
+        // 3. Task deletion requires explicit approval.
+        assert!(delete_task(&db, &writer, &task.id, Some(edited.version), false).is_err());
+        delete_task(&db, &writer, &task.id, Some(edited.version), true).unwrap();
+        assert!(list_project_tasks(&db, &writer, &proj.id)
+            .unwrap()
+            .is_empty());
+
+        // 4. Decision superseding & linking.
+        let d1 = record_decision(
+            &db,
+            &writer,
+            &proj.id,
+            "Initial DB",
+            "Use SQLite",
+            "Local first",
+            "",
+            "",
+        )
+        .unwrap();
+        let d2 = supersede_decision(
+            &db,
+            &writer,
+            &d1.id,
+            "DB with FTS5",
+            "Use SQLite + FTS5",
+            "Fast search",
+            "",
+            "",
+        )
+        .unwrap();
+        assert_eq!(d2.supersedes_id.as_deref(), Some(d1.id.as_str()));
+        assert_eq!(d2.status, "active");
+        // Cannot supersede an already-superseded decision.
+        assert!(supersede_decision(&db, &writer, &d1.id, "Again", "Nope", "", "", "").is_err());
+        let decisions = list_decisions(&db, &writer, &proj.id).unwrap();
+        let old = decisions.iter().find(|d| d.id == d1.id).unwrap();
+        assert_eq!(old.status, "superseded");
+        assert_eq!(old.superseded_by_id.as_deref(), Some(d2.id.as_str()));
+
+        // 5. Session handoff history listing (newest first).
+        for i in 1..=3 {
+            let h = SessionHandoff {
+                id: String::new(),
+                project_id: proj.id.clone(),
+                completed_work: vec![],
+                current_state: format!("State {i}"),
+                changed_files: vec![],
+                tests: "ok".into(),
+                unresolved_issues: vec![],
+                next_steps: vec![],
+                actor: String::new(),
+                session_id: format!("s-{i}"),
+                ts_ms: 0,
+            };
+            create_session_handoff(&db, &writer, &proj.id, h).unwrap();
+        }
+        let history = list_session_handoffs(&db, &writer, &proj.id, 10).unwrap();
+        assert_eq!(history.len(), 3);
+
+        // Verify sync ledger observed the lifecycle events.
+        let page = crate::knowledge_sync::get_changes_since(
+            &db,
+            &writer,
+            None,
+            crate::knowledge_sync::ChangesOptions {
+                limit: Some(50),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let ops: Vec<&str> = page.changes.iter().map(|c| c.operation.as_str()).collect();
+        assert!(ops.contains(&"delete"));
+        assert!(ops.contains(&"supersede"));
+        assert!(ops.contains(&"status_change"));
     }
 }

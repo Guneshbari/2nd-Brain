@@ -564,6 +564,62 @@ export const ipc = {
       detail,
       expectedEpoch,
     }),
+  projectsUpdateTask: (
+    taskId: string,
+    input: {
+      title?: string;
+      description?: string;
+      priority?: string;
+      milestoneId?: string | null;
+      expectedVersion?: number;
+    },
+    expectedEpoch: number | null = null
+  ) => call<unknown>("projects_update_task", { taskId, input, expectedEpoch }),
+  projectsDeleteTask: (
+    taskId: string,
+    expectedVersion: number | null,
+    approved: boolean,
+    expectedEpoch: number | null = null
+  ) =>
+    call<void>("projects_delete_task", {
+      taskId,
+      expectedVersion,
+      approved,
+      expectedEpoch,
+    }),
+  projectsUpdateMilestoneStatus: (
+    milestoneId: string,
+    status: string,
+    expectedEpoch: number | null = null
+  ) =>
+    call<unknown>("projects_update_milestone_status", {
+      milestoneId,
+      status,
+      expectedEpoch,
+    }),
+  projectsSupersedeDecision: (
+    decisionId: string,
+    title: string,
+    decision: string,
+    rationale: string,
+    alternatives: string | null = null,
+    consequences: string | null = null,
+    expectedEpoch: number | null = null
+  ) =>
+    call<unknown>("projects_supersede_decision", {
+      decisionId,
+      title,
+      decision,
+      rationale,
+      alternatives,
+      consequences,
+      expectedEpoch,
+    }),
+  projectsListHandoffs: (
+    projectId: string,
+    limit: number | null = 50,
+    expectedEpoch: number | null = null
+  ) => call<unknown[]>("projects_list_handoffs", { projectId, limit, expectedEpoch }),
   projectsGetLatestHandoff: (projectId: string, expectedEpoch: number | null = null) =>
     call<unknown>("projects_get_latest_handoff", { projectId, expectedEpoch }),
   projectsCreateHandoff: (

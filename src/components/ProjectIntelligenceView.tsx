@@ -64,6 +64,9 @@ interface DecisionRecord {
   consequences: string;
   author: string;
   tsMs: number;
+  status?: string;
+  supersededById?: string | null;
+  supersedesId?: string | null;
 }
 
 interface ProgressEvent {
@@ -175,6 +178,9 @@ export const ProjectIntelligenceView: React.FC = () => {
   const [detail, setDetail] = useState<ProjectContextResponse | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
   const [confirmArchive, setConfirmArchive] = useState(false);
+  const [confirmDeleteTaskId, setConfirmDeleteTaskId] = useState<string | null>(null);
+  const [supersedeTargetId, setSupersedeTargetId] = useState<string | null>(null);
+  const [handoffHistory, setHandoffHistory] = useState<SessionHandoff[]>([]);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>("all");
@@ -233,16 +239,18 @@ export const ProjectIntelligenceView: React.FC = () => {
         return;
       }
       try {
-        const [ctxRes, auditRes] = await Promise.all([
+        const [ctxRes, auditRes, handoffsRes] = await Promise.all([
           ipc.projectsGetContext(
             projectId,
             { mode: "detailed", maxBytes: 65536, maxNotes: 12, historyLimit: 50 },
             epoch
           ),
           ipc.projectsListAuditLog(projectId, 80, epoch),
+          ipc.projectsListHandoffs(projectId, 20, epoch).catch(() => []),
         ]);
         setDetail(ctxRes as ProjectContextResponse);
         setProjectAuditLogs(Array.isArray(auditRes) ? (auditRes as AuditLogEntry[]) : []);
+        setHandoffHistory(Array.isArray(handoffsRes) ? (handoffsRes as SessionHandoff[]) : []);
       } catch (err) {
         setError(`Failed to load project detail: ${String(err)}`);
       }
@@ -893,18 +901,60 @@ export const ProjectIntelligenceView: React.FC = () => {
                               {task.updatedBy} · v{task.version}
                             </div>
                           </div>
-                          <select
-                            className="sb-input"
-                            style={{ width: 140 }}
-                            aria-label={`Status for ${task.title}`}
-                            value={task.status}
-                            onChange={(e) => void handleUpdateTask(task, e.target.value)}
-                          >
-                            <option value="open">open</option>
-                            <option value="in_progress">in_progress</option>
-                            <option value="blocked">blocked</option>
-                            <option value="done">done</option>
-                          </select>
+                          <div style={{ display: "flex", gap: 6, alignItems: "center" }}>
+                            <select
+                              className="sb-input"
+                              style={{ width: 140 }}
+                              aria-label={`Status for ${task.title}`}
+                              value={task.status}
+                              onChange={(e) => void handleUpdateTask(task, e.target.value)}
+                            >
+                              <option value="open">open</option>
+                              <option value="in_progress">in_progress</option>
+                              <option value="blocked">blocked</option>
+                              <option value="done">done</option>
+                            </select>
+                            {confirmDeleteTaskId === task.id ? (
+                              <>
+                                <button
+                                  type="button"
+                                  className="sb-btn sb-btn-primary"
+                                  disabled={busy}
+                                  onClick={async () => {
+                                    setConfirmDeleteTaskId(null);
+                                    setBusy(true);
+                                    setError(null);
+                                    try {
+                                      await ipc.projectsDeleteTask(task.id, task.version, true, epoch);
+                                      if (selectedId) await loadDetail(selectedId);
+                                    } catch (err) {
+                                      setError(String(err));
+                                    } finally {
+                                      setBusy(false);
+                                    }
+                                  }}
+                                >
+                                  Confirm
+                                </button>
+                                <button
+                                  type="button"
+                                  className="sb-btn"
+                                  onClick={() => setConfirmDeleteTaskId(null)}
+                                >
+                                  Cancel
+                                </button>
+                              </>
+                            ) : (
+                              <button
+                                type="button"
+                                className="sb-btn"
+                                aria-label={`Delete ${task.title}`}
+                                onClick={() => setConfirmDeleteTaskId(task.id)}
+                              >
+                                Delete
+                              </button>
+                            )}
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -941,7 +991,29 @@ export const ProjectIntelligenceView: React.FC = () => {
                           <div className="sb-update-card-head">
                             <Milestone size={14} />
                             <strong>{m.title}</strong>
-                            <span className="sb-dash-usecase-pill">{m.status}</span>
+                            <select
+                              className="sb-input"
+                              style={{ width: 140, marginLeft: "auto" }}
+                              aria-label={`Status for milestone ${m.title}`}
+                              value={m.status}
+                              onChange={async (e) => {
+                                setBusy(true);
+                                setError(null);
+                                try {
+                                  await ipc.projectsUpdateMilestoneStatus(m.id, e.target.value, epoch);
+                                  if (selectedId) await loadDetail(selectedId);
+                                } catch (err) {
+                                  setError(String(err));
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              <option value="planned">planned</option>
+                              <option value="in_progress">in_progress</option>
+                              <option value="completed">completed</option>
+                              <option value="cancelled">cancelled</option>
+                            </select>
                             {m.targetDate && <span className="sb-mono-path">due {m.targetDate}</span>}
                           </div>
                           {m.completionCriteria && <p>{m.completionCriteria}</p>}
@@ -990,13 +1062,69 @@ export const ProjectIntelligenceView: React.FC = () => {
                         <div key={d.id} className="sb-update-card">
                           <div className="sb-update-card-head">
                             <strong>{d.title}</strong>
+                            <span className="sb-dash-usecase-pill">{d.status ?? "active"}</span>
                             <span className="sb-mono-path">
                               {d.author} · {new Date(d.tsMs).toLocaleString()}
                             </span>
+                            {(d.status ?? "active") === "active" && (
+                              <button
+                                type="button"
+                                className="sb-btn"
+                                style={{ marginLeft: "auto" }}
+                                onClick={() => setSupersedeTargetId(supersedeTargetId === d.id ? null : d.id)}
+                              >
+                                {supersedeTargetId === d.id ? "Cancel" : "Supersede"}
+                              </button>
+                            )}
                           </div>
+                          {d.supersedesId && (
+                            <div className="sb-mono-path">Supersedes decision {d.supersedesId.slice(0, 8)}</div>
+                          )}
+                          {d.supersededById && (
+                            <div className="sb-mono-path">Superseded by {d.supersededById.slice(0, 8)}</div>
+                          )}
                           <p><strong>Decision:</strong> {d.decision}</p>
                           <p><strong>Rationale:</strong> {d.rationale}</p>
                           {d.alternatives && <p><strong>Alternatives:</strong> {d.alternatives}</p>}
+                          {supersedeTargetId === d.id && (
+                            <form
+                              className="sb-settings-stack"
+                              style={{ marginTop: 8 }}
+                              onSubmit={async (e) => {
+                                e.preventDefault();
+                                if (!newDecTitle.trim() || !newDecText.trim()) return;
+                                setBusy(true);
+                                setError(null);
+                                try {
+                                  await ipc.projectsSupersedeDecision(
+                                    d.id,
+                                    newDecTitle.trim(),
+                                    newDecText.trim(),
+                                    newDecRationale.trim(),
+                                    null,
+                                    null,
+                                    epoch
+                                  );
+                                  setSupersedeTargetId(null);
+                                  setNewDecTitle("");
+                                  setNewDecText("");
+                                  setNewDecRationale("");
+                                  if (selectedId) await loadDetail(selectedId);
+                                } catch (err) {
+                                  setError(String(err));
+                                } finally {
+                                  setBusy(false);
+                                }
+                              }}
+                            >
+                              <div className="sb-mono-path">
+                                Enter replacement title, decision, and rationale in the form above, then confirm:
+                              </div>
+                              <button type="submit" className="sb-btn sb-btn-primary" disabled={busy}>
+                                Confirm supersede
+                              </button>
+                            </form>
+                          )}
                         </div>
                       ))}
                     </div>
@@ -1025,6 +1153,21 @@ export const ProjectIntelligenceView: React.FC = () => {
                     </div>
                   ) : (
                     <p className="sb-settings-help" style={{ margin: 0 }}>No session handoffs yet.</p>
+                  )}
+                  {handoffHistory.length > 1 && (
+                    <div className="sb-settings-list">
+                      {handoffHistory.slice(1).map((h) => (
+                        <div key={h.id} className="sb-update-card">
+                          <div className="sb-update-card-head">
+                            <Bot size={14} />
+                            <span className="sb-mono-path">
+                              {h.actor} · session {h.sessionId} · {new Date(h.tsMs).toLocaleString()}
+                            </span>
+                          </div>
+                          <p><strong>State:</strong> {h.currentState}</p>
+                        </div>
+                      ))}
+                    </div>
                   )}
                   <form onSubmit={(e) => void handleCreateHandoff(e)} className="sb-settings-stack">
                     <input

@@ -797,6 +797,87 @@ fn execute(opts: &GlobalOpts) -> Result<Value, CliError> {
             )
             .map_err(|e| CliError::from_str_err(e.to_string()))
         }
+        ("tasks", "edit") => {
+            let task_id = p2.ok_or_else(|| CliError::usage("tasks edit requires <task-id>"))?;
+            let pid = projects::resolve_project_id_for_task(&db, task_id)
+                .map_err(CliError::from_str_err)?;
+            let input = projects::UpdateTaskInput {
+                title: flag_val(opts, "--title").map(String::from),
+                description: flag_val(opts, "--description").map(String::from),
+                priority: flag_val(opts, "--priority").map(String::from),
+                milestone_id: None,
+                expected_version: parse_opt_i64(opts, "--expected-version")?,
+            };
+            serde_json::to_value(
+                projects::run_mutation_with_snapshot(&db, vault_root, &pid, || {
+                    projects::update_task(&db, &principal, task_id, input)
+                })
+                .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("tasks", "delete") => {
+            let task_id = p2.ok_or_else(|| CliError::usage("tasks delete requires <task-id>"))?;
+            let approved = flag_val(opts, "--approved").is_some();
+            let exp_ver = parse_opt_i64(opts, "--expected-version")?;
+            let pid = projects::resolve_project_id_for_task(&db, task_id)
+                .map_err(CliError::from_str_err)?;
+            projects::run_mutation_with_snapshot(&db, vault_root, &pid, || {
+                projects::delete_task(&db, &principal, task_id, exp_ver, approved)
+            })
+            .map_err(CliError::from_str_err)?;
+            Ok(json!({ "ok": true }))
+        }
+        ("milestones", "status") => {
+            let ms_id =
+                p2.ok_or_else(|| CliError::usage("milestones status requires <milestone-id>"))?;
+            let status = flag_val(opts, "--status")
+                .ok_or_else(|| CliError::usage("milestones status requires --status"))?;
+            let pid = projects::resolve_project_id_for_milestone(&db, ms_id)
+                .map_err(CliError::from_str_err)?;
+            serde_json::to_value(
+                projects::run_mutation_with_snapshot(&db, vault_root, &pid, || {
+                    projects::update_milestone_status(&db, &principal, ms_id, status)
+                })
+                .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("decisions", "supersede") => {
+            let old_id =
+                p2.ok_or_else(|| CliError::usage("decisions supersede requires <decision-id>"))?;
+            let title = flag_val(opts, "--title")
+                .ok_or_else(|| CliError::usage("decisions supersede requires --title"))?;
+            let decision = flag_val(opts, "--decision")
+                .ok_or_else(|| CliError::usage("decisions supersede requires --decision"))?;
+            let pid = projects::resolve_project_id_for_decision(&db, old_id)
+                .map_err(CliError::from_str_err)?;
+            serde_json::to_value(
+                projects::run_mutation_with_snapshot(&db, vault_root, &pid, || {
+                    projects::supersede_decision(
+                        &db,
+                        &principal,
+                        old_id,
+                        title,
+                        decision,
+                        flag_val(opts, "--rationale").unwrap_or(""),
+                        "",
+                        "",
+                    )
+                })
+                .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("handoffs", "list") => {
+            let pid = p2.ok_or_else(|| CliError::usage("handoffs list requires <project-id>"))?;
+            let limit = parse_opt_usize(opts, "--limit")?.unwrap_or(50);
+            serde_json::to_value(
+                projects::list_session_handoffs(&db, &principal, pid, limit)
+                    .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
         _ => Err(CliError::usage(format!(
             "unknown command \"{} {}\" (run --help for usage)",
             p0, p1

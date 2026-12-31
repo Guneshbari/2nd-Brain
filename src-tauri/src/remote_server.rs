@@ -1279,6 +1279,106 @@ fn handle_rest(
                 Err(e) => map_svc_err(e),
             };
         }
+        if segs.len() == 2 && segs[1] == "handoffs" && method == "GET" {
+            let limit = req
+                .query
+                .get("limit")
+                .and_then(|s| s.parse::<usize>().ok())
+                .unwrap_or(50);
+            return match projects::list_session_handoffs(db, principal, pid, limit) {
+                Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+                Err(e) => map_svc_err(e),
+            };
+        }
+        if segs.len() == 3 && segs[1] == "tasks" && method == "PUT" {
+            let task_id = segs[2];
+            let input: projects::UpdateTaskInput = match serde_json::from_slice(&req.body) {
+                Ok(i) => i,
+                Err(e) => {
+                    return HttpResponse::error(400, "Bad Request", "invalid_json", &e.to_string())
+                }
+            };
+            return match projects::run_mutation_with_snapshot(db, &shared.vault_root, pid, || {
+                projects::update_task(db, principal, task_id, input)
+            }) {
+                Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+                Err(e) => map_svc_err(e),
+            };
+        }
+        if segs.len() == 3 && segs[1] == "tasks" && method == "DELETE" {
+            let task_id = segs[2];
+            let approved = req
+                .query
+                .get("approved")
+                .map(|v| v == "true" || v == "1")
+                .unwrap_or(false);
+            let exp_ver = req
+                .query
+                .get("expectedVersion")
+                .and_then(|v| v.parse::<i64>().ok());
+            return match projects::run_mutation_with_snapshot(db, &shared.vault_root, pid, || {
+                projects::delete_task(db, principal, task_id, exp_ver, approved)
+            }) {
+                Ok(()) => HttpResponse::json(200, "OK", json!({ "ok": true })),
+                Err(e) => map_svc_err(e),
+            };
+        }
+        if segs.len() == 4 && segs[1] == "milestones" && segs[3] == "status" && method == "PUT" {
+            let ms_id = segs[2];
+            let body = match parse_body_json(req) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let status = match str_field(&body, "status") {
+                Ok(s) => s,
+                Err(r) => return r,
+            };
+            return match projects::run_mutation_with_snapshot(db, &shared.vault_root, pid, || {
+                projects::update_milestone_status(db, principal, ms_id, status)
+            }) {
+                Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+                Err(e) => map_svc_err(e),
+            };
+        }
+        if segs.len() == 4 && segs[1] == "decisions" && segs[3] == "supersede" && method == "POST" {
+            let old_id = segs[2];
+            let body = match parse_body_json(req) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let title = match str_field(&body, "title") {
+                Ok(s) => s,
+                Err(r) => return r,
+            };
+            let decision = match str_field(&body, "decision") {
+                Ok(s) => s,
+                Err(r) => return r,
+            };
+            let rationale = body.get("rationale").and_then(Value::as_str).unwrap_or("");
+            let alternatives = body
+                .get("alternatives")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let consequences = body
+                .get("consequences")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            return match projects::run_mutation_with_snapshot(db, &shared.vault_root, pid, || {
+                projects::supersede_decision(
+                    db,
+                    principal,
+                    old_id,
+                    title,
+                    decision,
+                    rationale,
+                    alternatives,
+                    consequences,
+                )
+            }) {
+                Ok(v) => HttpResponse::json(201, "Created", json!(v)),
+                Err(e) => map_svc_err(e),
+            };
+        }
     }
 
     HttpResponse::error(404, "Not Found", "not_found", "unknown REST endpoint")
@@ -1630,21 +1730,28 @@ pub fn openapi_spec(server_url: &str) -> Value {
                 "get": { "summary": "List project tasks" },
                 "post": { "summary": "Create project task" }
             },
+            "/projects/{id}/tasks/{taskId}": {
+                "put": { "summary": "Edit task title, description, priority, or milestone with expectedVersion" },
+                "delete": { "summary": "Delete a task (requires approved=true)" }
+            },
             "/projects/{id}/tasks/{taskId}/status": { "put": { "summary": "Update task status with expectedVersion" } },
             "/projects/{id}/milestones": {
                 "get": { "summary": "List milestones" },
                 "post": { "summary": "Create milestone" }
             },
+            "/projects/{id}/milestones/{milestoneId}/status": { "put": { "summary": "Transition milestone status" } },
             "/projects/{id}/decisions": {
                 "get": { "summary": "List decisions" },
                 "post": { "summary": "Record decision" }
             },
+            "/projects/{id}/decisions/{decisionId}/supersede": { "post": { "summary": "Supersede a decision with a new linked record" } },
             "/projects/{id}/activity": { "get": { "summary": "List project progress events" } },
             "/projects/{id}/progress": { "post": { "summary": "Record progress event" } },
             "/projects/{id}/handoff": {
                 "get": { "summary": "Get latest session handoff" },
                 "post": { "summary": "Create session handoff" }
             },
+            "/projects/{id}/handoffs": { "get": { "summary": "List session handoff history" } },
             "/sync/status": { "get": { "summary": "Get synchronization status, high-watermark, and agent contributions" } },
             "/sync/changes": { "get": { "summary": "Get permission-filtered incremental changes since cursor" } },
             "/sync/conflicts": { "get": { "summary": "List persistent synchronization conflicts" } },

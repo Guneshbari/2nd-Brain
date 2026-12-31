@@ -2234,6 +2234,109 @@ pub fn projects_get_latest_handoff(
 }
 
 #[tauri::command]
+pub fn projects_list_handoffs(
+    state: State<'_, AppState>,
+    project_id: String,
+    limit: Option<usize>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::projects::SessionHandoff>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::projects::list_session_handoffs(
+        db,
+        &desktop_principal(),
+        &project_id,
+        limit.unwrap_or(50),
+    )
+}
+
+#[tauri::command]
+pub fn projects_update_task(
+    state: State<'_, AppState>,
+    task_id: String,
+    input: crate::projects::UpdateTaskInput,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::TaskRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let pid = crate::projects::resolve_project_id_for_task(db, &task_id)?;
+    crate::projects::run_mutation_with_snapshot(db, &root, &pid, || {
+        crate::projects::update_task(db, &desktop_principal(), &task_id, input)
+    })
+}
+
+#[tauri::command]
+pub fn projects_delete_task(
+    state: State<'_, AppState>,
+    task_id: String,
+    expected_version: Option<i64>,
+    approved: bool,
+    expected_epoch: Option<u64>,
+) -> Result<(), String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let pid = crate::projects::resolve_project_id_for_task(db, &task_id)?;
+    crate::projects::run_mutation_with_snapshot(db, &root, &pid, || {
+        crate::projects::delete_task(
+            db,
+            &desktop_principal(),
+            &task_id,
+            expected_version,
+            approved,
+        )
+    })
+}
+
+#[tauri::command]
+pub fn projects_update_milestone_status(
+    state: State<'_, AppState>,
+    milestone_id: String,
+    status: String,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::MilestoneRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let pid = crate::projects::resolve_project_id_for_milestone(db, &milestone_id)?;
+    crate::projects::run_mutation_with_snapshot(db, &root, &pid, || {
+        crate::projects::update_milestone_status(db, &desktop_principal(), &milestone_id, &status)
+    })
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub fn projects_supersede_decision(
+    state: State<'_, AppState>,
+    decision_id: String,
+    title: String,
+    decision: String,
+    rationale: String,
+    alternatives: Option<String>,
+    consequences: Option<String>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::projects::DecisionRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let pid = crate::projects::resolve_project_id_for_decision(db, &decision_id)?;
+    crate::projects::run_mutation_with_snapshot(db, &root, &pid, || {
+        crate::projects::supersede_decision(
+            db,
+            &desktop_principal(),
+            &decision_id,
+            &title,
+            &decision,
+            &rationale,
+            alternatives.as_deref().unwrap_or(""),
+            consequences.as_deref().unwrap_or(""),
+        )
+    })
+}
+
+#[tauri::command]
 pub fn projects_create_handoff(
     state: State<'_, AppState>,
     project_id: String,

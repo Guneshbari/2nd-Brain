@@ -445,7 +445,7 @@ mod tests {
             &mut ro_init,
         )
         .unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 40);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 45);
 
         let prompts = handle_request_with_state(
             &mut db,
