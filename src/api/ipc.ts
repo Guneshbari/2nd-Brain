@@ -687,4 +687,24 @@ export const ipc = {
       expectedActualRev,
       expectedEpoch,
     }),
+  dbVerifyIntegrity: (expectedEpoch: number | null = null) =>
+    call<unknown>("db_verify_integrity", { expectedEpoch }),
+  backupCreate: (expectedEpoch: number | null = null) =>
+    call<unknown>("backup_create", { expectedEpoch }),
+  backupList: (expectedEpoch: number | null = null) =>
+    call<unknown[]>("backup_list", { expectedEpoch }),
+  backupVerify: (filename: string, expectedEpoch: number | null = null) =>
+    call<unknown>("backup_verify", { filename, expectedEpoch }),
+  backupRestore: (
+    filename: string,
+    targetDir: string,
+    approved: boolean,
+    expectedEpoch: number | null = null
+  ) =>
+    call<unknown>("backup_restore", {
+      filename,
+      targetDir,
+      approved,
+      expectedEpoch,
+    }),
 };

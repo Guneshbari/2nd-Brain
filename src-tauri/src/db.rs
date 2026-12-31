@@ -1,11 +1,42 @@
 use rusqlite::{Connection, TransactionBehavior};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Reconstructed schema version baseline.
-/// Note: Exact integer `PRAGMA user_version` steps in original `FUN_026a12f0`
-/// were inlined and could not be recovered; this baseline initializes all 16
-/// verified tables and 6 verified indexes transactionally.
-pub const RECONSTRUCTED_SCHEMA_VERSION: i64 = 1;
+/// Centralized SQLite schema version (Stage 6.16).
+/// - v1: 16 core tables + 6 indexes.
+/// - v2: All 5 extension module schemas (`workspace_core`, `ai_runtime`,
+///   `projects`, `remote_auth`, `knowledge_sync`) + additive `project_decisions`
+///   linking columns, recorded in `schema_migrations`.
+pub const RECONSTRUCTED_SCHEMA_VERSION: i64 = 2;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignKeyViolation {
+    pub table: String,
+    pub rowid: i64,
+    pub parent: String,
+    pub fkid: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IntegrityReport {
+    /// "healthy" | "integrity_failure" | "foreign_key_violation" | "execution_error"
+    pub status: String,
+    pub integrity_messages: Vec<String>,
+    pub foreign_key_violations: Vec<ForeignKeyViolation>,
+    pub schema_version: i64,
+    pub checked_ms: i64,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppliedMigration {
+    pub version: i64,
+    pub name: String,
+    pub applied_ms: i64,
+}
 
 #[derive(Debug)]
 pub struct Database {
@@ -38,12 +69,14 @@ impl Database {
         )
         .map_err(|e| format!("failed to configure sqlite pragmas: {e}"))?;
 
-        Self::migrate(&mut conn)?;
+        Self::migrate_v1(&mut conn)?;
 
-        Ok(Self {
+        let db = Self {
             conn,
             path: db_path.to_path_buf(),
-        })
+        };
+        db.migrate_extensions_v2()?;
+        Ok(db)
     }
 
     pub fn conn(&self) -> &Connection {
@@ -64,12 +97,133 @@ impl Database {
             .map_err(|e| format!("failed to read user_version: {e}"))
     }
 
-    fn migrate(conn: &mut Connection) -> Result<(), String> {
+    pub fn applied_migrations(&self) -> Result<Vec<AppliedMigration>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT version, name, applied_ms FROM schema_migrations ORDER BY version ASC")
+            .map_err(|e| format!("failed to query schema_migrations: {e}"))?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(AppliedMigration {
+                    version: r.get(0)?,
+                    name: r.get(1)?,
+                    applied_ms: r.get(2)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| e.to_string())?);
+        }
+        Ok(out)
+    }
+
+    /// Read-only database integrity check (`PRAGMA integrity_check` + `PRAGMA foreign_key_check`).
+    /// Never modifies or repairs database contents.
+    pub fn verify_integrity(&self) -> IntegrityReport {
+        let checked_ms = crate::workspace_core::now_ms();
+        let schema_version = self.user_version().unwrap_or(-1);
+
+        let integrity_messages = match self.conn.prepare("PRAGMA integrity_check") {
+            Ok(mut stmt) => match stmt.query_map([], |r| r.get::<_, String>(0)) {
+                Ok(rows) => rows.filter_map(Result::ok).collect::<Vec<_>>(),
+                Err(e) => {
+                    return IntegrityReport {
+                        status: "execution_error".into(),
+                        integrity_messages: Vec::new(),
+                        foreign_key_violations: Vec::new(),
+                        schema_version,
+                        checked_ms,
+                        error: Some(format!("PRAGMA integrity_check failed: {e}")),
+                    }
+                }
+            },
+            Err(e) => {
+                return IntegrityReport {
+                    status: "execution_error".into(),
+                    integrity_messages: Vec::new(),
+                    foreign_key_violations: Vec::new(),
+                    schema_version,
+                    checked_ms,
+                    error: Some(format!("failed to prepare PRAGMA integrity_check: {e}")),
+                }
+            }
+        };
+
+        let integrity_ok =
+            integrity_messages.len() == 1 && integrity_messages[0].eq_ignore_ascii_case("ok");
+
+        let foreign_key_violations = match self.conn.prepare("PRAGMA foreign_key_check") {
+            Ok(mut stmt) => match stmt.query_map([], |r| {
+                Ok(ForeignKeyViolation {
+                    table: r.get(0)?,
+                    rowid: r.get(1)?,
+                    parent: r.get(2)?,
+                    fkid: r.get(3)?,
+                })
+            }) {
+                Ok(rows) => rows.filter_map(Result::ok).collect::<Vec<_>>(),
+                Err(e) => {
+                    return IntegrityReport {
+                        status: "execution_error".into(),
+                        integrity_messages,
+                        foreign_key_violations: Vec::new(),
+                        schema_version,
+                        checked_ms,
+                        error: Some(format!("PRAGMA foreign_key_check failed: {e}")),
+                    }
+                }
+            },
+            Err(e) => {
+                return IntegrityReport {
+                    status: "execution_error".into(),
+                    integrity_messages,
+                    foreign_key_violations: Vec::new(),
+                    schema_version,
+                    checked_ms,
+                    error: Some(format!("failed to prepare PRAGMA foreign_key_check: {e}")),
+                }
+            }
+        };
+
+        let status = if !integrity_ok {
+            "integrity_failure"
+        } else if !foreign_key_violations.is_empty() {
+            "foreign_key_violation"
+        } else {
+            "healthy"
+        };
+
+        IntegrityReport {
+            status: status.into(),
+            integrity_messages,
+            foreign_key_violations,
+            schema_version,
+            checked_ms,
+            error: None,
+        }
+    }
+
+    fn migrate_v1(conn: &mut Connection) -> Result<(), String> {
         let current_version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .map_err(|e| format!("failed to query PRAGMA user_version: {e}"))?;
 
-        if current_version >= RECONSTRUCTED_SCHEMA_VERSION {
+        if current_version > RECONSTRUCTED_SCHEMA_VERSION {
+            return Err(format!(
+                "unsupported future database schema version {current_version} (max supported: {RECONSTRUCTED_SCHEMA_VERSION})"
+            ));
+        }
+
+        if current_version >= 1 {
+            conn.execute_batch(
+                "CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version    INTEGER PRIMARY KEY,
+                    name       TEXT NOT NULL,
+                    applied_ms INTEGER NOT NULL
+                );",
+            )
+            .map_err(|e| format!("failed to ensure schema_migrations: {e}"))?;
             return Ok(());
         }
 
@@ -77,19 +231,70 @@ impl Database {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("failed to start migration transaction: {e}"))?;
 
-        if current_version < 1 {
-            tx.execute_batch(SCHEMA_V1_SQL)
-                .map_err(|e| format!("schema v1 migration failed: {e}"))?;
-            tx.execute_batch(&format!(
-                "PRAGMA user_version = {RECONSTRUCTED_SCHEMA_VERSION};"
-            ))
-            .map_err(|e| format!("failed to set PRAGMA user_version: {e}"))?;
-        }
+        tx.execute_batch(SCHEMA_V1_SQL)
+            .map_err(|e| format!("schema v1 migration failed: {e}"))?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS schema_migrations (
+                version    INTEGER PRIMARY KEY,
+                name       TEXT NOT NULL,
+                applied_ms INTEGER NOT NULL
+            );",
+        )
+        .map_err(|e| format!("failed to create schema_migrations: {e}"))?;
+        tx.execute(
+            "INSERT OR REPLACE INTO schema_migrations (version, name, applied_ms) VALUES (1, 'core_schema_v1', ?1)",
+            [crate::workspace_core::now_ms()],
+        )
+        .map_err(|e| format!("failed to record schema v1 migration: {e}"))?;
+        tx.execute_batch("PRAGMA user_version = 1;")
+            .map_err(|e| format!("failed to set PRAGMA user_version = 1: {e}"))?;
 
         tx.commit()
-            .map_err(|e| format!("failed to commit schema migration: {e}"))?;
+            .map_err(|e| format!("failed to commit schema v1 migration: {e}"))?;
 
         Ok(())
+    }
+
+    /// Centralized v2 migration bringing all 5 extension modules under `PRAGMA user_version = 2`
+    /// atomically without duplicating DDL or nesting transactions.
+    fn migrate_extensions_v2(&self) -> Result<(), String> {
+        let current_version = self.user_version()?;
+        if current_version >= 2 {
+            return Ok(());
+        }
+
+        self.conn
+            .execute_batch("BEGIN IMMEDIATE;")
+            .map_err(|e| format!("failed to start v2 migration transaction: {e}"))?;
+
+        let result = (|| -> Result<(), String> {
+            crate::workspace_core::ensure_workspace_tables(self)?;
+            crate::ai_runtime::ensure_agent_tables(self)?;
+            crate::projects::ensure_project_tables(self)?;
+            crate::remote_auth::ensure_remote_tables(self)?;
+            let _ = crate::knowledge_sync::ensure_sync_tables(self)?;
+            self.conn
+                .execute(
+                    "INSERT OR REPLACE INTO schema_migrations (version, name, applied_ms) VALUES (2, 'extension_tables_v2', ?1)",
+                    [crate::workspace_core::now_ms()],
+                )
+                .map_err(|e| format!("failed to record schema v2 migration: {e}"))?;
+            self.conn
+                .execute_batch("PRAGMA user_version = 2;")
+                .map_err(|e| format!("failed to set PRAGMA user_version = 2: {e}"))?;
+            Ok(())
+        })();
+
+        match result {
+            Ok(()) => self
+                .conn
+                .execute_batch("COMMIT;")
+                .map_err(|e| format!("failed to commit v2 migration: {e}")),
+            Err(err) => {
+                let _ = self.conn.execute_batch("ROLLBACK;");
+                Err(format!("schema v2 migration failed and rolled back: {err}"))
+            }
+        }
     }
 }
 
@@ -383,5 +588,72 @@ mod tests {
             })
             .unwrap();
         assert_eq!(title, "Old");
+    }
+
+    #[test]
+    fn stage_616_centralized_migrations_future_version_guard_and_integrity_checks() {
+        let dir = tempdir().unwrap();
+        let db = Database::open_vault(dir.path()).unwrap();
+        assert_eq!(db.user_version().unwrap(), 2);
+
+        // Both v1 and v2 migrations are recorded and idempotent.
+        let migrations = db.applied_migrations().unwrap();
+        assert_eq!(migrations.len(), 2);
+        assert_eq!(migrations[0].version, 1);
+        assert_eq!(migrations[1].version, 2);
+
+        // Extension tables exist immediately on open without lazy ensure_* calls.
+        for tbl in [
+            "workspace_audit_log",
+            "operators",
+            "agent_runs",
+            "projects",
+            "project_decisions",
+            "remote_access_config",
+            "knowledge_change_log",
+            "knowledge_sync_conflicts",
+        ] {
+            let cnt: i64 = db
+                .conn()
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    [tbl],
+                    |r| r.get(0),
+                )
+                .unwrap();
+            assert_eq!(cnt, 1, "missing centralized v2 extension table: {tbl}");
+        }
+
+        // Healthy DB reports "healthy".
+        let report = db.verify_integrity();
+        assert_eq!(report.status, "healthy");
+        assert!(report.foreign_key_violations.is_empty());
+        assert_eq!(report.schema_version, 2);
+
+        // Deliberate foreign-key violation is detected without mutating DB.
+        db.conn()
+            .execute_batch(
+                "CREATE TABLE fk_parent (id INTEGER PRIMARY KEY);
+                 CREATE TABLE fk_child (id INTEGER PRIMARY KEY, pid INTEGER REFERENCES fk_parent(id));
+                 PRAGMA foreign_keys = OFF;
+                 INSERT INTO fk_child (id, pid) VALUES (1, 9999);
+                 PRAGMA foreign_keys = ON;",
+            )
+            .unwrap();
+        let fk_report = db.verify_integrity();
+        assert_eq!(fk_report.status, "foreign_key_violation");
+        assert!(!fk_report.foreign_key_violations.is_empty());
+
+        // Unsupported future schema version is rejected cleanly.
+        drop(db);
+        let future_dir = tempdir().unwrap();
+        let f_db = future_dir.path().join(".context/index.sqlite");
+        std::fs::create_dir_all(f_db.parent().unwrap()).unwrap();
+        {
+            let conn = Connection::open(&f_db).unwrap();
+            conn.execute_batch("PRAGMA user_version = 99;").unwrap();
+        }
+        let err = Database::open_vault(future_dir.path()).unwrap_err();
+        assert!(err.contains("unsupported future database schema version 99"));
     }
 }

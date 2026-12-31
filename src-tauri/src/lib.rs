@@ -2,6 +2,7 @@
 
 pub mod ai_runtime;
 pub mod attachments;
+pub mod backup;
 pub mod clipboard;
 pub mod commands;
 pub mod context_engine;
@@ -282,6 +283,11 @@ pub fn run() {
             commands::sync_list_conflicts,
             commands::sync_get_conflict,
             commands::sync_resolve_conflict,
+            commands::db_verify_integrity,
+            commands::backup_create,
+            commands::backup_list,
+            commands::backup_verify,
+            commands::backup_restore,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 2nd Brain tauri application");

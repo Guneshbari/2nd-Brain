@@ -2799,6 +2799,115 @@ pub fn sync_resolve_conflict(
     )
 }
 
+fn safe_backup_zip_path(vault_root: &std::path::Path, filename: &str) -> Result<PathBuf, String> {
+    if filename.is_empty()
+        || !filename.ends_with(".zip")
+        || filename.contains('/')
+        || filename.contains('\\')
+        || filename.contains("..")
+    {
+        return Err(format!("invalid backup filename \"{filename}\""));
+    }
+    Ok(crate::backup::backups_dir(vault_root).join(filename))
+}
+
+#[tauri::command]
+pub fn db_verify_integrity(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::db::IntegrityReport, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    Ok(db.verify_integrity())
+}
+
+#[tauri::command]
+pub fn backup_create(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::backup::BackupSummary, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let summary = crate::backup::create_backup(db, &root)?;
+    let _ = crate::workspace_core::log_audit(
+        db,
+        "desktop:user",
+        "backup",
+        "create",
+        Some(&summary.filename),
+        "allow",
+        "ok",
+        Some(&format!(
+            "files={} size={} integrity={}",
+            summary.file_count, summary.size_bytes, summary.integrity_status
+        )),
+    );
+    Ok(summary)
+}
+
+#[tauri::command]
+pub fn backup_list(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::backup::BackupSummary>, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    crate::backup::list_backups(root)
+}
+
+#[tauri::command]
+pub fn backup_verify(
+    state: State<'_, AppState>,
+    filename: String,
+    expected_epoch: Option<u64>,
+) -> Result<crate::backup::BackupVerificationReport, String> {
+    let guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let root = guard
+        .vault_root
+        .as_ref()
+        .ok_or_else(|| "no vault is open".to_string())?;
+    let zip_path = safe_backup_zip_path(root, &filename)?;
+    Ok(crate::backup::verify_backup(&zip_path))
+}
+
+#[tauri::command]
+pub fn backup_restore(
+    state: State<'_, AppState>,
+    filename: String,
+    target_dir: String,
+    approved: bool,
+    expected_epoch: Option<u64>,
+) -> Result<crate::backup::BackupRestoreResult, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (root, db) = open_vault_parts(&mut guard)?;
+    let zip_path = safe_backup_zip_path(&root, &filename)?;
+    let target = PathBuf::from(&target_dir);
+    folder_safety::validate_delete_target(&target)?;
+    let res = crate::backup::restore_backup(&zip_path, &target, approved)?;
+    let _ = crate::workspace_core::log_audit(
+        db,
+        "desktop:user",
+        "backup",
+        "restore",
+        Some(&filename),
+        "allow",
+        "ok",
+        Some(&format!(
+            "files={} replaced={}",
+            res.restored_files, res.replaced_existing
+        )),
+    );
+    Ok(res)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

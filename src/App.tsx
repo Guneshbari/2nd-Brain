@@ -1,6 +1,7 @@
 import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
 import {
   Activity,
+  Archive,
   ArrowUpDown,
   Bot,
   Check,
@@ -65,6 +66,11 @@ const ProjectIntelligenceView = lazy(() =>
 const RemoteAccessView = lazy(() =>
   import("./components/RemoteAccessView").then((m) => ({
     default: m.RemoteAccessView,
+  }))
+);
+const BackupsView = lazy(() =>
+  import("./components/BackupsView").then((m) => ({
+    default: m.BackupsView,
   }))
 );
 const SetupWizardModal = lazy(() =>
@@ -905,6 +911,17 @@ const WorkspaceShell: React.FC = () => {
                 >
                   <ShieldCheck size={14} /> Remote Access
                 </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  className={`sb-popover-item${activeView === "backups" ? " active" : ""}`}
+                  onClick={() => {
+                    setVaultMenuOpen(false);
+                    setActiveView("backups");
+                  }}
+                >
+                  <Archive size={14} /> Backups &amp; Integrity
+                </button>
                 <div className="sb-popover-sep" />
                 <button
                   type="button"
@@ -1301,6 +1318,7 @@ const WorkspaceShell: React.FC = () => {
               {activeView === "operators" && <OperatorsView />}
               {activeView === "projects" && <ProjectIntelligenceView />}
               {activeView === "remote" && <RemoteAccessView />}
+              {activeView === "backups" && <BackupsView />}
               {activeView === "viewer" && activeFile && <DocumentViewer path={activeFile.path} />}
             </Suspense>
           </div>
