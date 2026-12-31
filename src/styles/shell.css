@@ -4793,3 +4793,193 @@ body,
 .sb-tab {
   animation: sb-tab-in 150ms var(--sb-ease) both;
 }
+
+/* ================= Global Breathing Space & Padding Pass ================= */
+
+.sb-btn {
+  padding: 9px 16px;
+  gap: 8px;
+}
+
+.sb-input {
+  padding: 10px 14px;
+}
+
+.sb-textarea {
+  padding: 12px 14px;
+  line-height: 1.55;
+}
+
+.sb-sidebar {
+  padding: 14px 12px;
+  gap: 8px;
+}
+
+.sb-sidebar-section-label {
+  padding: 14px 10px 6px;
+}
+
+.sb-nav-item {
+  padding: 9px 12px;
+  gap: 10px;
+  margin-block: 2px;
+}
+
+.sb-tree-row {
+  padding: 8px 10px;
+  gap: 9px;
+  margin-block: 1px;
+}
+
+.sb-sidebar-footer {
+  padding: 14px 12px 6px;
+  gap: 10px;
+}
+
+.sb-topbar {
+  padding: 10px 22px;
+  gap: 14px;
+  min-height: 54px;
+}
+
+.sb-editor-inner {
+  padding: 48px 56px 96px;
+  max-width: 860px;
+}
+
+.sb-right-panel {
+  padding: 16px 18px;
+  gap: 14px;
+}
+
+.sb-page {
+  padding: 36px 44px 64px;
+  display: flex;
+  flex-direction: column;
+  gap: 24px;
+}
+
+.sb-page-head,
+.sb-page-header {
+  gap: 16px;
+  margin-bottom: 6px;
+}
+
+.sb-dash-kpis {
+  gap: 16px;
+}
+
+.sb-dash-kpi-card {
+  padding: 20px 22px;
+  gap: 8px;
+}
+
+.sb-dash-section {
+  padding: 24px 26px;
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+}
+
+.sb-dash-section-head {
+  gap: 14px;
+}
+
+.sb-dialog-header {
+  padding: 20px 26px;
+  gap: 14px;
+}
+
+.sb-dialog-body {
+  padding: 24px 26px;
+  gap: 18px;
+}
+
+.sb-dialog-body-wide {
+  padding: 24px 28px;
+  gap: 20px;
+}
+
+.sb-dialog-footer {
+  padding: 16px 26px;
+  gap: 12px;
+}
+
+.sb-settings-rail {
+  padding: 18px 14px;
+  gap: 6px;
+}
+
+.sb-settings-tab {
+  padding: 10px 14px;
+  gap: 10px;
+}
+
+.sb-settings-pane {
+  padding: 26px 32px 34px;
+  gap: 22px;
+}
+
+.sb-settings-stack {
+  gap: 16px;
+}
+
+.sb-settings-list {
+  gap: 12px;
+}
+
+.sb-settings-row {
+  padding: 14px 18px;
+  gap: 14px;
+}
+
+.sb-update-card {
+  padding: 16px 20px;
+  gap: 10px;
+}
+
+.sb-update-card-head {
+  gap: 10px;
+}
+
+.sb-popover {
+  padding: 8px;
+  gap: 3px;
+}
+
+.sb-popover-item {
+  padding: 9px 12px;
+  gap: 10px;
+}
+
+.sb-popover-sep {
+  margin: 6px 4px;
+}
+
+.sb-pref-tabs {
+  gap: 10px;
+}
+
+.sb-pref-tab {
+  padding: 8px 16px;
+}
+
+@media (max-width: 900px) {
+  .sb-page {
+    padding: 24px 20px 44px;
+    gap: 18px;
+  }
+
+  .sb-editor-inner {
+    padding: 32px 24px 72px;
+  }
+
+  .sb-dash-section {
+    padding: 18px;
+  }
+
+  .sb-settings-pane {
+    padding: 20px 18px 28px;
+  }
+}
