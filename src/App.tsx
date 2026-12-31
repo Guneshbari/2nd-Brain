@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect, useMemo, useState } from "react";
+import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   Archive,
@@ -245,6 +245,19 @@ const WorkspaceShell: React.FC = () => {
   const [newName, setNewName] = useState("");
   const [renamingPath, setRenamingPath] = useState<string | null>(null);
   const [renameDraft, setRenameDraft] = useState("");
+  const [tabRenamingPath, setTabRenamingPath] = useState<string | null>(null);
+  const [tabRenameDraft, setTabRenameDraft] = useState("");
+  const [leftWidth, setLeftWidth] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem("sb-left-sidebar-width"));
+    return Number.isFinite(saved) && saved >= 200 && saved <= 440 ? saved : 260;
+  });
+  const [rightWidth, setRightWidth] = useState<number>(() => {
+    const saved = Number(window.localStorage.getItem("sb-right-sidebar-width"));
+    return Number.isFinite(saved) && saved >= 240 && saved <= 480 ? saved : 300;
+  });
+  const [draggingSide, setDraggingSide] = useState<"left" | "right" | null>(null);
+  const vaultMenuRef = useRef<HTMLDivElement | null>(null);
+  const sortMenuRef = useRef<HTMLDivElement | null>(null);
   const [htmlGalleryOpen, setHtmlGalleryOpen] = useState(false);
   const [setupOpen, setSetupOpen] = useState(false);
   const [homeHtmlPath, setHomeHtmlPath] = useState<string | null>(() =>
@@ -388,6 +401,54 @@ const WorkspaceShell: React.FC = () => {
     window.addEventListener("pointerdown", onPointerDown);
     return () => window.removeEventListener("pointerdown", onPointerDown);
   }, [vaultMenuOpen, sortMenuOpen]);
+
+  useEffect(() => {
+    if (!vaultMenuOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      const target =
+        vaultMenuRef.current?.querySelector<HTMLButtonElement>("button.active") ||
+        vaultMenuRef.current?.querySelector<HTMLButtonElement>("button[role='menuitem']");
+      target?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [vaultMenuOpen]);
+
+  useEffect(() => {
+    if (!sortMenuOpen) return;
+    const raf = window.requestAnimationFrame(() => {
+      const target =
+        sortMenuRef.current?.querySelector<HTMLButtonElement>("button.active") ||
+        sortMenuRef.current?.querySelector<HTMLButtonElement>("button[role='menuitem']");
+      target?.focus();
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [sortMenuOpen]);
+
+  const startResize = (side: "left" | "right") => (e: React.PointerEvent<HTMLDivElement>) => {
+    e.preventDefault();
+    const startX = e.clientX;
+    const startWidth = side === "left" ? leftWidth : rightWidth;
+    setDraggingSide(side);
+    const onMove = (ev: PointerEvent) => {
+      const delta = ev.clientX - startX;
+      if (side === "left") {
+        const next = Math.min(440, Math.max(200, startWidth + delta));
+        setLeftWidth(next);
+        window.localStorage.setItem("sb-left-sidebar-width", String(Math.round(next)));
+      } else {
+        const next = Math.min(480, Math.max(240, startWidth - delta));
+        setRightWidth(next);
+        window.localStorage.setItem("sb-right-sidebar-width", String(Math.round(next)));
+      }
+    };
+    const onUp = () => {
+      setDraggingSide(null);
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+    };
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+  };
 
   const handleMenuKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const items = Array.from(
@@ -719,9 +780,8 @@ const WorkspaceShell: React.FC = () => {
       );
     });
 
-  const handleRenameSubmit = async (fromPath: string, isDir: boolean) => {
-    const trimmed = renameDraft.trim();
-    setRenamingPath(null);
+  const renameEntry = async (fromPath: string, rawDraft: string, isDir: boolean) => {
+    const trimmed = rawDraft.trim();
     if (!trimmed) return;
     const parent = fromPath.includes("/") ? fromPath.slice(0, fromPath.lastIndexOf("/")) : "";
     const finalName = !isDir && !/\.[a-zA-Z0-9]+$/.test(trimmed) ? `${trimmed}.md` : trimmed;
@@ -737,6 +797,18 @@ const WorkspaceShell: React.FC = () => {
     } catch {
       // ignore error in UI layer
     }
+  };
+
+  const handleRenameSubmit = async (fromPath: string, isDir: boolean) => {
+    const draft = renameDraft;
+    setRenamingPath(null);
+    await renameEntry(fromPath, draft, isDir);
+  };
+
+  const handleTabRenameSubmit = async (fromPath: string) => {
+    const draft = tabRenameDraft;
+    setTabRenamingPath(null);
+    await renameEntry(fromPath, draft, false);
   };
 
   const handleDeleteSingle = async (path: string, isDir: boolean) => {
@@ -768,7 +840,12 @@ const WorkspaceShell: React.FC = () => {
   return (
     <div className="sb-shell">
       {showSidebar && (
-        <aside className="sb-sidebar" aria-label="Workspace sidebar">
+        <>
+          <aside
+            className="sb-sidebar"
+            aria-label="Workspace sidebar"
+            style={{ width: leftWidth, minWidth: leftWidth, maxWidth: leftWidth }}
+          >
           <div className="sb-vault-menu-anchor">
             <button
               type="button"
@@ -790,6 +867,7 @@ const WorkspaceShell: React.FC = () => {
 
             {vaultMenuOpen && (
               <div
+                ref={vaultMenuRef}
                 className="sb-popover-menu"
                 role="menu"
                 aria-label="Vault menu"
@@ -1067,6 +1145,7 @@ const WorkspaceShell: React.FC = () => {
                 </button>
                 {sortMenuOpen && (
                   <div
+                    ref={sortMenuRef}
                     className="sb-popover-menu sb-popover-right"
                     role="menu"
                     aria-label="Sort notes by"
@@ -1184,6 +1263,14 @@ const WorkspaceShell: React.FC = () => {
             </button>
           </div>
         </aside>
+        <div
+          className={`sb-resize-handle${draggingSide === "left" ? " is-dragging" : ""}`}
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize left sidebar"
+          onPointerDown={startResize("left")}
+        />
+        </>
       )}
 
       <main className="sb-main">
@@ -1240,28 +1327,85 @@ const WorkspaceShell: React.FC = () => {
           >
             {openTabs.map((tab) => {
               const isTabActive = activeFile?.path === tab.path && activeView === "editor";
+              const isTabRenaming = tabRenamingPath === tab.path;
+              const tabDisplayName = displayNoteName(tab.name || tab.path);
               return (
                 <div
                   key={tab.path}
                   className={`sb-tab${isTabActive ? " active" : ""}`}
-                  onClick={() => void selectFile(tab)}
+                  onClick={() => {
+                    if (!isTabRenaming) void selectFile(tab);
+                  }}
                   role="tab"
                   aria-selected={isTabActive}
                   tabIndex={isTabActive ? 0 : -1}
                   onKeyDown={(e) => {
+                    if (isTabRenaming) return;
                     if (e.key === "Enter" || e.key === " ") {
                       e.preventDefault();
                       void selectFile(tab);
+                    } else if (e.key === "F2" && isTabActive) {
+                      e.preventDefault();
+                      setTabRenamingPath(tab.path);
+                      setTabRenameDraft(tabDisplayName);
                     }
                   }}
                 >
                   <FileText size={12} style={{ opacity: 0.65, flexShrink: 0 }} />
-                  <span className="sb-tab-title">{displayNoteName(tab.name || tab.path)}</span>
+                  {isTabRenaming ? (
+                    <form
+                      onSubmit={(e) => {
+                        e.preventDefault();
+                        void handleTabRenameSubmit(tab.path);
+                      }}
+                      onClick={(e) => e.stopPropagation()}
+                    >
+                      <input
+                        className="sb-tab-rename-input"
+                        autoFocus
+                        aria-label={`Rename ${tabDisplayName}`}
+                        value={tabRenameDraft}
+                        onChange={(e) => setTabRenameDraft(e.target.value)}
+                        onBlur={() => setTabRenamingPath(null)}
+                        onKeyDown={(e) => {
+                          e.stopPropagation();
+                          if (e.key === "Escape") setTabRenamingPath(null);
+                        }}
+                      />
+                    </form>
+                  ) : (
+                    <span
+                      className="sb-tab-title"
+                      title={isTabActive ? "Double-click to rename" : tabDisplayName}
+                      onDoubleClick={(e) => {
+                        e.stopPropagation();
+                        setTabRenamingPath(tab.path);
+                        setTabRenameDraft(tabDisplayName);
+                      }}
+                    >
+                      {tabDisplayName}
+                    </span>
+                  )}
+                  {!isTabRenaming && (
+                    <button
+                      type="button"
+                      className="sb-tab-close sb-tab-rename-btn"
+                      title="Rename file (F2)"
+                      aria-label={`Rename ${tabDisplayName}`}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setTabRenamingPath(tab.path);
+                        setTabRenameDraft(tabDisplayName);
+                      }}
+                    >
+                      <Pencil size={10} />
+                    </button>
+                  )}
                   <button
                     type="button"
                     className="sb-tab-close"
                     title={`Close Tab (${shortcuts.closeTab})`}
-                    aria-label={`Close ${displayNoteName(tab.name || tab.path)}`}
+                    aria-label={`Close ${tabDisplayName}`}
                     onClick={(e) => {
                       e.stopPropagation();
                       closeTab(tab.path);
@@ -1300,6 +1444,17 @@ const WorkspaceShell: React.FC = () => {
 
         <div className="sb-workspace-body">
           <div className="sb-viewport">
+            {activeView !== "editor" && activeView !== "graph" && (
+              <button
+                type="button"
+                className="sb-view-close-btn"
+                onClick={() => setActiveView("editor")}
+                title="Close view"
+                aria-label="Close view"
+              >
+                <X size={13} /> Close
+              </button>
+            )}
             <Suspense
               fallback={
                 <div className="editor-empty" style={{ fontSize: 13 }}>
@@ -1324,17 +1479,31 @@ const WorkspaceShell: React.FC = () => {
           </div>
 
           {rightPanelOpen && (
-            <ActivitySidebar
-              epoch={vault.epoch ?? null}
-              vaultPath={vault.path}
-              onClose={() => setRightPanelOpen(false)}
-              onOpenTrash={() => {
-                setShowVaultSettings(true, "trash");
-              }}
-              onOpenGraph={() => setActiveView("graph")}
-              onOpenDashboards={() => setHtmlGalleryOpen(true)}
-              onRestored={refreshTree}
-            />
+            <>
+              <div
+                className={`sb-resize-handle${draggingSide === "right" ? " is-dragging" : ""}`}
+                role="separator"
+                aria-orientation="vertical"
+                aria-label="Resize right sidebar"
+                onPointerDown={startResize("right")}
+              />
+              <div
+                className="sb-right-panel-wrap"
+                style={{ width: rightWidth, minWidth: rightWidth, maxWidth: rightWidth }}
+              >
+                <ActivitySidebar
+                  epoch={vault.epoch ?? null}
+                  vaultPath={vault.path}
+                  onClose={() => setRightPanelOpen(false)}
+                  onOpenTrash={() => {
+                    setShowVaultSettings(true, "trash");
+                  }}
+                  onOpenGraph={() => setActiveView("graph")}
+                  onOpenDashboards={() => setHtmlGalleryOpen(true)}
+                  onRestored={refreshTree}
+                />
+              </div>
+            </>
           )}
         </div>
 

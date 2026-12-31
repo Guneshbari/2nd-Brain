@@ -471,6 +471,7 @@ export const GraphView: React.FC = () => {
     origY: number;
     moved: boolean;
   } | null>(null);
+  const suppressClickRef = useRef(false);
 
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const [size, setSize] = useState({ width: 980, height: 680 });
@@ -803,6 +804,9 @@ export const GraphView: React.FC = () => {
   };
 
   const handlePointerUp = () => {
+    if (dragRef.current?.kind === "node" && dragRef.current.moved) {
+      suppressClickRef.current = true;
+    }
     dragRef.current = null;
   };
 
@@ -980,6 +984,11 @@ export const GraphView: React.FC = () => {
                     onPointerLeave={() => setHoveredId((h) => (h === node.id ? null : h))}
                     onPointerDown={(e) => handleNodePointerDown(e, node.id)}
                     onClick={(e) => {
+                      if (suppressClickRef.current) {
+                        suppressClickRef.current = false;
+                        e.stopPropagation();
+                        return;
+                      }
                       if (dragRef.current?.moved) return;
                       e.stopPropagation();
                       void selectFile?.({

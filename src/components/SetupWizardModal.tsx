@@ -156,6 +156,60 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
       .catch((err) => setError(String(err)));
   }, [open, state, vault, epoch]);
 
+  const handleRunDemoSetup = async () => {
+    if (busy || !vault) return;
+    const demoState: SetupState = {
+      ...state,
+      osMode: "professional",
+      profile: "developer",
+      step: 4,
+      completed: false,
+      answers: {
+        name: state.answers.name || "Alex Rivera",
+        role: state.answers.role || "Principal Software Engineer",
+        location: state.answers.location || "San Francisco, CA",
+        pov: state.answers.pov || "Local-first tools with durable plain-text knowledge outlast cloud silos.",
+        products: state.answers.products || "2nd Brain Knowledge OS, Developer CLI",
+        promise: state.answers.promise || "Ship reliable software with clear written decisions and fast context recovery.",
+        customer: state.answers.customer || "Engineering teams and independent builders",
+        voice: state.answers.voice || "Concise, direct, evidence-first",
+        positioning: state.answers.positioning || "Pragmatic systems architect focused on clarity and longevity.",
+        priorities: state.answers.priorities || "Ship v1 release, Keep docs synced with code, Automate weekly reviews",
+        projects: state.answers.projects || "Core API, Knowledge Graph, Desktop UI",
+        people: state.answers.people || "Maya (Design), Sam (Backend), Jordan (QA)",
+        stack: state.answers.stack || "Rust, TypeScript, React, SQLite, Markdown",
+        drains: state.answers.drains || "Context switching, hunting for stale decisions",
+        company: state.answers.company || "Independent Studio",
+        market: state.answers.market || "Developer productivity & personal knowledge",
+        departments: state.answers.departments || "Engineering, Design, Operations",
+        stakeholders: state.answers.stakeholders || "End users, maintainers, contributors",
+      },
+      customFolders: Array.from(
+        new Set([
+          ...state.customFolders,
+          "Projects",
+          "Daily",
+          "Knowledge",
+          "People",
+          "Research",
+        ])
+      ),
+    };
+    setState(demoState);
+    setError(null);
+    setBusy(true);
+    try {
+      await ipc.setupSaveState(demoState, epoch);
+      const p = (await ipc.setupPreviewPlan(demoState, epoch)) as SetupPlan;
+      setPlan(p);
+      setPreviewFile(p.files[0] ?? null);
+    } catch (err) {
+      setError(`Failed to generate demo setup preview: ${String(err)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   if (!open) return null;
 
   const setAnswer = (key: keyof SetupAnswers, value: string) =>
@@ -465,6 +519,14 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
               <ChevronLeft size={15} /> Back
             </button>
             <div style={{ display: "flex", gap: 8 }}>
+              <button
+                type="button"
+                className="sb-btn"
+                disabled={busy}
+                onClick={() => void handleRunDemoSetup()}
+              >
+                <Sparkles size={15} /> Load Demo Workspace
+              </button>
               <button type="button" className="sb-btn" onClick={onClose}>
                 Save &amp; finish later
               </button>

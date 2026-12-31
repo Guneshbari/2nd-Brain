@@ -64,6 +64,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
   } = useAppState();
   const [query, setQuery] = useState("");
   const [activeIdx, setActiveIdx] = useState(0);
+  const [keyboardNav, setKeyboardNav] = useState(false);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const listRef = useRef<HTMLDivElement | null>(null);
 
@@ -71,6 +72,7 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
     if (open) {
       setQuery("");
       setActiveIdx(0);
+      setKeyboardNav(false);
       requestAnimationFrame(() => inputRef.current?.focus());
     }
   }, [open]);
@@ -291,15 +293,19 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                 onClose();
               } else if (e.key === "ArrowDown") {
                 e.preventDefault();
+                setKeyboardNav(true);
                 setActiveIdx((i) => Math.min(i + 1, Math.max(0, items.length - 1)));
               } else if (e.key === "ArrowUp") {
                 e.preventDefault();
+                setKeyboardNav(true);
                 setActiveIdx((i) => Math.max(i - 1, 0));
               } else if (e.key === "Home") {
                 e.preventDefault();
+                setKeyboardNav(true);
                 setActiveIdx(0);
               } else if (e.key === "End") {
                 e.preventDefault();
+                setKeyboardNav(true);
                 setActiveIdx(Math.max(0, items.length - 1));
               } else if (e.key === "Enter") {
                 e.preventDefault();
@@ -319,7 +325,13 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
           </button>
         </div>
 
-        <div className="sb-palette-list" ref={listRef}>
+        <div
+          className={`sb-palette-list${keyboardNav ? " is-kb-nav" : ""}`}
+          ref={listRef}
+          onMouseMove={() => {
+            if (keyboardNav) setKeyboardNav(false);
+          }}
+        >
           {items.length === 0 ? (
             <div style={{ padding: "24px 12px", textAlign: "center", color: "var(--sb-muted)", fontSize: 13 }}>
               No matching commands or notes.
@@ -338,7 +350,9 @@ export const CommandPalette: React.FC<CommandPaletteProps> = ({
                       key={item.id}
                       type="button"
                       className={`sb-palette-item${idx === activeIdx ? " active" : ""}`}
-                      onMouseEnter={() => setActiveIdx(idx)}
+                      onMouseEnter={() => {
+                        if (!keyboardNav) setActiveIdx(idx);
+                      }}
                       onClick={() => execute(item)}
                     >
                       <span style={{ opacity: 0.75, display: "inline-flex" }}>{item.icon}</span>

@@ -1797,13 +1797,79 @@ input.sb-input,
     box-shadow 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.sb-palette-item:hover,
+.sb-palette-list:not(.is-kb-nav) .sb-palette-item:hover,
 .sb-palette-item.active {
   background: var(--sb-active);
   color: var(--sb-text);
   font-weight: 600;
   transform: translateX(3px);
   box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--sb-accent) 45%, transparent);
+}
+
+.sb-palette-list.is-kb-nav .sb-palette-item:hover:not(.active) {
+  background: transparent;
+  color: var(--sb-text-dim);
+  font-weight: 400;
+  transform: none;
+  box-shadow: none;
+}
+
+.sb-palette-list.is-kb-nav {
+  cursor: default;
+}
+
+/* Resizable Sidebar Handles */
+.sb-resize-handle {
+  width: 6px;
+  flex-shrink: 0;
+  cursor: col-resize;
+  background: transparent;
+  position: relative;
+  z-index: 12;
+  transition: background-color 140ms ease;
+}
+
+.sb-resize-handle::after {
+  content: "";
+  position: absolute;
+  inset-block: 0;
+  left: 2px;
+  width: 2px;
+  background: transparent;
+  transition: background-color 140ms ease;
+}
+
+.sb-resize-handle:hover::after,
+.sb-resize-handle.is-dragging::after {
+  background: var(--sb-accent);
+}
+
+/* Floating close button for non-editor views opened from Vault menu */
+.sb-view-close-btn {
+  position: sticky;
+  top: 10px;
+  float: right;
+  margin: 10px 14px -42px 0;
+  z-index: 20;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid var(--sb-border-strong);
+  background: var(--sb-surface);
+  color: var(--sb-text);
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  box-shadow: var(--sb-shadow-sm);
+  transition: background-color 150ms ease, border-color 150ms ease, transform 150ms ease;
+}
+
+.sb-view-close-btn:hover {
+  background: var(--sb-active);
+  border-color: var(--sb-accent);
+  transform: scale(1.03);
 }
 
 .sb-palette-item:active {
@@ -3523,6 +3589,44 @@ body,
 .sb-workspace-body > .sb-viewport {
   flex: 1;
   min-width: 0;
+}
+
+.sb-right-panel-wrap {
+  flex: none;
+  display: flex;
+  height: 100%;
+  min-width: 0;
+}
+
+.sb-right-panel-wrap > .sb-right-panel {
+  width: 100%;
+}
+
+.sb-tab-rename-input {
+  width: 140px;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 5px;
+  border: 1px solid var(--sb-accent);
+  background: var(--sb-surface);
+  color: var(--sb-text);
+  font-size: 13px;
+  outline: none;
+}
+
+.sb-tab-rename-btn {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+.sb-tab:hover .sb-tab-rename-btn,
+.sb-tab.active .sb-tab-rename-btn,
+.sb-tab-rename-btn:focus-visible {
+  opacity: 0.72;
+}
+
+.sb-tab-rename-btn:hover {
+  opacity: 1 !important;
 }
 
 .sb-right-panel {
