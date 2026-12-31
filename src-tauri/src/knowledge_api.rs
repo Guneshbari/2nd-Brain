@@ -451,6 +451,23 @@ impl<'a> KnowledgeService<'a> {
             .ok()
             .flatten()
             .map(|m| m.id);
+        let entity_id = doc_id.as_deref().unwrap_or(&clean);
+        crate::knowledge_sync::append_change(
+            self.db,
+            principal,
+            crate::knowledge_sync::AppendChangeInput {
+                entity_type: "note",
+                entity_id,
+                operation: "create",
+                rel_path: Some(&clean),
+                project_id: None,
+                prev_rev: None,
+                new_rev: Some(&sha256),
+                source_ref: None,
+                summary: Some(&format!("Created note {clean}")),
+            },
+        )
+        .map_err(KnowledgeError::Database)?;
         self.audit(
             principal,
             "create_note",
@@ -484,6 +501,20 @@ impl<'a> KnowledgeService<'a> {
         let current_sha = file_sha256(&abs).map_err(KnowledgeError::Io)?;
         if let Some(exp) = expected_sha256 {
             if exp != current_sha {
+                let _ = crate::knowledge_sync::record_conflict(
+                    self.db,
+                    principal,
+                    crate::knowledge_sync::RecordConflictInput {
+                        entity_type: "note",
+                        entity_id: &clean,
+                        rel_path: Some(&clean),
+                        project_id: None,
+                        expected_rev: exp,
+                        actual_rev: &current_sha,
+                        category: "stale_note_revision",
+                        detail: Some("note content SHA-256 mismatch on update"),
+                    },
+                );
                 self.audit(
                     principal,
                     "update_note",
@@ -509,6 +540,23 @@ impl<'a> KnowledgeService<'a> {
             .ok()
             .flatten()
             .map(|m| m.id);
+        let entity_id = doc_id.as_deref().unwrap_or(&clean);
+        crate::knowledge_sync::append_change(
+            self.db,
+            principal,
+            crate::knowledge_sync::AppendChangeInput {
+                entity_type: "note",
+                entity_id,
+                operation: "update",
+                rel_path: Some(&clean),
+                project_id: None,
+                prev_rev: Some(&current_sha),
+                new_rev: Some(&new_sha),
+                source_ref: None,
+                summary: Some(&format!("Updated note {clean}")),
+            },
+        )
+        .map_err(KnowledgeError::Database)?;
         self.audit(
             principal,
             "update_note",
@@ -597,6 +645,23 @@ impl<'a> KnowledgeService<'a> {
             .ok()
             .flatten()
             .map(|m| m.id);
+        let entity_id = doc_id.as_deref().unwrap_or(&to_clean);
+        crate::knowledge_sync::append_change(
+            self.db,
+            principal,
+            crate::knowledge_sync::AppendChangeInput {
+                entity_type: "note",
+                entity_id,
+                operation: "move",
+                rel_path: Some(&to_clean),
+                project_id: None,
+                prev_rev: None,
+                new_rev: Some(&sha256),
+                source_ref: Some(&from_clean),
+                summary: Some(&format!("Moved note {from_clean} -> {to_clean}")),
+            },
+        )
+        .map_err(KnowledgeError::Database)?;
         self.audit(
             principal,
             "move_note",
@@ -650,6 +715,22 @@ impl<'a> KnowledgeService<'a> {
         }
         trash::save_trash_copy(self.vault_root, &clean, &abs).map_err(KnowledgeError::Io)?;
         index::delete_note(self.db, self.vault_root, &clean).map_err(KnowledgeError::Database)?;
+        crate::knowledge_sync::append_change(
+            self.db,
+            principal,
+            crate::knowledge_sync::AppendChangeInput {
+                entity_type: "note",
+                entity_id: &clean,
+                operation: "delete",
+                rel_path: Some(&clean),
+                project_id: None,
+                prev_rev: None,
+                new_rev: None,
+                source_ref: None,
+                summary: Some(&format!("Deleted note {clean} (tombstone)")),
+            },
+        )
+        .map_err(KnowledgeError::Database)?;
         self.audit(principal, "delete_note", Some(&clean), "allow", "ok", None);
         Ok(())
     }

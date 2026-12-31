@@ -179,10 +179,32 @@ fn parse_global(args: &[String]) -> Result<GlobalOpts, CliError> {
                     .ok_or_else(|| CliError::usage("--write-folders requires a list"))?;
                 opts.write_folders = Some(parse_folder_list("--write-folders", v)?);
             }
-            "--content" | "--text" | "--expected-sha256" | "--expected-version" | "--mode"
-            | "--max-bytes" | "--limit" | "--folder" | "--title" | "--decision" | "--rationale"
-            | "--alternatives" | "--consequences" | "--type" | "--summary" | "--detail"
-            | "--state" | "--completed" | "--files" | "--tests" | "--unresolved" | "--next" => {
+            "--content"
+            | "--text"
+            | "--expected-sha256"
+            | "--expected-version"
+            | "--mode"
+            | "--max-bytes"
+            | "--limit"
+            | "--folder"
+            | "--title"
+            | "--decision"
+            | "--rationale"
+            | "--alternatives"
+            | "--consequences"
+            | "--type"
+            | "--summary"
+            | "--detail"
+            | "--state"
+            | "--completed"
+            | "--files"
+            | "--tests"
+            | "--unresolved"
+            | "--next"
+            | "--since"
+            | "--status"
+            | "--strategy"
+            | "--expected-actual-rev" => {
                 i += 1;
                 let v = args
                     .get(i)
@@ -304,7 +326,8 @@ fn print_help() {
            tasks list <project-id> | update <task-id> <status>\n\
            decisions record <project-id> --title <t> --decision <d> --rationale <r>\n\
            progress record <project-id> --type <t> --summary <s>\n\
-           handoffs create <project-id> --state <s> | latest <project-id>",
+           handoffs create <project-id> --state <s> | latest <project-id>\n\
+           sync status | changes [--since <c>] [--limit <n>] | conflicts [--status <s>] | conflict <id> | resolve <id> --strategy <s>",
         env!("CARGO_PKG_VERSION")
     );
 }
@@ -516,6 +539,67 @@ fn execute(opts: &GlobalOpts) -> Result<Value, CliError> {
             serde_json::to_value(
                 projects::get_latest_handoff(&db, &principal, id)
                     .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("sync", "status") => serde_json::to_value(
+            desktop_lib::knowledge_sync::get_sync_status(&db, &principal)
+                .map_err(CliError::from_str_err)?,
+        )
+        .map_err(|e| CliError::from_str_err(e.to_string())),
+        ("sync", "changes") => {
+            let opts_sync = desktop_lib::knowledge_sync::ChangesOptions {
+                limit: parse_opt_usize(opts, "--limit")?,
+                high_watermark: None,
+                project_id: None,
+                entity_type: None,
+                operation: None,
+            };
+            serde_json::to_value(
+                desktop_lib::knowledge_sync::get_changes_since(
+                    &db,
+                    &principal,
+                    flag_val(opts, "--since"),
+                    opts_sync,
+                )
+                .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("sync", "conflicts") => {
+            let limit = parse_opt_usize(opts, "--limit")?.unwrap_or(50);
+            serde_json::to_value(
+                desktop_lib::knowledge_sync::list_conflicts(
+                    &db,
+                    &principal,
+                    flag_val(opts, "--status"),
+                    limit,
+                )
+                .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("sync", "conflict") => {
+            let cid = p2.ok_or_else(|| CliError::usage("sync conflict requires <conflict-id>"))?;
+            serde_json::to_value(
+                desktop_lib::knowledge_sync::get_conflict(&db, &principal, cid)
+                    .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("sync", "resolve") => {
+            let cid = p2.ok_or_else(|| CliError::usage("sync resolve requires <conflict-id>"))?;
+            let strategy = flag_val(opts, "--strategy")
+                .ok_or_else(|| CliError::usage("sync resolve requires --strategy"))?;
+            serde_json::to_value(
+                desktop_lib::knowledge_sync::resolve_conflict(
+                    &db,
+                    &principal,
+                    cid,
+                    strategy,
+                    flag_val(opts, "--expected-actual-rev"),
+                )
+                .map_err(CliError::from_str_err)?,
             )
             .map_err(|e| CliError::from_str_err(e.to_string()))
         }

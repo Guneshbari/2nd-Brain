@@ -20,7 +20,9 @@
 | **6.6** | Dedicated Project Intelligence dashboard & agent activity timeline | Implemented (`ac1da65`) |
 | **6.6.1** | Snapshot persistence savepoints, project-scoped audit isolation, normalized actor/transport attribution, backend-derived KPI aggregates | Implemented (`dd55769`) |
 | **6.7** | Complete native Setup, Optimizer & Operator UX integration (recovery, conflict preview, approval gates, audit delta, external-agent handoff specs) | Implemented (`c05f278`) |
-| **6.8** | REST/OpenAPI server, authenticated Streamable HTTP MCP, scoped credentials, rate limiting, and desktop Remote Access administration UI | Implemented |
+| **6.8** | REST/OpenAPI server, authenticated Streamable HTTP MCP, scoped credentials, rate limiting, and desktop Remote Access administration UI | Implemented (`1af6596`) |
+| **6.8.1** | MCP `2025-03-26`, credential-bound sessions, strict HTTP/1.1 framing, start/stop persistence rollback | Implemented (`444ee51`) |
+| **6.9** | Universal Agent Context & Knowledge Synchronization (append-only ledger, monotonic cursors, persistent conflicts, MCP/REST/CLI/UI) | Implemented |
 
 ## Canonical Persistence Model
 
@@ -68,3 +70,10 @@
 - **REST/OpenAPI & MCP Streamable HTTP (`src-tauri/src/remote_server.rs`):** zero-new-dep `tokio::net::TcpListener` HTTP/1.1 server serving `/api/v1/*`, `/api/v1/openapi.json` (OpenAPI 3.1.0), and authenticated `POST /mcp` (same 16 tools over the same `KnowledgeService`, `projects`, and `context_engine`).
 - **Desktop UI (`src/components/RemoteAccessView.tsx`):** server config/start/stop with explicit non-loopback confirmation & TLS/reverse-proxy warning, credential lifecycle management with one-time secret display, copyable Claude/Codex/Gemini/generic/REST snippets, and filterable security-event monitoring.
 - **IPC (9 commands):** `remote_get_status`, `remote_save_config`, `remote_start_server`, `remote_stop_server`, `remote_list_credentials`, `remote_create_credential`, `remote_revoke_credential`, `remote_rotate_credential`, `remote_list_security_events`.
+
+## Stage 6.9 — Universal Agent Context & Knowledge Synchronization
+
+- **Service (`src-tauri/src/knowledge_sync.rs`):** durable append-only `knowledge_change_log`, persistent `knowledge_sync_conflicts`, vault-scoped monotonic cursors (`v1:<vault_id>:<seq>`), high-watermark pagination, and permission-filtered reads. See `docs/UNIVERSAL-SYNCHRONIZATION.md`.
+- **Wired mutations:** every create/update/move/delete in `knowledge_api.rs` and every project/task/milestone/decision/progress/handoff mutation in `projects.rs` records a ledger entry; stale SHA-256 or version checks persist a conflict record.
+- **Transports:** 5 new MCP tools (21 total across stdio & HTTP), 5 new REST/OpenAPI endpoints (`/api/v1/sync/*`), 5 new CLI commands (`sync status|changes|conflicts|conflict|resolve`), and 5 new Tauri IPC commands (`sync_*`).
+- **Desktop UI:** `src/components/SyncPanel.tsx` integrated into Project Intelligence with high-watermark KPIs, transport-filtered change ledger, and two-step conflict resolution confirmation.

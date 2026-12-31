@@ -757,6 +757,67 @@ fn handle_rest(
         };
     }
 
+    // Stage 6.9: Universal Synchronization endpoints
+    if method == "GET" && rest == "/sync/status" {
+        return match crate::knowledge_sync::get_sync_status(db, principal) {
+            Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+            Err(e) => map_svc_err(e),
+        };
+    }
+    if method == "GET" && rest == "/sync/changes" {
+        let cursor = req.query.get("since").map(String::as_str);
+        let opts = crate::knowledge_sync::ChangesOptions {
+            limit: req.query.get("limit").and_then(|s| s.parse().ok()),
+            high_watermark: req.query.get("highWatermark").and_then(|s| s.parse().ok()),
+            project_id: req.query.get("projectId").cloned(),
+            entity_type: req.query.get("entityType").cloned(),
+            operation: req.query.get("operation").cloned(),
+        };
+        return match crate::knowledge_sync::get_changes_since(db, principal, cursor, opts) {
+            Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+            Err(e) => map_svc_err(e),
+        };
+    }
+    if method == "GET" && rest == "/sync/conflicts" {
+        let status = req.query.get("status").map(String::as_str);
+        let limit = req
+            .query
+            .get("limit")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(50);
+        return match crate::knowledge_sync::list_conflicts(db, principal, status, limit) {
+            Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+            Err(e) => map_svc_err(e),
+        };
+    }
+    if let Some(tail) = rest.strip_prefix("/sync/conflicts/") {
+        let segs: Vec<&str> = tail.split('/').collect();
+        let cid = segs[0];
+        if segs.len() == 1 && method == "GET" {
+            return match crate::knowledge_sync::get_conflict(db, principal, cid) {
+                Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+                Err(e) => map_svc_err(e),
+            };
+        }
+        if segs.len() == 2 && segs[1] == "resolve" && method == "POST" {
+            let body = match parse_body_json(req) {
+                Ok(v) => v,
+                Err(r) => return r,
+            };
+            let strategy = match str_field(&body, "strategy") {
+                Ok(s) => s,
+                Err(r) => return r,
+            };
+            let exp_rev = body.get("expectedActualRev").and_then(|x| x.as_str());
+            return match crate::knowledge_sync::resolve_conflict(
+                db, principal, cid, strategy, exp_rev,
+            ) {
+                Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+                Err(e) => map_svc_err(e),
+            };
+        }
+    }
+
     // Notes
     if method == "GET" && rest == "/notes" {
         let folder = req.query.get("folder").map(String::as_str);
@@ -1400,7 +1461,12 @@ fn mcp_tools_list() -> Value {
             { "name": "secondbrain_record_decision", "description": "Record an architectural decision.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" }, "title": { "type": "string" }, "decision": { "type": "string" }, "rationale": { "type": "string" } }, "required": ["projectId", "title", "decision"] } },
             { "name": "secondbrain_record_progress", "description": "Append a project progress event.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" }, "eventType": { "type": "string" }, "summary": { "type": "string" } }, "required": ["projectId", "eventType", "summary"] } },
             { "name": "secondbrain_create_session_handoff", "description": "Record a session handoff.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" }, "currentState": { "type": "string" }, "nextSteps": { "type": "array", "items": { "type": "string" } } }, "required": ["projectId", "currentState"] } },
-            { "name": "secondbrain_get_latest_handoff", "description": "Get latest session handoff for a project.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" } }, "required": ["projectId"] } }
+            { "name": "secondbrain_get_latest_handoff", "description": "Get latest session handoff for a project.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" } }, "required": ["projectId"] } },
+            { "name": "secondbrain_sync_status", "description": "Get synchronization high-watermark, unresolved conflicts, and agent contributions.", "inputSchema": { "type": "object", "properties": {} } },
+            { "name": "secondbrain_sync_changes", "description": "Retrieve permission-filtered incremental changes since a monotonic cursor.", "inputSchema": { "type": "object", "properties": { "since": { "type": "string" }, "limit": { "type": "integer" }, "highWatermark": { "type": "integer" }, "projectId": { "type": "string" }, "entityType": { "type": "string" }, "operation": { "type": "string" } } } },
+            { "name": "secondbrain_sync_list_conflicts", "description": "List persistent synchronization conflicts.", "inputSchema": { "type": "object", "properties": { "status": { "type": "string" }, "limit": { "type": "integer" } } } },
+            { "name": "secondbrain_sync_get_conflict", "description": "Get details for a specific synchronization conflict.", "inputSchema": { "type": "object", "properties": { "conflictId": { "type": "string" } }, "required": ["conflictId"] } },
+            { "name": "secondbrain_sync_resolve_conflict", "description": "Explicitly resolve or dismiss a conflict with write permission.", "inputSchema": { "type": "object", "properties": { "conflictId": { "type": "string" }, "strategy": { "type": "string" }, "expectedActualRev": { "type": "string" } }, "required": ["conflictId", "strategy"] } }
         ]
     })
 }
@@ -1571,6 +1637,59 @@ fn mcp_call_tool(
         "secondbrain_get_latest_handoff" => {
             projects::get_latest_handoff(db, principal, req_str("projectId")?).map(|v| json!(v))
         }
+        "secondbrain_sync_status" => {
+            crate::knowledge_sync::get_sync_status(db, principal).map(|v| json!(v))
+        }
+        "secondbrain_sync_changes" => {
+            let opts = crate::knowledge_sync::ChangesOptions {
+                limit: args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize),
+                high_watermark: args.get("highWatermark").and_then(|v| v.as_i64()),
+                project_id: args
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                entity_type: args
+                    .get("entityType")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                operation: args
+                    .get("operation")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+            };
+            crate::knowledge_sync::get_changes_since(
+                db,
+                principal,
+                args.get("since").and_then(|v| v.as_str()),
+                opts,
+            )
+            .map(|v| json!(v))
+        }
+        "secondbrain_sync_list_conflicts" => crate::knowledge_sync::list_conflicts(
+            db,
+            principal,
+            args.get("status").and_then(|v| v.as_str()),
+            args.get("limit")
+                .and_then(|v| v.as_u64())
+                .map(|n| n as usize)
+                .unwrap_or(50),
+        )
+        .map(|v| json!(v)),
+        "secondbrain_sync_get_conflict" => {
+            crate::knowledge_sync::get_conflict(db, principal, req_str("conflictId")?)
+                .map(|v| json!(v))
+        }
+        "secondbrain_sync_resolve_conflict" => crate::knowledge_sync::resolve_conflict(
+            db,
+            principal,
+            req_str("conflictId")?,
+            req_str("strategy")?,
+            args.get("expectedActualRev").and_then(|v| v.as_str()),
+        )
+        .map(|v| json!(v)),
         other => Err(format!("unknown tool: {other}")),
     }
 }
@@ -1635,7 +1754,12 @@ pub fn openapi_spec(server_url: &str) -> Value {
             "/projects/{id}/handoff": {
                 "get": { "summary": "Get latest session handoff" },
                 "post": { "summary": "Create session handoff" }
-            }
+            },
+            "/sync/status": { "get": { "summary": "Get synchronization status, high-watermark, and agent contributions" } },
+            "/sync/changes": { "get": { "summary": "Get permission-filtered incremental changes since cursor" } },
+            "/sync/conflicts": { "get": { "summary": "List persistent synchronization conflicts" } },
+            "/sync/conflicts/{conflictId}": { "get": { "summary": "Get conflict details" } },
+            "/sync/conflicts/{conflictId}/resolve": { "post": { "summary": "Resolve or dismiss a conflict with explicit strategy" } }
         }
     })
 }

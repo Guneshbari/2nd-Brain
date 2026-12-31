@@ -430,6 +430,21 @@ pub fn create_project(
             .map_err(|e| format!("failed to create project: {e}"))?;
         write_project_markdown(db, vault_root, &rec)?;
         write_project_snapshot_json(db, vault_root, &rec.id)?;
+        crate::knowledge_sync::append_change(
+            db,
+            principal,
+            crate::knowledge_sync::AppendChangeInput {
+                entity_type: "project",
+                entity_id: &rec.id,
+                operation: "create",
+                rel_path: Some(&rec.folder_path),
+                project_id: Some(&rec.id),
+                prev_rev: None,
+                new_rev: Some(&format!("v{}", rec.version)),
+                source_ref: None,
+                summary: Some(&format!("Created project {}", rec.name)),
+            },
+        )?;
         workspace_core::log_audit(
             db,
             &principal.actor_label(),
@@ -544,12 +559,27 @@ pub fn update_project_status(
     )?;
     if let Some(exp) = expected_version {
         if exp != rec.version {
+            let _ = crate::knowledge_sync::record_conflict(
+                db,
+                principal,
+                crate::knowledge_sync::RecordConflictInput {
+                    entity_type: "project",
+                    entity_id: &rec.id,
+                    rel_path: Some(&rec.folder_path),
+                    project_id: Some(&rec.id),
+                    expected_rev: &format!("v{exp}"),
+                    actual_rev: &format!("v{}", rec.version),
+                    category: "stale_project_version",
+                    detail: Some("project version mismatch on status update"),
+                },
+            );
             return Err(format!(
                 "conflict on project \"{}\": expected version {exp}, found {}",
                 rec.slug, rec.version
             ));
         }
     }
+    let prev_ver = rec.version;
     let prev_readme = vault_root.join(&rec.folder_path).join("README.md");
     let prev_readme_bytes = std::fs::read(&prev_readme).ok();
     rec.status = ProjectStatus::parse_strict(new_status)?;
@@ -574,6 +604,21 @@ pub fn update_project_status(
             .map_err(|e| e.to_string())?;
         write_project_markdown(db, vault_root, &rec)?;
         write_project_snapshot_json(db, vault_root, &rec.id)?;
+        crate::knowledge_sync::append_change(
+            db,
+            principal,
+            crate::knowledge_sync::AppendChangeInput {
+                entity_type: "project",
+                entity_id: &rec.id,
+                operation: "status_change",
+                rel_path: Some(&rec.folder_path),
+                project_id: Some(&rec.id),
+                prev_rev: Some(&format!("v{prev_ver}")),
+                new_rev: Some(&format!("v{}", rec.version)),
+                source_ref: None,
+                summary: Some(&format!("Project status -> {}", rec.status.as_str())),
+            },
+        )?;
         Ok(rec.clone())
     })();
     match res {
@@ -852,6 +897,21 @@ pub fn create_task(
             ],
         )
         .map_err(|e| e.to_string())?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "task",
+            entity_id: &task.id,
+            operation: "create",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&task.project_id),
+            prev_rev: None,
+            new_rev: Some("v1"),
+            source_ref: None,
+            summary: Some(&format!("Created task: {}", task.title)),
+        },
+    )?;
     Ok(task)
 }
 
@@ -922,6 +982,20 @@ pub fn update_task_status(
     )?;
     if let Some(exp) = expected_version {
         if exp != cur_version {
+            let _ = crate::knowledge_sync::record_conflict(
+                db,
+                principal,
+                crate::knowledge_sync::RecordConflictInput {
+                    entity_type: "task",
+                    entity_id: task_id,
+                    rel_path: Some(&proj.folder_path),
+                    project_id: Some(&proj.id),
+                    expected_rev: &format!("v{exp}"),
+                    actual_rev: &format!("v{cur_version}"),
+                    category: "stale_task_version",
+                    detail: Some("task version mismatch on status update"),
+                },
+            );
             return Err(format!(
                 "conflict on task \"{task_id}\": expected version {exp}, found {cur_version}"
             ));
@@ -933,6 +1007,21 @@ pub fn update_task_status(
             params![new_status, cur_version + 1, now_ms(), principal.actor_label(), task_id],
         )
         .map_err(|e| e.to_string())?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "task",
+            entity_id: task_id,
+            operation: "status_change",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&proj.id),
+            prev_rev: Some(&format!("v{cur_version}")),
+            new_rev: Some(&format!("v{}", cur_version + 1)),
+            source_ref: None,
+            summary: Some(&format!("Task status -> {new_status}")),
+        },
+    )?;
     Ok(())
 }
 
@@ -977,6 +1066,21 @@ pub fn create_milestone(
             ],
         )
         .map_err(|e| e.to_string())?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "milestone",
+            entity_id: &ms.id,
+            operation: "create",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&ms.project_id),
+            prev_rev: None,
+            new_rev: None,
+            source_ref: None,
+            summary: Some(&format!("Created milestone: {}", ms.title)),
+        },
+    )?;
     Ok(ms)
 }
 
@@ -1060,6 +1164,21 @@ pub fn record_decision(
             ],
         )
         .map_err(|e| e.to_string())?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "decision",
+            entity_id: &rec.id,
+            operation: "create",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&rec.project_id),
+            prev_rev: None,
+            new_rev: None,
+            source_ref: None,
+            summary: Some(&format!("Recorded decision: {}", rec.title)),
+        },
+    )?;
     Ok(rec)
 }
 
@@ -1201,6 +1320,21 @@ pub fn record_progress(
             ],
         )
         .map_err(|e| e.to_string())?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "progress",
+            entity_id: &ev.id,
+            operation: "create",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&ev.project_id),
+            prev_rev: None,
+            new_rev: None,
+            source_ref: Some(&ev.session_id),
+            summary: Some(&ev.summary),
+        },
+    )?;
     Ok(ev)
 }
 
@@ -1281,6 +1415,21 @@ pub fn create_session_handoff(
             ],
         )
         .map_err(|e| e.to_string())?;
+    crate::knowledge_sync::append_change(
+        db,
+        principal,
+        crate::knowledge_sync::AppendChangeInput {
+            entity_type: "handoff",
+            entity_id: &handoff.id,
+            operation: "create",
+            rel_path: Some(&proj.folder_path),
+            project_id: Some(&handoff.project_id),
+            prev_rev: None,
+            new_rev: None,
+            source_ref: Some(&handoff.session_id),
+            summary: Some(&format!("Session handoff: {}", handoff.current_state)),
+        },
+    )?;
     Ok(handoff)
 }
 

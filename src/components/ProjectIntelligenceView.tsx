@@ -13,6 +13,7 @@ import {
 } from "lucide-react";
 import { ipc } from "../api/ipc";
 import { useAppState } from "../state/appStore";
+import { SyncPanel } from "./SyncPanel";
 
 interface ProjectRecord {
   id: string;
@@ -1067,6 +1068,8 @@ export const ProjectIntelligenceView: React.FC = () => {
           )}
         </section>
       </div>
+
+      <SyncPanel />
 
       <section className="sb-dash-section" aria-label="Workspace-wide audit activity">
         <div className="sb-dash-section-head">

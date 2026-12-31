@@ -22,6 +22,10 @@ const mockIpc = vi.hoisted(() => ({
   projectsCreateMilestone: vi.fn(),
   projectsRecordDecision: vi.fn(),
   projectsCreateHandoff: vi.fn(),
+  syncGetStatus: vi.fn(),
+  syncGetChanges: vi.fn(),
+  syncListConflicts: vi.fn(),
+  syncResolveConflict: vi.fn(),
 }));
 
 vi.mock("../api/ipc", () => ({
@@ -280,6 +284,29 @@ beforeEach(() => {
   mockIpc.projectsCreateMilestone.mockResolvedValue(sampleDetail.milestones[0]);
   mockIpc.projectsRecordDecision.mockResolvedValue(sampleDetail.decisions[0]);
   mockIpc.projectsCreateHandoff.mockResolvedValue(sampleDetail.latestHandoff);
+  mockIpc.syncGetStatus.mockResolvedValue({
+    syncVersion: 1,
+    vaultId: "vlt_1",
+    highWatermark: 0,
+    latestSeq: 0,
+    accessibleChanges: 0,
+    unresolvedConflicts: 0,
+    agentContributions: [],
+    modelExecution: false,
+  });
+  mockIpc.syncGetChanges.mockResolvedValue({
+    syncVersion: 1,
+    vaultId: "vlt_1",
+    nextCursor: "v1:vlt_1:0",
+    hasMore: false,
+    returnedCount: 0,
+    highWatermark: 0,
+    truncated: false,
+    omittedCount: 0,
+    changes: [],
+  });
+  mockIpc.syncListConflicts.mockResolvedValue([]);
+  mockIpc.syncResolveConflict.mockResolvedValue({});
 });
 
 describe("ProjectIntelligenceView", () => {
@@ -298,7 +325,7 @@ describe("ProjectIntelligenceView", () => {
     expect(screen.queryByRole("button", { name: /Alpha Launch/i })).toBeNull();
     expect(screen.getByRole("button", { name: /Beta Research/i })).toBeTruthy();
 
-    fireEvent.click(screen.getByRole("button", { name: /^all$/i }));
+    fireEvent.click(screen.getAllByRole("button", { name: /^all$/i })[0]);
     fireEvent.change(screen.getByPlaceholderText("Search projects..."), {
       target: { value: "alpha" },
     });

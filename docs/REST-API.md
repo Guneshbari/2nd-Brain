@@ -33,3 +33,4 @@ Tokens are issued in **Remote Access** inside the desktop app, stored as SHA-256
 - `GET/POST /api/v1/projects/{id}/milestones`, `GET/POST /api/v1/projects/{id}/decisions`.
 - `GET /api/v1/projects/{id}/activity`, `POST /api/v1/projects/{id}/progress`.
 - `GET/POST /api/v1/projects/{id}/handoff`.
+- `GET /api/v1/sync/status`, `GET /api/v1/sync/changes?since=...&limit=...`, `GET /api/v1/sync/conflicts`, `GET /api/v1/sync/conflicts/{conflictId}`, `POST /api/v1/sync/conflicts/{conflictId}/resolve`.

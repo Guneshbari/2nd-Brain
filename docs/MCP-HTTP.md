@@ -1,6 +1,6 @@
 # 2nd Brain — Authenticated MCP Streamable HTTP (`/mcp`)
 
-Remote MCP Streamable HTTP exposes the **exact same 16 knowledge tools** as the local stdio MCP server (`secondbrain-mcp`) over the shared `KnowledgeService`, `projects`, and `context_engine`.
+Remote MCP Streamable HTTP exposes the **exact same 21 knowledge & synchronization tools** as the local stdio MCP server (`secondbrain-mcp`) over the shared `KnowledgeService`, `projects`, `context_engine`, and `knowledge_sync`.
 
 ## Supported Protocol Revision
 

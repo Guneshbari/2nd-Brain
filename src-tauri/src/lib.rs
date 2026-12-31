@@ -11,6 +11,7 @@ pub mod folder_safety;
 pub mod index;
 pub mod keychain;
 pub mod knowledge_api;
+pub mod knowledge_sync;
 pub mod nav_guard;
 pub mod note_id_sync;
 pub mod notefile;
@@ -268,6 +269,11 @@ pub fn run() {
             commands::remote_revoke_credential,
             commands::remote_rotate_credential,
             commands::remote_list_security_events,
+            commands::sync_get_status,
+            commands::sync_get_changes,
+            commands::sync_list_conflicts,
+            commands::sync_get_conflict,
+            commands::sync_resolve_conflict,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 2nd Brain tauri application");

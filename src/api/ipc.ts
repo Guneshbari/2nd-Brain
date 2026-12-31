@@ -597,4 +597,38 @@ export const ipc = {
     }),
   remoteListSecurityEvents: (limit = 100, expectedEpoch: number | null = null) =>
     call<unknown[]>("remote_list_security_events", { limit, expectedEpoch }),
+
+  // --- Stage 6.9: Universal Agent Context & Knowledge Synchronization ---
+  syncGetStatus: (expectedEpoch: number | null = null) =>
+    call<unknown>("sync_get_status", { expectedEpoch }),
+  syncGetChanges: (
+    cursor: string | null = null,
+    options: {
+      limit?: number;
+      highWatermark?: number;
+      projectId?: string;
+      entityType?: string;
+      operation?: string;
+    } = {},
+    expectedEpoch: number | null = null
+  ) => call<unknown>("sync_get_changes", { cursor, options, expectedEpoch }),
+  syncListConflicts: (
+    status: string | null = null,
+    limit = 50,
+    expectedEpoch: number | null = null
+  ) => call<unknown[]>("sync_list_conflicts", { status, limit, expectedEpoch }),
+  syncGetConflict: (conflictId: string, expectedEpoch: number | null = null) =>
+    call<unknown>("sync_get_conflict", { conflictId, expectedEpoch }),
+  syncResolveConflict: (
+    conflictId: string,
+    strategy: string,
+    expectedActualRev: string | null = null,
+    expectedEpoch: number | null = null
+  ) =>
+    call<unknown>("sync_resolve_conflict", {
+      conflictId,
+      strategy,
+      expectedActualRev,
+      expectedEpoch,
+    }),
 };

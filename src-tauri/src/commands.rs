@@ -2410,6 +2410,87 @@ pub fn remote_list_security_events(
         .collect())
 }
 
+// --- Stage 6.9: Universal Agent Context & Knowledge Synchronization ---
+
+#[tauri::command]
+pub fn sync_get_status(
+    state: State<'_, AppState>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::knowledge_sync::SyncStatusResponse, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::knowledge_sync::get_sync_status(db, &desktop_principal())
+}
+
+#[tauri::command]
+pub fn sync_get_changes(
+    state: State<'_, AppState>,
+    cursor: Option<String>,
+    options: Option<crate::knowledge_sync::ChangesOptions>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::knowledge_sync::ChangesResponse, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::knowledge_sync::get_changes_since(
+        db,
+        &desktop_principal(),
+        cursor.as_deref(),
+        options.unwrap_or_default(),
+    )
+}
+
+#[tauri::command]
+pub fn sync_list_conflicts(
+    state: State<'_, AppState>,
+    status: Option<String>,
+    limit: Option<usize>,
+    expected_epoch: Option<u64>,
+) -> Result<Vec<crate::knowledge_sync::ConflictRecord>, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::knowledge_sync::list_conflicts(
+        db,
+        &desktop_principal(),
+        status.as_deref(),
+        limit.unwrap_or(50),
+    )
+}
+
+#[tauri::command]
+pub fn sync_get_conflict(
+    state: State<'_, AppState>,
+    conflict_id: String,
+    expected_epoch: Option<u64>,
+) -> Result<crate::knowledge_sync::ConflictRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::knowledge_sync::get_conflict(db, &desktop_principal(), &conflict_id)
+}
+
+#[tauri::command]
+pub fn sync_resolve_conflict(
+    state: State<'_, AppState>,
+    conflict_id: String,
+    strategy: String,
+    expected_actual_rev: Option<String>,
+    expected_epoch: Option<u64>,
+) -> Result<crate::knowledge_sync::ConflictRecord, String> {
+    let mut guard = state.0.lock().map_err(|e| e.to_string())?;
+    check_epoch(&guard, expected_epoch)?;
+    let (_, db) = open_vault_parts(&mut guard)?;
+    crate::knowledge_sync::resolve_conflict(
+        db,
+        &desktop_principal(),
+        &conflict_id,
+        &strategy,
+        expected_actual_rev.as_deref(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

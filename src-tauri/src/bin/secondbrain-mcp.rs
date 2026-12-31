@@ -333,6 +333,56 @@ fn tool_list_json() -> Value {
                 "properties": { "projectId": { "type": "string" } },
                 "required": ["projectId"]
             }
+        },
+        {
+            "name": "secondbrain_sync_status",
+            "description": "Get synchronization high-watermark, unresolved conflicts, and agent contributions.",
+            "inputSchema": { "type": "object", "properties": {} }
+        },
+        {
+            "name": "secondbrain_sync_changes",
+            "description": "Retrieve permission-filtered incremental changes since a monotonic cursor.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "since": { "type": "string" },
+                    "limit": { "type": "integer" },
+                    "highWatermark": { "type": "integer" },
+                    "projectId": { "type": "string" },
+                    "entityType": { "type": "string" },
+                    "operation": { "type": "string" }
+                }
+            }
+        },
+        {
+            "name": "secondbrain_sync_list_conflicts",
+            "description": "List persistent synchronization conflicts.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "status": { "type": "string" }, "limit": { "type": "integer" } }
+            }
+        },
+        {
+            "name": "secondbrain_sync_get_conflict",
+            "description": "Get details for a specific synchronization conflict.",
+            "inputSchema": {
+                "type": "object",
+                "properties": { "conflictId": { "type": "string" } },
+                "required": ["conflictId"]
+            }
+        },
+        {
+            "name": "secondbrain_sync_resolve_conflict",
+            "description": "Explicitly resolve or dismiss a conflict with write permission.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "conflictId": { "type": "string" },
+                    "strategy": { "type": "string" },
+                    "expectedActualRev": { "type": "string" }
+                },
+                "required": ["conflictId", "strategy"]
+            }
         }
     ]);
     json!({ "tools": tools })
@@ -531,6 +581,66 @@ fn call_tool(
             let pid = get_str_arg(args, "projectId")?;
             serde_json::to_value(projects::get_latest_handoff(db, principal, pid)?)
                 .map_err(|e| e.to_string())?
+        }
+        "secondbrain_sync_status" => {
+            serde_json::to_value(desktop_lib::knowledge_sync::get_sync_status(db, principal)?)
+                .map_err(|e| e.to_string())?
+        }
+        "secondbrain_sync_changes" => {
+            let opts = desktop_lib::knowledge_sync::ChangesOptions {
+                limit: args
+                    .get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize),
+                high_watermark: args.get("highWatermark").and_then(|v| v.as_i64()),
+                project_id: args
+                    .get("projectId")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                entity_type: args
+                    .get("entityType")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+                operation: args
+                    .get("operation")
+                    .and_then(|v| v.as_str())
+                    .map(str::to_string),
+            };
+            serde_json::to_value(desktop_lib::knowledge_sync::get_changes_since(
+                db,
+                principal,
+                args.get("since").and_then(|v| v.as_str()),
+                opts,
+            )?)
+            .map_err(|e| e.to_string())?
+        }
+        "secondbrain_sync_list_conflicts" => {
+            serde_json::to_value(desktop_lib::knowledge_sync::list_conflicts(
+                db,
+                principal,
+                args.get("status").and_then(|v| v.as_str()),
+                args.get("limit")
+                    .and_then(|v| v.as_u64())
+                    .map(|n| n as usize)
+                    .unwrap_or(50),
+            )?)
+            .map_err(|e| e.to_string())?
+        }
+        "secondbrain_sync_get_conflict" => {
+            let cid = get_str_arg(args, "conflictId")?;
+            serde_json::to_value(desktop_lib::knowledge_sync::get_conflict(
+                db, principal, cid,
+            )?)
+            .map_err(|e| e.to_string())?
+        }
+        "secondbrain_sync_resolve_conflict" => {
+            let cid = get_str_arg(args, "conflictId")?;
+            let strategy = get_str_arg(args, "strategy")?;
+            let exp_rev = args.get("expectedActualRev").and_then(|v| v.as_str());
+            serde_json::to_value(desktop_lib::knowledge_sync::resolve_conflict(
+                db, principal, cid, strategy, exp_rev,
+            )?)
+            .map_err(|e| e.to_string())?
         }
         other => return Err(format!("unknown MCP tool \"{other}\"")),
     };
@@ -814,7 +924,7 @@ mod tests {
             &mut ro_init,
         )
         .unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 16);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 21);
 
         let prompts = handle_request_with_state(
             &mut db,
