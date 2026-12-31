@@ -23,11 +23,13 @@ description: Use 2nd Brain as a persistent, agent-independent knowledge and proj
 ### 1. Before Work
 1. Identify the active workspace and project.
 2. Check availability (`secondbrain_get_capabilities` or `secondbrain capabilities --json`).
-3. Retrieve workspace context (`secondbrain workspace context --json`) and relevant project context (`secondbrain_get_project_context` / `secondbrain projects context <id> --json`).
-4. Retrieve the latest session handoff (`secondbrain_get_latest_handoff` / `secondbrain handoffs latest <id> --json`).
-5. Inspect current tasks, blockers, milestones, and recent decisions.
-6. Do **not** ask the user to repeat facts already present in authorized project knowledge.
-7. If the project cannot be identified reliably, ask the user rather than guessing.
+3. Check synchronization status (`secondbrain_sync_status` or `secondbrain sync status --json`) and inspect any unresolved conflicts (`secondbrain_sync_list_conflicts` / `secondbrain sync conflicts --status unresolved --json`).
+4. Retrieve incremental changes since your last saved cursor (`secondbrain_sync_changes` / `secondbrain sync changes --since <cursor> --json`) before assuming prior state is fresh.
+5. Retrieve workspace context (`secondbrain workspace context --json`) and relevant project context (`secondbrain_get_project_context` / `secondbrain projects context <id> --json`).
+6. Retrieve the latest session handoff (`secondbrain_get_latest_handoff` / `secondbrain handoffs latest <id> --json`).
+7. Inspect current tasks, blockers, milestones, and recent decisions.
+8. Do **not** ask the user to repeat facts already present in authorized project knowledge.
+9. If the project cannot be identified reliably, ask the user rather than guessing.
 
 ### 2. During Work
 - Record meaningful architecture or technical decisions with rationale (`secondbrain_record_decision` / `secondbrain decisions record`).

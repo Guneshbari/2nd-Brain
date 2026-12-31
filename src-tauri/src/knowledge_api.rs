@@ -443,16 +443,22 @@ impl<'a> KnowledgeService<'a> {
             index::upsert_folder_chain(self.db, parent).map_err(KnowledgeError::Database)?;
         }
         atomic_write_bytes(&abs, content.as_bytes()).map_err(KnowledgeError::Io)?;
-        index::index_single_note(self.db, self.vault_root, &clean, None)
-            .map_err(KnowledgeError::Database)?;
-        index::flush_deferred_links(self.db).map_err(KnowledgeError::Database)?;
         let sha256 = workspace_core::sha256_bytes(content.as_bytes());
+        if let Err(err) = index::index_single_note(self.db, self.vault_root, &clean, None) {
+            let _ = std::fs::remove_file(&abs);
+            return Err(KnowledgeError::Database(err));
+        }
+        if let Err(err) = index::flush_deferred_links(self.db) {
+            let _ = index::delete_note(self.db, self.vault_root, &clean);
+            let _ = std::fs::remove_file(&abs);
+            return Err(KnowledgeError::Database(err));
+        }
         let doc_id = index::get_note_meta(self.db, &clean)
             .ok()
             .flatten()
             .map(|m| m.id);
         let entity_id = doc_id.as_deref().unwrap_or(&clean);
-        crate::knowledge_sync::append_change(
+        if let Err(err) = crate::knowledge_sync::append_change(
             self.db,
             principal,
             crate::knowledge_sync::AppendChangeInput {
@@ -466,8 +472,12 @@ impl<'a> KnowledgeService<'a> {
                 source_ref: None,
                 summary: Some(&format!("Created note {clean}")),
             },
-        )
-        .map_err(KnowledgeError::Database)?;
+        ) {
+            // Roll back both SQLite index entry and newly created file so no ghost note exists without a change event.
+            let _ = index::delete_note(self.db, self.vault_root, &clean);
+            let _ = std::fs::remove_file(&abs);
+            return Err(KnowledgeError::Database(err));
+        }
         self.audit(
             principal,
             "create_note",
@@ -501,7 +511,7 @@ impl<'a> KnowledgeService<'a> {
         let current_sha = file_sha256(&abs).map_err(KnowledgeError::Io)?;
         if let Some(exp) = expected_sha256 {
             if exp != current_sha {
-                let _ = crate::knowledge_sync::record_conflict(
+                if let Err(err) = crate::knowledge_sync::record_conflict(
                     self.db,
                     principal,
                     crate::knowledge_sync::RecordConflictInput {
@@ -514,7 +524,19 @@ impl<'a> KnowledgeService<'a> {
                         category: "stale_note_revision",
                         detail: Some("note content SHA-256 mismatch on update"),
                     },
-                );
+                ) {
+                    self.audit(
+                        principal,
+                        "update_note",
+                        Some(&clean),
+                        "deny",
+                        "conflict_record_failed",
+                        Some(&err),
+                    );
+                    return Err(KnowledgeError::Database(format!(
+                        "conflict detected on \"{clean}\" (expected {exp}, actual {current_sha}) and failed to persist conflict record: {err}"
+                    )));
+                }
                 self.audit(
                     principal,
                     "update_note",
@@ -530,18 +552,25 @@ impl<'a> KnowledgeService<'a> {
                 });
             }
         }
+        let prev_bytes = std::fs::read(&abs).map_err(|e| KnowledgeError::Io(e.to_string()))?;
         trash::save_trash_copy(self.vault_root, &clean, &abs).map_err(KnowledgeError::Io)?;
         atomic_write_bytes(&abs, content.as_bytes()).map_err(KnowledgeError::Io)?;
-        index::index_single_note(self.db, self.vault_root, &clean, None)
-            .map_err(KnowledgeError::Database)?;
-        index::flush_deferred_links(self.db).map_err(KnowledgeError::Database)?;
         let new_sha = workspace_core::sha256_bytes(content.as_bytes());
+        if let Err(err) = index::index_single_note(self.db, self.vault_root, &clean, None) {
+            let _ = atomic_write_bytes(&abs, &prev_bytes);
+            return Err(KnowledgeError::Database(err));
+        }
+        if let Err(err) = index::flush_deferred_links(self.db) {
+            let _ = atomic_write_bytes(&abs, &prev_bytes);
+            let _ = index::index_single_note(self.db, self.vault_root, &clean, None);
+            return Err(KnowledgeError::Database(err));
+        }
         let doc_id = index::get_note_meta(self.db, &clean)
             .ok()
             .flatten()
             .map(|m| m.id);
         let entity_id = doc_id.as_deref().unwrap_or(&clean);
-        crate::knowledge_sync::append_change(
+        if let Err(err) = crate::knowledge_sync::append_change(
             self.db,
             principal,
             crate::knowledge_sync::AppendChangeInput {
@@ -555,8 +584,12 @@ impl<'a> KnowledgeService<'a> {
                 source_ref: None,
                 summary: Some(&format!("Updated note {clean}")),
             },
-        )
-        .map_err(KnowledgeError::Database)?;
+        ) {
+            // Restore original file bytes and re-index previous content on ledger failure.
+            let _ = atomic_write_bytes(&abs, &prev_bytes);
+            let _ = index::index_single_note(self.db, self.vault_root, &clean, None);
+            return Err(KnowledgeError::Database(err));
+        }
         self.audit(
             principal,
             "update_note",
@@ -923,5 +956,85 @@ mod tests {
         assert!(api.read_note(&desktop, "../etc/passwd").is_err());
         assert!(api.read_note(&desktop, ".context/config.json").is_err());
         assert!(api.create_note(&desktop, "attachments/x.md", "no").is_err());
+    }
+
+    #[test]
+    fn ledger_and_conflict_persistence_failures_roll_back_and_propagate() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let desktop = AgentPrincipal::desktop("d1");
+        crate::knowledge_sync::ensure_sync_tables(&db).unwrap();
+
+        // Inject ledger failure via SQLite trigger.
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_change_insert BEFORE INSERT ON knowledge_change_log
+                 BEGIN SELECT RAISE(ABORT, 'injected ledger failure'); END;",
+            )
+            .unwrap();
+
+        // create_note MUST fail, remove the created file, and leave no index row.
+        {
+            let mut api = KnowledgeService::new(&mut db, tmp.path());
+            let err = api.create_note(&desktop, "Projects/ghost.md", "# Ghost");
+            assert!(matches!(err, Err(KnowledgeError::Database(_))));
+        }
+        assert!(!tmp.path().join("Projects/ghost.md").exists());
+        assert!(index::get_note_meta(&db, "Projects/ghost.md")
+            .unwrap()
+            .is_none());
+
+        // Drop trigger, create real note, then re-inject ledger failure for update_note.
+        db.conn()
+            .execute_batch("DROP TRIGGER fail_change_insert;")
+            .unwrap();
+        let created = {
+            let mut api = KnowledgeService::new(&mut db, tmp.path());
+            api.create_note(&desktop, "Projects/real.md", "# Original")
+                .unwrap()
+        };
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_change_insert BEFORE INSERT ON knowledge_change_log
+                 BEGIN SELECT RAISE(ABORT, 'injected ledger failure'); END;",
+            )
+            .unwrap();
+
+        // update_note MUST fail AND restore the original file bytes.
+        {
+            let mut api = KnowledgeService::new(&mut db, tmp.path());
+            let err = api.update_note(
+                &desktop,
+                "Projects/real.md",
+                "# Corrupted",
+                Some(&created.sha256),
+            );
+            assert!(matches!(err, Err(KnowledgeError::Database(_))));
+        }
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("Projects/real.md")).unwrap(),
+            "# Original"
+        );
+
+        // Inject conflict persistence failure on stale update_note -> error MUST explicitly propagate.
+        db.conn()
+            .execute_batch(
+                "CREATE TRIGGER fail_conflict_insert BEFORE INSERT ON knowledge_sync_conflicts
+                 BEGIN SELECT RAISE(ABORT, 'injected conflict failure'); END;",
+            )
+            .unwrap();
+        let mut api = KnowledgeService::new(&mut db, tmp.path());
+        let err = api.update_note(&desktop, "Projects/real.md", "# Stale", Some("bad_sha"));
+        match err {
+            Err(KnowledgeError::Database(msg)) => {
+                assert!(
+                    msg.contains("failed to persist conflict record"),
+                    "unexpected msg: {msg}"
+                );
+            }
+            other => {
+                panic!("expected Database error for conflict persistence failure, got {other:?}")
+            }
+        }
     }
 }

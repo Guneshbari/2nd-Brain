@@ -559,7 +559,7 @@ pub fn update_project_status(
     )?;
     if let Some(exp) = expected_version {
         if exp != rec.version {
-            let _ = crate::knowledge_sync::record_conflict(
+            if let Err(err) = crate::knowledge_sync::record_conflict(
                 db,
                 principal,
                 crate::knowledge_sync::RecordConflictInput {
@@ -572,7 +572,12 @@ pub fn update_project_status(
                     category: "stale_project_version",
                     detail: Some("project version mismatch on status update"),
                 },
-            );
+            ) {
+                return Err(format!(
+                    "conflict on project \"{}\": expected version {exp}, found {} (and failed to persist conflict record: {err})",
+                    rec.slug, rec.version
+                ));
+            }
             return Err(format!(
                 "conflict on project \"{}\": expected version {exp}, found {}",
                 rec.slug, rec.version
@@ -982,7 +987,7 @@ pub fn update_task_status(
     )?;
     if let Some(exp) = expected_version {
         if exp != cur_version {
-            let _ = crate::knowledge_sync::record_conflict(
+            if let Err(err) = crate::knowledge_sync::record_conflict(
                 db,
                 principal,
                 crate::knowledge_sync::RecordConflictInput {
@@ -995,7 +1000,11 @@ pub fn update_task_status(
                     category: "stale_task_version",
                     detail: Some("task version mismatch on status update"),
                 },
-            );
+            ) {
+                return Err(format!(
+                    "conflict on task \"{task_id}\": expected version {exp}, found {cur_version} (and failed to persist conflict record: {err})"
+                ));
+            }
             return Err(format!(
                 "conflict on task \"{task_id}\": expected version {exp}, found {cur_version}"
             ));

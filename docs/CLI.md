@@ -34,6 +34,11 @@ cargo build --manifest-path src-tauri/Cargo.toml --bin secondbrain --release
 - `secondbrain progress record <project-id> --type <t> --summary <s> [--detail <d>]`
 - `secondbrain handoffs create <project-id> --state <s> [--completed ...] [--files ...] [--tests ...] [--unresolved ...] [--next ...]`
 - `secondbrain handoffs latest <project-id>`
+- `secondbrain sync status`
+- `secondbrain sync changes [--since <cursor>] [--limit N]`
+- `secondbrain sync conflicts [--status unresolved|resolved|dismissed|all] [--limit N]`
+- `secondbrain sync conflict <conflict-id>`
+- `secondbrain sync resolve <conflict-id> --strategy accept_canonical|reapplied|replaced|dismissed [--expected-actual-rev <rev>]`
 
 ## Exit Codes & JSON Error Schema
 
