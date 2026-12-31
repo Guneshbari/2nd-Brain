@@ -914,6 +914,117 @@ fn handle_rest(
             Err(e) => knowledge_err_response(e),
         };
     }
+    if method == "POST" && rest == "/folders" {
+        let body = match parse_body_json(req) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let rel_path = match str_field(&body, "relPath") {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        let mut svc = KnowledgeService::new(db, &shared.vault_root);
+        return match svc.create_folder(principal, rel_path) {
+            Ok(v) => HttpResponse::json(201, "Created", json!(v)),
+            Err(e) => knowledge_err_response(e),
+        };
+    }
+    if method == "POST" && rest == "/notes/move" {
+        let body = match parse_body_json(req) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let src = match str_field(&body, "srcRelPath") {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        let dst = match str_field(&body, "dstRelPath") {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        let mut svc = KnowledgeService::new(db, &shared.vault_root);
+        return match svc.move_note(principal, src, dst) {
+            Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+            Err(e) => knowledge_err_response(e),
+        };
+    }
+    if method == "POST" && rest == "/notes/rename" {
+        let body = match parse_body_json(req) {
+            Ok(v) => v,
+            Err(r) => return r,
+        };
+        let src = match str_field(&body, "srcRelPath") {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        let dst = match str_field(&body, "dstRelPath") {
+            Ok(s) => s,
+            Err(r) => return r,
+        };
+        let mut svc = KnowledgeService::new(db, &shared.vault_root);
+        return match svc.rename_note(principal, src, dst) {
+            Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+            Err(e) => knowledge_err_response(e),
+        };
+    }
+    if method == "DELETE" && rest == "/notes" {
+        let Some(path) = req.query.get("path") else {
+            return HttpResponse::error(
+                400,
+                "Bad Request",
+                "missing_param",
+                "query parameter \"path\" is required",
+            );
+        };
+        let approved = req
+            .query
+            .get("approved")
+            .map(|v| v == "true" || v == "1")
+            .unwrap_or(false);
+        let mut svc = KnowledgeService::new(db, &shared.vault_root);
+        return match svc.delete_note(principal, path, approved) {
+            Ok(()) => HttpResponse::json(200, "OK", json!({ "ok": true })),
+            Err(e) => knowledge_err_response(e),
+        };
+    }
+    if method == "GET" && rest == "/notes/metadata" {
+        let Some(path) = req.query.get("path") else {
+            return HttpResponse::error(
+                400,
+                "Bad Request",
+                "missing_param",
+                "query parameter \"path\" is required",
+            );
+        };
+        let svc = KnowledgeService::new(db, &shared.vault_root);
+        return match svc.get_note_metadata(principal, path) {
+            Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+            Err(e) => knowledge_err_response(e),
+        };
+    }
+    if method == "GET" && rest == "/notes/backlinks" {
+        let Some(path) = req.query.get("path") else {
+            return HttpResponse::error(
+                400,
+                "Bad Request",
+                "missing_param",
+                "query parameter \"path\" is required",
+            );
+        };
+        let svc = KnowledgeService::new(db, &shared.vault_root);
+        return match svc.get_backlinks(principal, path) {
+            Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+            Err(e) => knowledge_err_response(e),
+        };
+    }
+    if method == "GET" && rest == "/notes/graph" {
+        let path = req.query.get("path").map(|s| s.as_str());
+        let svc = KnowledgeService::new(db, &shared.vault_root);
+        return match svc.get_graph_context(principal, path) {
+            Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+            Err(e) => knowledge_err_response(e),
+        };
+    }
 
     // Projects
     if method == "GET" && rest == "/projects" {
@@ -951,6 +1062,12 @@ fn handle_rest(
                 pid,
                 ContextOptions::default(),
             ) {
+                Ok(v) => HttpResponse::json(200, "OK", json!(v)),
+                Err(e) => map_svc_err(e),
+            };
+        }
+        if segs.len() == 2 && segs[1] == "archive" && method == "POST" {
+            return match projects::archive_project(db, &shared.vault_root, principal, pid) {
                 Ok(v) => HttpResponse::json(200, "OK", json!(v)),
                 Err(e) => map_svc_err(e),
             };
@@ -1444,31 +1561,7 @@ fn handle_mcp_http(
 }
 
 fn mcp_tools_list() -> Value {
-    json!({
-        "tools": [
-            { "name": "secondbrain_get_capabilities", "description": "Discover Knowledge API version and security guarantees.", "inputSchema": { "type": "object", "properties": {} } },
-            { "name": "secondbrain_search_notes", "description": "Search authorized notes via FTS5.", "inputSchema": { "type": "object", "properties": { "query": { "type": "string" }, "folder": { "type": "string" }, "limit": { "type": "integer" } } } },
-            { "name": "secondbrain_read_note", "description": "Read a note and return its SHA-256 hash.", "inputSchema": { "type": "object", "properties": { "relPath": { "type": "string" } }, "required": ["relPath"] } },
-            { "name": "secondbrain_create_note", "description": "Create a note inside an authorized write folder.", "inputSchema": { "type": "object", "properties": { "relPath": { "type": "string" }, "content": { "type": "string" } }, "required": ["relPath", "content"] } },
-            { "name": "secondbrain_update_note", "description": "Update a note with SHA-256 optimistic concurrency.", "inputSchema": { "type": "object", "properties": { "relPath": { "type": "string" }, "content": { "type": "string" }, "expectedSha256": { "type": "string" } }, "required": ["relPath", "content"] } },
-            { "name": "secondbrain_append_note", "description": "Append text to an authorized note.", "inputSchema": { "type": "object", "properties": { "relPath": { "type": "string" }, "addition": { "type": "string" }, "expectedSha256": { "type": "string" } }, "required": ["relPath", "addition"] } },
-            { "name": "secondbrain_list_projects", "description": "List accessible projects.", "inputSchema": { "type": "object", "properties": {} } },
-            { "name": "secondbrain_get_project", "description": "Get project details by ID or slug.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" } }, "required": ["projectId"] } },
-            { "name": "secondbrain_get_project_context", "description": "Assemble bounded provenance-annotated project context.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" } }, "required": ["projectId"] } },
-            { "name": "secondbrain_update_project_status", "description": "Update project status with version check.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" }, "status": { "type": "string" }, "expectedVersion": { "type": "integer" } }, "required": ["projectId", "status"] } },
-            { "name": "secondbrain_list_tasks", "description": "List project tasks.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" } }, "required": ["projectId"] } },
-            { "name": "secondbrain_update_task_status", "description": "Update task status with version check.", "inputSchema": { "type": "object", "properties": { "taskId": { "type": "string" }, "status": { "type": "string" }, "expectedVersion": { "type": "integer" } }, "required": ["taskId", "status"] } },
-            { "name": "secondbrain_record_decision", "description": "Record an architectural decision.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" }, "title": { "type": "string" }, "decision": { "type": "string" }, "rationale": { "type": "string" } }, "required": ["projectId", "title", "decision"] } },
-            { "name": "secondbrain_record_progress", "description": "Append a project progress event.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" }, "eventType": { "type": "string" }, "summary": { "type": "string" } }, "required": ["projectId", "eventType", "summary"] } },
-            { "name": "secondbrain_create_session_handoff", "description": "Record a session handoff.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" }, "currentState": { "type": "string" }, "nextSteps": { "type": "array", "items": { "type": "string" } } }, "required": ["projectId", "currentState"] } },
-            { "name": "secondbrain_get_latest_handoff", "description": "Get latest session handoff for a project.", "inputSchema": { "type": "object", "properties": { "projectId": { "type": "string" } }, "required": ["projectId"] } },
-            { "name": "secondbrain_sync_status", "description": "Get synchronization high-watermark, unresolved conflicts, and agent contributions.", "inputSchema": { "type": "object", "properties": {} } },
-            { "name": "secondbrain_sync_changes", "description": "Retrieve permission-filtered incremental changes since a monotonic cursor.", "inputSchema": { "type": "object", "properties": { "since": { "type": "string" }, "limit": { "type": "integer" }, "highWatermark": { "type": "integer" }, "projectId": { "type": "string" }, "entityType": { "type": "string" }, "operation": { "type": "string" } } } },
-            { "name": "secondbrain_sync_list_conflicts", "description": "List persistent synchronization conflicts.", "inputSchema": { "type": "object", "properties": { "status": { "type": "string" }, "limit": { "type": "integer" } } } },
-            { "name": "secondbrain_sync_get_conflict", "description": "Get details for a specific synchronization conflict.", "inputSchema": { "type": "object", "properties": { "conflictId": { "type": "string" } }, "required": ["conflictId"] } },
-            { "name": "secondbrain_sync_resolve_conflict", "description": "Explicitly resolve or dismiss a conflict with write permission.", "inputSchema": { "type": "object", "properties": { "conflictId": { "type": "string" }, "strategy": { "type": "string" }, "expectedActualRev": { "type": "string" } }, "required": ["conflictId", "strategy"] } }
-        ]
-    })
+    crate::mcp_contract::canonical_tools_list()
 }
 
 fn mcp_call_tool(
@@ -1478,224 +1571,7 @@ fn mcp_call_tool(
     name: &str,
     args: &Value,
 ) -> Result<Value, String> {
-    let req_str = |k: &str| {
-        args.get(k)
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| format!("missing required argument \"{k}\""))
-    };
-    match name {
-        "secondbrain_get_capabilities" => {
-            let svc = KnowledgeService::new(db, &shared.vault_root);
-            Ok(json!(svc.get_capabilities(principal)))
-        }
-        "secondbrain_search_notes" => {
-            let svc = KnowledgeService::new(db, &shared.vault_root);
-            let q = args.get("query").and_then(|v| v.as_str()).unwrap_or("");
-            let limit = args
-                .get("limit")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize);
-            svc.search_notes(principal, q, limit)
-                .map(|v| json!(v))
-                .map_err(|e| format!("{e:?}"))
-        }
-        "secondbrain_read_note" => {
-            let svc = KnowledgeService::new(db, &shared.vault_root);
-            let rel = req_str("relPath").or_else(|_| req_str("path"))?;
-            svc.read_note(principal, rel)
-                .map(|v| json!(v))
-                .map_err(|e| format!("{e:?}"))
-        }
-        "secondbrain_create_note" => {
-            let mut svc = KnowledgeService::new(db, &shared.vault_root);
-            let rel = req_str("relPath").or_else(|_| req_str("path"))?;
-            svc.create_note(principal, rel, req_str("content")?)
-                .map(|v| json!(v))
-                .map_err(|e| format!("{e:?}"))
-        }
-        "secondbrain_update_note" => {
-            let mut svc = KnowledgeService::new(db, &shared.vault_root);
-            let rel = req_str("relPath").or_else(|_| req_str("path"))?;
-            svc.update_note(
-                principal,
-                rel,
-                req_str("content")?,
-                args.get("expectedSha256").and_then(|v| v.as_str()),
-            )
-            .map(|v| json!(v))
-            .map_err(|e| format!("{e:?}"))
-        }
-        "secondbrain_append_note" => {
-            let mut svc = KnowledgeService::new(db, &shared.vault_root);
-            let rel = req_str("relPath").or_else(|_| req_str("path"))?;
-            svc.append_note(
-                principal,
-                rel,
-                req_str("addition")?,
-                args.get("expectedSha256").and_then(|v| v.as_str()),
-            )
-            .map(|v| json!(v))
-            .map_err(|e| format!("{e:?}"))
-        }
-        "secondbrain_list_projects" => projects::list_projects(db, principal).map(|v| json!(v)),
-        "secondbrain_get_project" => {
-            projects::get_project(db, principal, req_str("projectId")?).map(|v| json!(v))
-        }
-        "secondbrain_get_project_context" => context_engine::get_project_context(
-            db,
-            &shared.vault_root,
-            principal,
-            req_str("projectId")?,
-            ContextOptions::default(),
-        )
-        .map(|v| json!(v)),
-        "secondbrain_update_project_status" => projects::update_project_status(
-            db,
-            &shared.vault_root,
-            principal,
-            req_str("projectId")?,
-            req_str("status")?,
-            args.get("expectedVersion").and_then(|v| v.as_i64()),
-        )
-        .map(|v| json!(v)),
-        "secondbrain_list_tasks" => {
-            projects::list_project_tasks(db, principal, req_str("projectId")?).map(|v| json!(v))
-        }
-        "secondbrain_update_task_status" => {
-            let task_id = req_str("taskId")?;
-            let actual_pid = projects::resolve_project_id_for_task(db, task_id)?;
-            projects::run_mutation_with_snapshot(db, &shared.vault_root, &actual_pid, || {
-                projects::update_task_status(
-                    db,
-                    principal,
-                    task_id,
-                    req_str("status")?,
-                    args.get("expectedVersion").and_then(|v| v.as_i64()),
-                )
-            })
-            .map(|()| json!({ "ok": true }))
-        }
-        "secondbrain_record_decision" => {
-            let pid = req_str("projectId")?;
-            projects::run_mutation_with_snapshot(db, &shared.vault_root, pid, || {
-                projects::record_decision(
-                    db,
-                    principal,
-                    pid,
-                    req_str("title")?,
-                    req_str("decision")?,
-                    args.get("rationale").and_then(|v| v.as_str()).unwrap_or(""),
-                    args.get("alternatives")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(""),
-                    args.get("consequences")
-                        .and_then(|v| v.as_str())
-                        .unwrap_or(""),
-                )
-            })
-            .map(|v| json!(v))
-        }
-        "secondbrain_record_progress" => {
-            let pid = req_str("projectId")?;
-            projects::run_mutation_with_snapshot(db, &shared.vault_root, pid, || {
-                projects::record_progress(
-                    db,
-                    principal,
-                    pid,
-                    req_str("eventType")?,
-                    req_str("summary")?,
-                    args.get("detail").and_then(|v| v.as_str()),
-                )
-            })
-            .map(|v| json!(v))
-        }
-        "secondbrain_create_session_handoff" => {
-            let pid = req_str("projectId")?;
-            let next_steps = args
-                .get("nextSteps")
-                .and_then(|v| v.as_array())
-                .map(|arr| {
-                    arr.iter()
-                        .filter_map(|x| x.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default();
-            let handoff = SessionHandoff {
-                id: String::new(),
-                project_id: pid.to_string(),
-                completed_work: Vec::new(),
-                current_state: req_str("currentState")?.to_string(),
-                changed_files: Vec::new(),
-                tests: String::new(),
-                unresolved_issues: Vec::new(),
-                next_steps,
-                actor: String::new(),
-                session_id: String::new(),
-                ts_ms: 0,
-            };
-            projects::run_mutation_with_snapshot(db, &shared.vault_root, pid, || {
-                projects::create_session_handoff(db, principal, pid, handoff)
-            })
-            .map(|v| json!(v))
-        }
-        "secondbrain_get_latest_handoff" => {
-            projects::get_latest_handoff(db, principal, req_str("projectId")?).map(|v| json!(v))
-        }
-        "secondbrain_sync_status" => {
-            crate::knowledge_sync::get_sync_status(db, principal).map(|v| json!(v))
-        }
-        "secondbrain_sync_changes" => {
-            let opts = crate::knowledge_sync::ChangesOptions {
-                limit: args
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize),
-                high_watermark: args.get("highWatermark").and_then(|v| v.as_i64()),
-                project_id: args
-                    .get("projectId")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                entity_type: args
-                    .get("entityType")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                operation: args
-                    .get("operation")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-            };
-            crate::knowledge_sync::get_changes_since(
-                db,
-                principal,
-                args.get("since").and_then(|v| v.as_str()),
-                opts,
-            )
-            .map(|v| json!(v))
-        }
-        "secondbrain_sync_list_conflicts" => crate::knowledge_sync::list_conflicts(
-            db,
-            principal,
-            args.get("status").and_then(|v| v.as_str()),
-            args.get("limit")
-                .and_then(|v| v.as_u64())
-                .map(|n| n as usize)
-                .unwrap_or(50),
-        )
-        .map(|v| json!(v)),
-        "secondbrain_sync_get_conflict" => {
-            crate::knowledge_sync::get_conflict(db, principal, req_str("conflictId")?)
-                .map(|v| json!(v))
-        }
-        "secondbrain_sync_resolve_conflict" => crate::knowledge_sync::resolve_conflict(
-            db,
-            principal,
-            req_str("conflictId")?,
-            req_str("strategy")?,
-            args.get("expectedActualRev").and_then(|v| v.as_str()),
-        )
-        .map(|v| json!(v)),
-        other => Err(format!("unknown tool: {other}")),
-    }
+    crate::mcp_contract::dispatch_canonical_tool(db, &shared.vault_root, principal, name, args)
 }
 
 /// Generates the OpenAPI 3.1.0 specification for `/api/v1`.
@@ -1722,23 +1598,33 @@ pub fn openapi_spec(server_url: &str) -> Value {
             "/health": { "get": { "security": [], "summary": "Liveness check" } },
             "/openapi.json": { "get": { "security": [], "summary": "OpenAPI 3.1 specification" } },
             "/workspace/context": { "get": { "summary": "Workspace summary and backend-derived task aggregates" } },
-            "/folders": { "get": { "summary": "List authorized folders" } },
+            "/folders": {
+                "get": { "summary": "List authorized folders" },
+                "post": { "summary": "Create a folder inside an authorized write scope" }
+            },
             "/tags": { "get": { "summary": "List vault tags" } },
             "/audit": { "get": { "summary": "Scoped audit history (never contains secrets)" } },
             "/notes": {
                 "get": { "summary": "List authorized notes" },
                 "post": { "summary": "Create a note inside an authorized write folder" },
-                "put": { "summary": "Update a note with optional expectedSha256 concurrency check" }
+                "put": { "summary": "Update a note with optional expectedSha256 concurrency check" },
+                "delete": { "summary": "Move a note to Trash recovery and delete it" }
             },
             "/notes/search": { "get": { "summary": "FTS5 search across authorized notes" } },
             "/notes/read": { "get": { "summary": "Read a note with content and SHA-256 hash" } },
             "/notes/append": { "post": { "summary": "Append text to an authorized note" } },
+            "/notes/move": { "post": { "summary": "Move a note within authorized write folders" } },
+            "/notes/rename": { "post": { "summary": "Rename a note within authorized write folders" } },
+            "/notes/metadata": { "get": { "summary": "Get indexed metadata for a note" } },
+            "/notes/backlinks": { "get": { "summary": "Get backlinks targeting a note" } },
+            "/notes/graph": { "get": { "summary": "Get authorized graph context for a note" } },
             "/projects": {
                 "get": { "summary": "List accessible projects" },
                 "post": { "summary": "Create a canonical project" }
             },
             "/projects/{id}": { "get": { "summary": "Get project details" } },
             "/projects/{id}/context": { "get": { "summary": "Get bounded provenance-annotated project context" } },
+            "/projects/{id}/archive": { "post": { "summary": "Archive a project (preserves history and snapshot)" } },
             "/projects/{id}/status": { "put": { "summary": "Update project status with expectedVersion" } },
             "/projects/{id}/tasks": {
                 "get": { "summary": "List project tasks" },

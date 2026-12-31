@@ -14,12 +14,12 @@ use desktop_lib::ai_runtime::AgentPrincipal;
 use desktop_lib::context_engine::{self, ContextOptions};
 use desktop_lib::db::Database;
 use desktop_lib::knowledge_api::KnowledgeService;
-use desktop_lib::projects::{self, SessionHandoff};
+use desktop_lib::projects;
 use desktop_lib::workspace_core::validate_rel_folder;
 use serde_json::{json, Value};
 use std::collections::HashSet;
 use std::io::{self, BufRead, Write};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use uuid::Uuid;
 
 struct ServerConfig {
@@ -150,244 +150,6 @@ fn parse_args(args: &[String]) -> Result<ServerConfig, String> {
     })
 }
 
-fn tool_list_json() -> Value {
-    let tools = json!([
-        {
-            "name": "secondbrain_get_capabilities",
-            "description": "Discover Knowledge API version, supported operations, and security guarantees.",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "secondbrain_search_notes",
-            "description": "Search notes across authorized vault folders using FTS5.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "query": { "type": "string" },
-                    "limit": { "type": "integer" }
-                },
-                "required": ["query"]
-            }
-        },
-        {
-            "name": "secondbrain_read_note",
-            "description": "Read a note and return its content, doc_id, and SHA-256 hash.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "path": { "type": "string" } },
-                "required": ["path"]
-            }
-        },
-        {
-            "name": "secondbrain_create_note",
-            "description": "Create a new Markdown note (requires scoped write grant).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "content": { "type": "string" }
-                },
-                "required": ["path", "content"]
-            }
-        },
-        {
-            "name": "secondbrain_update_note",
-            "description": "Update an existing note with optional optimistic-concurrency SHA-256 check.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "content": { "type": "string" },
-                    "expectedSha256": { "type": "string" }
-                },
-                "required": ["path", "content"]
-            }
-        },
-        {
-            "name": "secondbrain_append_note",
-            "description": "Safely append text to an existing note.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": { "type": "string" },
-                    "text": { "type": "string" },
-                    "expectedSha256": { "type": "string" }
-                },
-                "required": ["path", "text"]
-            }
-        },
-        {
-            "name": "secondbrain_list_projects",
-            "description": "List structured projects accessible to this agent.",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "secondbrain_get_project",
-            "description": "Fetch a project record by ID or slug.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "projectId": { "type": "string" } },
-                "required": ["projectId"]
-            }
-        },
-        {
-            "name": "secondbrain_get_project_context",
-            "description": "Retrieve bounded, provenance-annotated deterministic project context.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "projectId": { "type": "string" },
-                    "mode": { "type": "string", "enum": ["summary", "detailed"] },
-                    "maxBytes": { "type": "integer" }
-                },
-                "required": ["projectId"]
-            }
-        },
-        {
-            "name": "secondbrain_update_project",
-            "description": "Update project status with optional optimistic concurrency version.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "projectId": { "type": "string" },
-                    "status": { "type": "string" },
-                    "expectedVersion": { "type": "integer" }
-                },
-                "required": ["projectId", "status"]
-            }
-        },
-        {
-            "name": "secondbrain_list_tasks",
-            "description": "List tasks for a project.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "projectId": { "type": "string" } },
-                "required": ["projectId"]
-            }
-        },
-        {
-            "name": "secondbrain_update_task",
-            "description": "Update task status (open, in_progress, blocked, done).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "taskId": { "type": "string" },
-                    "status": { "type": "string" },
-                    "expectedVersion": { "type": "integer" }
-                },
-                "required": ["taskId", "status"]
-            }
-        },
-        {
-            "name": "secondbrain_record_decision",
-            "description": "Record an architecture or technical decision for a project.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "projectId": { "type": "string" },
-                    "title": { "type": "string" },
-                    "decision": { "type": "string" },
-                    "rationale": { "type": "string" },
-                    "alternatives": { "type": "string" },
-                    "consequences": { "type": "string" }
-                },
-                "required": ["projectId", "title", "decision", "rationale"]
-            }
-        },
-        {
-            "name": "secondbrain_record_progress",
-            "description": "Append a progress event to a project's history.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "projectId": { "type": "string" },
-                    "eventType": { "type": "string" },
-                    "summary": { "type": "string" },
-                    "detail": { "type": "string" }
-                },
-                "required": ["projectId", "eventType", "summary"]
-            }
-        },
-        {
-            "name": "secondbrain_create_handoff",
-            "description": "Persist a structured session handoff for the next external agent.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "projectId": { "type": "string" },
-                    "currentState": { "type": "string" },
-                    "completedWork": { "type": "array", "items": { "type": "string" } },
-                    "changedFiles": { "type": "array", "items": { "type": "string" } },
-                    "tests": { "type": "string" },
-                    "unresolvedIssues": { "type": "array", "items": { "type": "string" } },
-                    "nextSteps": { "type": "array", "items": { "type": "string" } }
-                },
-                "required": ["projectId", "currentState"]
-            }
-        },
-        {
-            "name": "secondbrain_get_latest_handoff",
-            "description": "Fetch the most recent session handoff for a project.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "projectId": { "type": "string" } },
-                "required": ["projectId"]
-            }
-        },
-        {
-            "name": "secondbrain_sync_status",
-            "description": "Get synchronization high-watermark, unresolved conflicts, and agent contributions.",
-            "inputSchema": { "type": "object", "properties": {} }
-        },
-        {
-            "name": "secondbrain_sync_changes",
-            "description": "Retrieve permission-filtered incremental changes since a monotonic cursor.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "since": { "type": "string" },
-                    "limit": { "type": "integer" },
-                    "highWatermark": { "type": "integer" },
-                    "projectId": { "type": "string" },
-                    "entityType": { "type": "string" },
-                    "operation": { "type": "string" }
-                }
-            }
-        },
-        {
-            "name": "secondbrain_sync_list_conflicts",
-            "description": "List persistent synchronization conflicts.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "status": { "type": "string" }, "limit": { "type": "integer" } }
-            }
-        },
-        {
-            "name": "secondbrain_sync_get_conflict",
-            "description": "Get details for a specific synchronization conflict.",
-            "inputSchema": {
-                "type": "object",
-                "properties": { "conflictId": { "type": "string" } },
-                "required": ["conflictId"]
-            }
-        },
-        {
-            "name": "secondbrain_sync_resolve_conflict",
-            "description": "Explicitly resolve or dismiss a conflict with write permission.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "conflictId": { "type": "string" },
-                    "strategy": { "type": "string" },
-                    "expectedActualRev": { "type": "string" }
-                },
-                "required": ["conflictId", "strategy"]
-            }
-        }
-    ]);
-    json!({ "tools": tools })
-}
-
 fn prompts_list_json() -> Value {
     json!({
         "prompts": [
@@ -398,253 +160,6 @@ fn prompts_list_json() -> Value {
             { "name": "knowledge_maintenance", "description": "Review vault hygiene and propose non-destructive documentation updates." }
         ]
     })
-}
-
-fn get_str_arg<'a>(args: &'a Value, key: &str) -> Result<&'a str, String> {
-    args.get(key)
-        .and_then(Value::as_str)
-        .ok_or_else(|| format!("missing required string argument \"{key}\""))
-}
-
-fn get_str_vec(args: &Value, key: &str) -> Vec<String> {
-    args.get(key)
-        .and_then(Value::as_array)
-        .map(|arr| {
-            arr.iter()
-                .filter_map(|v| v.as_str().map(str::to_string))
-                .collect()
-        })
-        .unwrap_or_default()
-}
-
-fn call_tool(
-    db: &mut Database,
-    vault_root: &Path,
-    principal: &AgentPrincipal,
-    name: &str,
-    args: &Value,
-) -> Result<Value, String> {
-    let out: Value = match name {
-        "secondbrain_get_capabilities" => {
-            let api = KnowledgeService::new(db, vault_root);
-            serde_json::to_value(api.get_capabilities(principal).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?
-        }
-        "secondbrain_search_notes" => {
-            let q = get_str_arg(args, "query")?;
-            let lim = args
-                .get("limit")
-                .and_then(Value::as_u64)
-                .map(|n| n as usize);
-            let api = KnowledgeService::new(db, vault_root);
-            serde_json::to_value(
-                api.search_notes(principal, q, lim)
-                    .map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_read_note" => {
-            let p = get_str_arg(args, "path")?;
-            let api = KnowledgeService::new(db, vault_root);
-            serde_json::to_value(api.read_note(principal, p).map_err(|e| e.to_string())?)
-                .map_err(|e| e.to_string())?
-        }
-        "secondbrain_create_note" => {
-            let p = get_str_arg(args, "path")?;
-            let c = get_str_arg(args, "content")?;
-            let mut api = KnowledgeService::new(db, vault_root);
-            serde_json::to_value(
-                api.create_note(principal, p, c)
-                    .map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_update_note" => {
-            let p = get_str_arg(args, "path")?;
-            let c = get_str_arg(args, "content")?;
-            let sha = args.get("expectedSha256").and_then(Value::as_str);
-            let mut api = KnowledgeService::new(db, vault_root);
-            serde_json::to_value(
-                api.update_note(principal, p, c, sha)
-                    .map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_append_note" => {
-            let p = get_str_arg(args, "path")?;
-            let t = get_str_arg(args, "text")?;
-            let sha = args.get("expectedSha256").and_then(Value::as_str);
-            let mut api = KnowledgeService::new(db, vault_root);
-            serde_json::to_value(
-                api.append_note(principal, p, t, sha)
-                    .map_err(|e| e.to_string())?,
-            )
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_list_projects" => {
-            serde_json::to_value(projects::list_projects(db, principal)?)
-                .map_err(|e| e.to_string())?
-        }
-        "secondbrain_get_project" => {
-            let pid = get_str_arg(args, "projectId")?;
-            serde_json::to_value(projects::get_project(db, principal, pid)?)
-                .map_err(|e| e.to_string())?
-        }
-        "secondbrain_get_project_context" => {
-            let pid = get_str_arg(args, "projectId")?;
-            let opts = ContextOptions {
-                mode: args.get("mode").and_then(Value::as_str).map(str::to_string),
-                max_bytes: args
-                    .get("maxBytes")
-                    .and_then(Value::as_u64)
-                    .map(|n| n as usize),
-                ..Default::default()
-            };
-            serde_json::to_value(context_engine::get_project_context(
-                db, vault_root, principal, pid, opts,
-            )?)
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_update_project" => {
-            let pid = get_str_arg(args, "projectId")?;
-            let status = get_str_arg(args, "status")?;
-            let ver = args.get("expectedVersion").and_then(Value::as_i64);
-            serde_json::to_value(projects::update_project_status(
-                db, vault_root, principal, pid, status, ver,
-            )?)
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_list_tasks" => {
-            let pid = get_str_arg(args, "projectId")?;
-            serde_json::to_value(projects::list_project_tasks(db, principal, pid)?)
-                .map_err(|e| e.to_string())?
-        }
-        "secondbrain_update_task" => {
-            let tid = get_str_arg(args, "taskId")?;
-            let status = get_str_arg(args, "status")?;
-            let ver = args.get("expectedVersion").and_then(Value::as_i64);
-            projects::update_task_status(db, principal, tid, status, ver)?;
-            json!({ "ok": true, "taskId": tid, "status": status })
-        }
-        "secondbrain_record_decision" => {
-            let pid = get_str_arg(args, "projectId")?;
-            let title = get_str_arg(args, "title")?;
-            let dec = get_str_arg(args, "decision")?;
-            let rat = get_str_arg(args, "rationale")?;
-            let alt = args
-                .get("alternatives")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            let cons = args
-                .get("consequences")
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            serde_json::to_value(projects::record_decision(
-                db, principal, pid, title, dec, rat, alt, cons,
-            )?)
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_record_progress" => {
-            let pid = get_str_arg(args, "projectId")?;
-            let et = get_str_arg(args, "eventType")?;
-            let sum = get_str_arg(args, "summary")?;
-            let det = args.get("detail").and_then(Value::as_str);
-            serde_json::to_value(projects::record_progress(db, principal, pid, et, sum, det)?)
-                .map_err(|e| e.to_string())?
-        }
-        "secondbrain_create_handoff" => {
-            let pid = get_str_arg(args, "projectId")?;
-            let state = get_str_arg(args, "currentState")?;
-            let handoff = SessionHandoff {
-                id: String::new(),
-                project_id: String::new(),
-                completed_work: get_str_vec(args, "completedWork"),
-                current_state: state.to_string(),
-                changed_files: get_str_vec(args, "changedFiles"),
-                tests: args
-                    .get("tests")
-                    .and_then(Value::as_str)
-                    .unwrap_or("")
-                    .to_string(),
-                unresolved_issues: get_str_vec(args, "unresolvedIssues"),
-                next_steps: get_str_vec(args, "nextSteps"),
-                actor: String::new(),
-                session_id: String::new(),
-                ts_ms: 0,
-            };
-            serde_json::to_value(projects::create_session_handoff(
-                db, principal, pid, handoff,
-            )?)
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_get_latest_handoff" => {
-            let pid = get_str_arg(args, "projectId")?;
-            serde_json::to_value(projects::get_latest_handoff(db, principal, pid)?)
-                .map_err(|e| e.to_string())?
-        }
-        "secondbrain_sync_status" => {
-            serde_json::to_value(desktop_lib::knowledge_sync::get_sync_status(db, principal)?)
-                .map_err(|e| e.to_string())?
-        }
-        "secondbrain_sync_changes" => {
-            let opts = desktop_lib::knowledge_sync::ChangesOptions {
-                limit: args
-                    .get("limit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize),
-                high_watermark: args.get("highWatermark").and_then(|v| v.as_i64()),
-                project_id: args
-                    .get("projectId")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                entity_type: args
-                    .get("entityType")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-                operation: args
-                    .get("operation")
-                    .and_then(|v| v.as_str())
-                    .map(str::to_string),
-            };
-            serde_json::to_value(desktop_lib::knowledge_sync::get_changes_since(
-                db,
-                principal,
-                args.get("since").and_then(|v| v.as_str()),
-                opts,
-            )?)
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_sync_list_conflicts" => {
-            serde_json::to_value(desktop_lib::knowledge_sync::list_conflicts(
-                db,
-                principal,
-                args.get("status").and_then(|v| v.as_str()),
-                args.get("limit")
-                    .and_then(|v| v.as_u64())
-                    .map(|n| n as usize)
-                    .unwrap_or(50),
-            )?)
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_sync_get_conflict" => {
-            let cid = get_str_arg(args, "conflictId")?;
-            serde_json::to_value(desktop_lib::knowledge_sync::get_conflict(
-                db, principal, cid,
-            )?)
-            .map_err(|e| e.to_string())?
-        }
-        "secondbrain_sync_resolve_conflict" => {
-            let cid = get_str_arg(args, "conflictId")?;
-            let strategy = get_str_arg(args, "strategy")?;
-            let exp_rev = args.get("expectedActualRev").and_then(|v| v.as_str());
-            serde_json::to_value(desktop_lib::knowledge_sync::resolve_conflict(
-                db, principal, cid, strategy, exp_rev,
-            )?)
-            .map_err(|e| e.to_string())?
-        }
-        other => return Err(format!("unknown MCP tool \"{other}\"")),
-    };
-    Ok(out)
 }
 
 fn handle_request_with_state(
@@ -694,7 +209,7 @@ fn handle_request_with_state(
             }))
         }
         "ping" => Ok(json!({})),
-        "tools/list" => Ok(tool_list_json()),
+        "tools/list" => Ok(desktop_lib::mcp_contract::canonical_tools_list()),
         "tools/call" => {
             let name = params.get("name").and_then(Value::as_str).unwrap_or("");
             let args = params.get("arguments").unwrap_or(&Value::Null);
@@ -705,7 +220,13 @@ fn handle_request_with_state(
                     "error": { "code": -32602, "message": "invalid params: tool arguments must be an object" }
                 }));
             }
-            match call_tool(db, &cfg.vault_root, &cfg.principal, name, args) {
+            match desktop_lib::mcp_contract::dispatch_canonical_tool(
+                db,
+                &cfg.vault_root,
+                &cfg.principal,
+                name,
+                args,
+            ) {
                 Ok(val) => Ok(json!({
                     "content": [{ "type": "text", "text": serde_json::to_string_pretty(&val).unwrap_or_default() }],
                     "isError": false
@@ -924,7 +445,7 @@ mod tests {
             &mut ro_init,
         )
         .unwrap();
-        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 21);
+        assert_eq!(tools["result"]["tools"].as_array().unwrap().len(), 40);
 
         let prompts = handle_request_with_state(
             &mut db,

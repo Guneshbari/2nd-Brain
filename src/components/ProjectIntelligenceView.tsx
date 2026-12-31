@@ -174,6 +174,7 @@ export const ProjectIntelligenceView: React.FC = () => {
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [detail, setDetail] = useState<ProjectContextResponse | null>(null);
   const [detailTab, setDetailTab] = useState<DetailTab>("overview");
+  const [confirmArchive, setConfirmArchive] = useState(false);
   const [statusFilter, setStatusFilter] = useState<string>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [timelineFilter, setTimelineFilter] = useState<TimelineFilter>("all");
@@ -739,20 +740,55 @@ export const ProjectIntelligenceView: React.FC = () => {
                     {detail.projectIdentity.folderPath} · updated by {detail.projectIdentity.updatedBy}
                   </div>
                 </div>
-                <select
-                  className="sb-input"
-                  style={{ width: 150 }}
-                  aria-label="Project status"
-                  value={detail.projectIdentity.status}
-                  onChange={(e) => void handleUpdateProjectStatus(e.target.value)}
-                >
-                  <option value="planned">planned</option>
-                  <option value="active">active</option>
-                  <option value="blocked">blocked</option>
-                  <option value="paused">paused</option>
-                  <option value="completed">completed</option>
-                  <option value="archived">archived</option>
-                </select>
+                <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+                  <select
+                    className="sb-input"
+                    style={{ width: 150 }}
+                    aria-label="Project status"
+                    value={detail.projectIdentity.status}
+                    onChange={(e) => {
+                      setConfirmArchive(false);
+                      void handleUpdateProjectStatus(e.target.value);
+                    }}
+                  >
+                    <option value="planned">planned</option>
+                    <option value="active">active</option>
+                    <option value="blocked">blocked</option>
+                    <option value="paused">paused</option>
+                    <option value="completed">completed</option>
+                    <option value="archived">archived</option>
+                  </select>
+                  {detail.projectIdentity.status !== "archived" &&
+                    (confirmArchive ? (
+                      <>
+                        <button
+                          type="button"
+                          className="sb-btn sb-btn-primary"
+                          onClick={() => {
+                            setConfirmArchive(false);
+                            void handleUpdateProjectStatus("archived");
+                          }}
+                        >
+                          Confirm archive
+                        </button>
+                        <button
+                          type="button"
+                          className="sb-btn"
+                          onClick={() => setConfirmArchive(false)}
+                        >
+                          Cancel
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        className="sb-btn"
+                        onClick={() => setConfirmArchive(true)}
+                      >
+                        Archive project
+                      </button>
+                    ))}
+                </div>
               </div>
 
               <nav className="sb-pref-tabs" style={{ marginBottom: 14 }} aria-label="Project sections">

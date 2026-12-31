@@ -129,6 +129,9 @@ fn parse_global(args: &[String]) -> Result<GlobalOpts, CliError> {
             "--help" | "-h" => opts.help = true,
             "--version" | "-V" => opts.version = true,
             "--json" => opts.json = true,
+            "--approved" => opts
+                .flags
+                .push(("--approved".to_string(), "true".to_string())),
             "--vault" => {
                 if opts.vault.is_some() {
                     return Err(CliError::usage("duplicate flag \"--vault\""));
@@ -204,7 +207,12 @@ fn parse_global(args: &[String]) -> Result<GlobalOpts, CliError> {
             | "--since"
             | "--status"
             | "--strategy"
-            | "--expected-actual-rev" => {
+            | "--expected-actual-rev"
+            | "--parent"
+            | "--dst"
+            | "--name"
+            | "--description"
+            | "--priority" => {
                 i += 1;
                 let v = args
                     .get(i)
@@ -600,6 +608,192 @@ fn execute(opts: &GlobalOpts) -> Result<Value, CliError> {
                     flag_val(opts, "--expected-actual-rev"),
                 )
                 .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("folders", "list") => {
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.list_folders(&principal, flag_val(opts, "--parent"))
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("folders", "create") => {
+            let rel = p2.ok_or_else(|| CliError::usage("folders create requires <rel-path>"))?;
+            let mut api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.create_folder(&principal, rel)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("tags", "list") => {
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.list_tags(&principal)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("audit", "list") => {
+            let limit = parse_opt_usize(opts, "--limit")?.unwrap_or(50);
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.get_audit_history(&principal, limit)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "metadata") => {
+            let rel = p2.ok_or_else(|| CliError::usage("notes metadata requires <rel-path>"))?;
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.get_note_metadata(&principal, rel)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "backlinks") => {
+            let rel = p2.ok_or_else(|| CliError::usage("notes backlinks requires <rel-path>"))?;
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.get_backlinks(&principal, rel)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "graph") => {
+            let api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.get_graph_context(&principal, p2)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "move") => {
+            let src = p2.ok_or_else(|| CliError::usage("notes move requires <src-rel-path>"))?;
+            let dst = flag_val(opts, "--dst")
+                .ok_or_else(|| CliError::usage("notes move requires --dst <dst-rel-path>"))?;
+            let mut api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.move_note(&principal, src, dst)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "rename") => {
+            let src = p2.ok_or_else(|| CliError::usage("notes rename requires <src-rel-path>"))?;
+            let dst = flag_val(opts, "--dst")
+                .ok_or_else(|| CliError::usage("notes rename requires --dst <dst-rel-path>"))?;
+            let mut api = KnowledgeService::new(&mut db, vault_root);
+            serde_json::to_value(
+                api.rename_note(&principal, src, dst)
+                    .map_err(CliError::from_knowledge)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("notes", "delete") => {
+            let rel = p2.ok_or_else(|| CliError::usage("notes delete requires <rel-path>"))?;
+            let approved = flag_val(opts, "--approved").is_some();
+            let mut api = KnowledgeService::new(&mut db, vault_root);
+            api.delete_note(&principal, rel, approved)
+                .map_err(CliError::from_knowledge)?;
+            Ok(json!({ "ok": true }))
+        }
+        ("projects", "create") => {
+            let name = flag_val(opts, "--name")
+                .ok_or_else(|| CliError::usage("projects create requires --name"))?;
+            let description = flag_val(opts, "--description").unwrap_or("");
+            serde_json::to_value(
+                projects::create_project(
+                    &mut db,
+                    vault_root,
+                    &principal,
+                    projects::CreateProjectInput {
+                        name: name.to_string(),
+                        description: description.to_string(),
+                        status: flag_val(opts, "--status").map(String::from),
+                        priority: flag_val(opts, "--priority").map(String::from),
+                        owner: None,
+                        goals: Vec::new(),
+                        repo_links: Vec::new(),
+                        stack: Vec::new(),
+                    },
+                )
+                .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("projects", "archive") => {
+            let pid =
+                p2.ok_or_else(|| CliError::usage("projects archive requires <project-id>"))?;
+            serde_json::to_value(
+                projects::archive_project(&mut db, vault_root, &principal, pid)
+                    .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("tasks", "create") => {
+            let pid = p2.ok_or_else(|| CliError::usage("tasks create requires <project-id>"))?;
+            let title = flag_val(opts, "--title")
+                .ok_or_else(|| CliError::usage("tasks create requires --title"))?;
+            serde_json::to_value(
+                projects::run_mutation_with_snapshot(&db, vault_root, pid, || {
+                    projects::create_task(
+                        &db,
+                        &principal,
+                        pid,
+                        title,
+                        flag_val(opts, "--description").unwrap_or(""),
+                        None,
+                        flag_val(opts, "--priority"),
+                    )
+                })
+                .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("milestones", "list") => {
+            let pid = p2.ok_or_else(|| CliError::usage("milestones list requires <project-id>"))?;
+            serde_json::to_value(
+                projects::list_milestones(&db, &principal, pid).map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("milestones", "create") => {
+            let pid =
+                p2.ok_or_else(|| CliError::usage("milestones create requires <project-id>"))?;
+            let title = flag_val(opts, "--title")
+                .ok_or_else(|| CliError::usage("milestones create requires --title"))?;
+            serde_json::to_value(
+                projects::run_mutation_with_snapshot(&db, vault_root, pid, || {
+                    projects::create_milestone(
+                        &db,
+                        &principal,
+                        pid,
+                        title,
+                        None,
+                        flag_val(opts, "--description").unwrap_or(""),
+                    )
+                })
+                .map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("decisions", "list") => {
+            let pid = p2.ok_or_else(|| CliError::usage("decisions list requires <project-id>"))?;
+            serde_json::to_value(
+                projects::list_decisions(&db, &principal, pid).map_err(CliError::from_str_err)?,
+            )
+            .map_err(|e| CliError::from_str_err(e.to_string()))
+        }
+        ("activity", "list") => {
+            let pid = p2.ok_or_else(|| CliError::usage("activity list requires <project-id>"))?;
+            let limit = parse_opt_usize(opts, "--limit")?.unwrap_or(50);
+            serde_json::to_value(
+                projects::list_project_activity(&db, &principal, pid, limit)
+                    .map_err(CliError::from_str_err)?,
             )
             .map_err(|e| CliError::from_str_err(e.to_string()))
         }

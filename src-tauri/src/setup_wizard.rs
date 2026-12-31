@@ -8,7 +8,6 @@
 use crate::db::Database;
 use crate::index;
 use crate::notefile::{atomic_write_bytes, validate_rel_path};
-use crate::trash;
 use crate::workspace_core::{self, is_protected_rel, now_ms};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
@@ -624,6 +623,18 @@ pub fn apply_setup_plan(
         index::upsert_folder_chain(db, rel_dir)?;
     }
 
+    let setup_principal = crate::ai_runtime::AgentPrincipal {
+        agent_id: "setup".to_string(),
+        display_name: "Setup Wizard".to_string(),
+        protocol: "desktop".to_string(),
+        session_id: format!("setup-{}", now_ms()),
+        permission_mode: crate::workspace_core::PermissionMode::Maintenance,
+        allowed_folders: Vec::new(),
+        read_folders: Vec::new(),
+        write_folders: Vec::new(),
+        allowed_operations: Vec::new(),
+    };
+
     for file in &plan.files {
         if is_protected_rel(&file.rel_path) {
             skipped_files.push(file.rel_path.clone());
@@ -634,22 +645,23 @@ pub fn apply_setup_plan(
             skipped_files.push(file.rel_path.clone());
             continue;
         }
-        if abs.exists() && overwrite_existing {
-            let _ = trash::save_trash_copy(vault_root, &file.rel_path, &abs)?;
+        let was_existing = abs.exists();
+        let outcome = crate::knowledge_sync::write_vault_file_and_record(
+            db,
+            vault_root,
+            &setup_principal,
+            &file.rel_path,
+            file.content.as_bytes(),
+            true,
+            &format!("Setup applied {}", file.rel_path),
+        )?;
+        if was_existing && outcome.operation == "update" {
             updated_files.push(file.rel_path.clone());
         } else {
             created_files.push(file.rel_path.clone());
         }
-        if let Some((parent, _)) = file.rel_path.rsplit_once('/') {
-            index::upsert_folder_chain(db, parent)?;
-        }
-        atomic_write_bytes(&abs, file.content.as_bytes())?;
-        if file.rel_path.to_ascii_lowercase().ends_with(".md") {
-            index::index_single_note(db, vault_root, &file.rel_path, None)?;
-        }
     }
 
-    index::flush_deferred_links(db)?;
     state.completed = true;
     save_setup_state(vault_root, state)?;
 

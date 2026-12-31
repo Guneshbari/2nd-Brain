@@ -12,6 +12,7 @@ pub mod index;
 pub mod keychain;
 pub mod knowledge_api;
 pub mod knowledge_sync;
+pub mod mcp_contract;
 pub mod nav_guard;
 pub mod note_id_sync;
 pub mod notefile;

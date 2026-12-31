@@ -13,9 +13,7 @@
 //! - F10: Claude 5 Rule Rewriting
 
 use crate::db::Database;
-use crate::index;
-use crate::notefile::{atomic_write_bytes, validate_rel_path};
-use crate::trash;
+use crate::notefile::validate_rel_path;
 use crate::workspace_core::{
     self, check_read_permission, ensure_workspace_tables, file_sha256, is_protected_rel, now_ms,
     sha256_bytes, PermissionMode,
@@ -1054,10 +1052,26 @@ pub fn apply_optimizer_fix(
             "conflict: \"{rel_path}\" changed on disk since the audit ran"
         ));
     }
-    let _ = trash::save_trash_copy(vault_root, rel_path, &abs)?;
-    atomic_write_bytes(&abs, new_content.as_bytes())?;
-    index::index_single_note(db, vault_root, rel_path, None)?;
-    index::flush_deferred_links(db)?;
+    let optimizer_principal = crate::ai_runtime::AgentPrincipal {
+        agent_id: "optimizer".to_string(),
+        display_name: "Optimizer".to_string(),
+        protocol: "desktop".to_string(),
+        session_id: format!("optimizer-{}", now_ms()),
+        permission_mode: crate::workspace_core::PermissionMode::Maintenance,
+        allowed_folders: Vec::new(),
+        read_folders: Vec::new(),
+        write_folders: Vec::new(),
+        allowed_operations: Vec::new(),
+    };
+    crate::knowledge_sync::write_vault_file_and_record(
+        db,
+        vault_root,
+        &optimizer_principal,
+        rel_path,
+        new_content.as_bytes(),
+        true,
+        &format!("Optimizer fix ({framework}): {summary}"),
+    )?;
 
     workspace_core::log_audit(
         db,
@@ -1198,7 +1212,9 @@ mod tests {
         .unwrap();
         let updated = std::fs::read_to_string(tmp.path().join("bad.md")).unwrap();
         assert!(!updated.contains("%%secret note%%"));
-        assert!(!trash::list_trash_copies(tmp.path()).unwrap().is_empty());
+        assert!(!crate::trash::list_trash_copies(tmp.path())
+            .unwrap()
+            .is_empty());
 
         let runs = list_optimizer_runs(&db_mut, 5).unwrap();
         assert_eq!(runs.len(), 1);

@@ -28,16 +28,22 @@ EXPECTED_OPENAPI_PATHS = {
     "/health": {"get"},
     "/openapi.json": {"get"},
     "/workspace/context": {"get"},
-    "/folders": {"get"},
+    "/folders": {"get", "post"},
     "/tags": {"get"},
     "/audit": {"get"},
-    "/notes": {"get", "post", "put"},
+    "/notes": {"get", "post", "put", "delete"},
     "/notes/search": {"get"},
     "/notes/read": {"get"},
     "/notes/append": {"post"},
+    "/notes/move": {"post"},
+    "/notes/rename": {"post"},
+    "/notes/metadata": {"get"},
+    "/notes/backlinks": {"get"},
+    "/notes/graph": {"get"},
     "/projects": {"get", "post"},
     "/projects/{id}": {"get"},
     "/projects/{id}/context": {"get"},
+    "/projects/{id}/archive": {"post"},
     "/projects/{id}/status": {"put"},
     "/projects/{id}/tasks": {"get", "post"},
     "/projects/{id}/tasks/{taskId}/status": {"put"},
@@ -138,7 +144,7 @@ def validate_stdio_mcp(mcp_bin: str) -> None:
             tools_resp = rpc(2, "tools/list")
             assert tools_resp and "result" in tools_resp, f"tools/list failed: {tools_resp}"
             tools = tools_resp["result"]["tools"]
-            assert_eq(len(tools), 21, "stdio MCP tool count")
+            assert_eq(len(tools), 40, "stdio MCP tool count")
             tool_names = {t["name"] for t in tools}
             assert "secondbrain_create_note" in tool_names
             assert "secondbrain_sync_changes" in tool_names
@@ -417,7 +423,7 @@ def validate_rest_and_http_mcp(base_url: str, token: str) -> None:
         payload={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
     )
     assert_eq(st, 200, "POST /mcp tools/list")
-    assert_eq(len(tlist["result"]["tools"]), 21, "HTTP MCP tool count")
+    assert_eq(len(tlist["result"]["tools"]), 40, "HTTP MCP tool count")
 
     # Test DELETE session and verify reuse fails with 404
     st, _, _ = http_json(f"{base}/mcp", method="DELETE", headers=mcp_hdrs)

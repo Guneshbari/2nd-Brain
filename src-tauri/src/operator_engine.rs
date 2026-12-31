@@ -7,8 +7,6 @@
 //! - `knowledge_maintenance`: Knowledge Maintenance -> runs the 10-framework Optimizer audit & writes report.
 
 use crate::db::Database;
-use crate::index;
-use crate::notefile::{atomic_write_bytes, validate_rel_path};
 use crate::optimizer;
 use crate::workspace_core::{
     self, check_read_permission, check_write_permission, ensure_workspace_tables, is_protected_rel,
@@ -984,13 +982,29 @@ pub fn run_operator_now(
             if op.max_writes > 0 {
                 match check_write_permission(perm, &op.allowed_folders, &rel_output) {
                     Ok(()) => {
-                        let abs = validate_rel_path(vault_root, &rel_output)?;
-                        if let Some((parent, _)) = rel_output.rsplit_once('/') {
-                            index::upsert_folder_chain(db, parent)?;
-                        }
-                        atomic_write_bytes(&abs, markdown_body.as_bytes())?;
-                        index::index_single_note(db, vault_root, &rel_output, None)?;
-                        index::flush_deferred_links(db)?;
+                        let operator_principal = crate::ai_runtime::AgentPrincipal {
+                            agent_id: format!("operator:{}", op.id),
+                            display_name: op.name.clone(),
+                            protocol: "operator".to_string(),
+                            session_id: format!("op-{}-{}", op.id, now_ms()),
+                            permission_mode: perm,
+                            allowed_folders: op.allowed_folders.clone(),
+                            read_folders: op.allowed_folders.clone(),
+                            write_folders: op.allowed_folders.clone(),
+                            allowed_operations: Vec::new(),
+                        };
+                        crate::knowledge_sync::write_vault_file_and_record(
+                            db,
+                            vault_root,
+                            &operator_principal,
+                            &rel_output,
+                            markdown_body.as_bytes(),
+                            true,
+                            &format!(
+                                "Operator \"{}\" ({}) wrote {rel_output}",
+                                op.name, op.workflow
+                            ),
+                        )?;
                         writes_used = 1;
                         output_path = Some(rel_output.clone());
                     }

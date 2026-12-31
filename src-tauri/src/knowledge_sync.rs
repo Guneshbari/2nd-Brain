@@ -14,11 +14,13 @@
 use crate::ai_runtime::AgentPrincipal;
 use crate::db::Database;
 use crate::workspace_core::{
-    check_read_permission, check_write_permission, classify_actor, log_audit, now_ms,
+    check_read_permission, check_write_permission, classify_actor, is_protected_rel, log_audit,
+    now_ms,
 };
 use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::path::Path;
 use uuid::Uuid;
 
 pub const SYNC_VERSION: u32 = 1;
@@ -739,6 +741,135 @@ pub fn get_sync_status(
     })
 }
 
+/// Outcome returned by the shared `write_vault_file_and_record` mutation boundary.
+#[derive(Debug, Clone)]
+pub struct VaultWriteOutcome {
+    pub rel_path: String,
+    pub operation: &'static str,
+    pub prev_sha256: Option<String>,
+    pub new_sha256: String,
+}
+
+/// Shared, rollback-safe mutation boundary for internal subsystems (Setup, Optimizer, Operators).
+///
+/// Guarantees every successful vault file mutation:
+/// 1. Validates protected/traversal paths.
+/// 2. Preserves Trash recovery copies when overwriting existing files.
+/// 3. Updates folder chains and SQLite index for Markdown notes.
+/// 4. Emits exactly one `knowledge_change_log` event with actor/transport attribution.
+/// 5. Rolls back disk and index (logging secondary rollback failures) on index or ledger failure.
+pub fn write_vault_file_and_record(
+    db: &mut Database,
+    vault_root: &Path,
+    principal: &AgentPrincipal,
+    rel_path: &str,
+    bytes: &[u8],
+    save_trash_on_overwrite: bool,
+    summary: &str,
+) -> Result<VaultWriteOutcome, String> {
+    if is_protected_rel(rel_path) {
+        return Err(format!("refusing to modify protected path: {rel_path}"));
+    }
+    let abs = crate::notefile::validate_rel_path(vault_root, rel_path)?;
+    let existed = abs.is_file();
+    let prev_bytes = if existed {
+        Some(std::fs::read(&abs).map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    let prev_sha = prev_bytes
+        .as_deref()
+        .map(crate::workspace_core::sha256_bytes);
+    let new_sha = crate::workspace_core::sha256_bytes(bytes);
+
+    if existed && save_trash_on_overwrite {
+        let _ = crate::trash::save_trash_copy(vault_root, rel_path, &abs)?;
+    }
+    if let Some((parent, _)) = rel_path.rsplit_once('/') {
+        crate::index::upsert_folder_chain(db, parent)?;
+    }
+    crate::notefile::atomic_write_bytes(&abs, bytes)?;
+
+    let is_md = rel_path.to_ascii_lowercase().ends_with(".md");
+    let rollback = |db: &mut Database, reason: &str| -> String {
+        let mut rb_errs = Vec::new();
+        if let Some(ref orig) = prev_bytes {
+            if let Err(e) = crate::notefile::atomic_write_bytes(&abs, orig) {
+                rb_errs.push(format!("restore_file: {e}"));
+            }
+            if is_md {
+                if let Err(e) = crate::index::index_single_note(db, vault_root, rel_path, None) {
+                    rb_errs.push(format!("index::index_single_note: {e}"));
+                }
+            }
+        } else {
+            if is_md {
+                if let Err(e) = crate::index::delete_note(db, vault_root, rel_path) {
+                    rb_errs.push(format!("index::delete_note: {e}"));
+                }
+            }
+            if abs.exists() {
+                if let Err(e) = std::fs::remove_file(&abs) {
+                    rb_errs.push(format!("remove_file: {e}"));
+                }
+            }
+        }
+        if rb_errs.is_empty() {
+            reason.to_string()
+        } else {
+            let detail = rb_errs.join("; ");
+            log::error!("[knowledge_sync] rollback failed for \"{rel_path}\": {detail}");
+            format!("{reason}; rollback failed ({detail})")
+        }
+    };
+
+    if is_md {
+        if let Err(err) = crate::index::index_single_note(db, vault_root, rel_path, None) {
+            return Err(rollback(db, &err));
+        }
+        if let Err(err) = crate::index::flush_deferred_links(db) {
+            return Err(rollback(db, &err));
+        }
+    }
+
+    let doc_id = if is_md {
+        crate::index::get_note_meta(db, rel_path)
+            .ok()
+            .flatten()
+            .map(|m| m.id)
+    } else {
+        None
+    };
+    let entity_type = if is_md { "note" } else { "file" };
+    let entity_id = doc_id.as_deref().unwrap_or(rel_path);
+    let operation = if existed { "update" } else { "create" };
+
+    if let Err(err) = append_change(
+        db,
+        principal,
+        AppendChangeInput {
+            entity_type,
+            entity_id,
+            operation,
+            rel_path: Some(rel_path),
+            project_id: None,
+            prev_rev: prev_sha.as_deref(),
+            new_rev: Some(&new_sha),
+            source_ref: None,
+            summary: Some(summary),
+        },
+    ) {
+        return Err(rollback(db, &err));
+    }
+
+    Ok(VaultWriteOutcome {
+        rel_path: rel_path.to_string(),
+        operation,
+        prev_sha256: prev_sha,
+        new_sha256: new_sha,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -949,5 +1080,90 @@ mod tests {
         let st = get_sync_status(&db, &rw).unwrap();
         assert_eq!(st.unresolved_conflicts, 0);
         assert_eq!(st.accessible_changes, 1);
+    }
+
+    #[test]
+    fn setup_optimizer_and_operator_mutations_emit_sync_ledger_events() {
+        let tmp = TempDir::new().unwrap();
+        let mut db = Database::open_vault(tmp.path()).unwrap();
+        let reader = AgentPrincipal::desktop("reader-612b");
+
+        // 1. Setup applies a plan -> emits change events with actor "desktop:setup".
+        let setup_state = crate::setup_wizard::SetupState::default();
+        let setup_res =
+            crate::setup_wizard::apply_setup_plan(&mut db, tmp.path(), setup_state, false)
+                .expect("setup apply failed");
+        assert!(!setup_res.created_files.is_empty());
+
+        // 2. Optimizer applies a fix to CLAUDE.md -> emits update event with actor "desktop:optimizer".
+        let target = "CLAUDE.md";
+        let orig_bytes = std::fs::read(tmp.path().join(target)).unwrap();
+        let orig_sha = crate::workspace_core::sha256_bytes(&orig_bytes);
+        let updated_text = format!(
+            "{}\n\n## Optimizer Note\nChecked.\n",
+            String::from_utf8_lossy(&orig_bytes)
+        );
+        crate::optimizer::apply_optimizer_fix(
+            &mut db,
+            tmp.path(),
+            target,
+            &orig_sha,
+            &updated_text,
+            "hygiene",
+            "Append verified section",
+        )
+        .expect("optimizer fix failed");
+
+        // 3. Operator writes a daily briefing -> emits change event with actor "operator:<id>".
+        std::fs::create_dir_all(tmp.path().join("Daily")).unwrap();
+        std::fs::write(tmp.path().join("Daily/todo.md"), "- [ ] Verify ledger\n").unwrap();
+        let op = crate::operator_engine::create_operator(
+            &db,
+            tmp.path(),
+            crate::operator_engine::OperatorInput {
+                name: "Sync Brief".into(),
+                workflow: "daily_briefing".into(),
+                objective: "Write briefing".into(),
+                instructions: String::new(),
+                permission_mode: "read_write_scoped".into(),
+                allowed_folders: vec!["Daily".into()],
+                output_folder: "Daily".into(),
+                cadence: "daily".into(),
+                cron_expr: None,
+                enabled: true,
+                max_reads: 20,
+                max_writes: 1,
+                max_housekeeping: 5,
+            },
+        )
+        .expect("create operator failed");
+        let run = crate::operator_engine::run_operator_now(&mut db, tmp.path(), &op.id)
+            .expect("operator run failed");
+        assert_eq!(run.writes_used, 1);
+
+        // Verify ALL three subsystems are observable via incremental sync cursor.
+        let page = get_changes_since(
+            &db,
+            &reader,
+            None,
+            ChangesOptions {
+                limit: Some(50),
+                ..ChangesOptions::default()
+            },
+        )
+        .unwrap();
+        let actors: Vec<&str> = page.changes.iter().map(|c| c.actor.as_str()).collect();
+        assert!(
+            actors.contains(&"desktop:setup"),
+            "expected desktop:setup event in ledger, got: {actors:?}"
+        );
+        assert!(
+            actors.contains(&"desktop:optimizer"),
+            "expected desktop:optimizer event in ledger, got: {actors:?}"
+        );
+        assert!(
+            actors.iter().any(|a| a.starts_with("operator:operator:")),
+            "expected operator event in ledger, got: {actors:?}"
+        );
     }
 }
