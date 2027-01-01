@@ -102,12 +102,17 @@ function formatBytes(bytes: number | undefined): string {
 
 import {
   ACCENT_PRESETS,
+  addCustomFontFromFile,
   EDITOR_FONT_MAX,
   EDITOR_FONT_MIN,
   EDITOR_FONT_OPTIONS,
+  loadCustomFonts,
+  removeCustomFont,
+  resolveFontStack,
   UI_FONT_MAX,
   UI_FONT_MIN,
   UI_FONT_OPTIONS,
+  type CustomFontEntry,
   type EditorFontId,
   type FontScaleId,
   type UiFontId,
@@ -222,12 +227,43 @@ const ThemeModeSelector: React.FC<{
 
 const ThemeCustomizer: React.FC = () => {
   const { themeMode, setThemeMode, themePrefs, setThemePrefs, resetThemePrefs } = useAppState();
-  const uiFontObj =
-    UI_FONT_OPTIONS.find((f) => f.id === themePrefs.uiFont) ?? UI_FONT_OPTIONS[1];
-  const editorFontObj =
-    EDITOR_FONT_OPTIONS.find((f) => f.id === themePrefs.editorFont) ?? EDITOR_FONT_OPTIONS[0];
+  const [customFonts, setCustomFonts] = useState<CustomFontEntry[]>(() => loadCustomFonts());
+  const [fontError, setFontError] = useState<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement | null>(null);
+
+  const uiStack = resolveFontStack(themePrefs.uiFont, "ui", customFonts);
+  const editorStack =
+    themePrefs.editorFont === "sans"
+      ? uiStack
+      : resolveFontStack(themePrefs.editorFont, "editor", customFonts);
   const fontScaleFor = (px: number): FontScaleId =>
     px <= 14 ? "compact" : px >= 18 ? "large" : "comfortable";
+
+  const handleUploadFont = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    setFontError(null);
+    try {
+      const added = await addCustomFontFromFile(file);
+      setCustomFonts(loadCustomFonts());
+      setThemePrefs({ ...themePrefs, editorFont: added.id });
+    } catch (err) {
+      setFontError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleRemoveFont = (id: string) => {
+    const next = removeCustomFont(id);
+    setCustomFonts(next);
+    if (themePrefs.uiFont === id || themePrefs.editorFont === id) {
+      setThemePrefs({
+        ...themePrefs,
+        uiFont: themePrefs.uiFont === id ? "system" : themePrefs.uiFont,
+        editorFont: themePrefs.editorFont === id ? "sans" : themePrefs.editorFont,
+      });
+    }
+  };
 
   return (
     <div className="sb-settings-stack" style={{ gap: 22 }}>
@@ -336,53 +372,139 @@ const ThemeCustomizer: React.FC = () => {
       </div>
 
       <div>
-        <span className="sb-field-label">Interface font</span>
-        <div className="sb-font-picker-grid" role="group" aria-label="Interface font family">
-          {UI_FONT_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              className={`sb-font-option${themePrefs.uiFont === opt.id ? " active" : ""}`}
-              style={{ fontFamily: opt.stack }}
-              aria-pressed={themePrefs.uiFont === opt.id}
-              onClick={() => setThemePrefs({ ...themePrefs, uiFont: opt.id as UiFontId })}
-            >
-              <span>{opt.label}</span>
-              <span className="sb-font-option-sample">Aa Bb 123</span>
-            </button>
-          ))}
+        <label className="sb-field-label" htmlFor="sb-ui-font-select">
+          Interface font
+        </label>
+        <select
+          id="sb-ui-font-select"
+          className="sb-font-select"
+          aria-label="Interface font family"
+          value={themePrefs.uiFont}
+          onChange={(e) => setThemePrefs({ ...themePrefs, uiFont: e.target.value as UiFontId })}
+        >
+          <optgroup label="Built-in Fonts">
+            {UI_FONT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </optgroup>
+          {customFonts.length > 0 && (
+            <optgroup label="Custom Fonts">
+              {customFonts.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label} (Custom)
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+        <div
+          className="sb-font-preview-card"
+          style={{ fontFamily: uiStack, fontSize: `${themePrefs.uiFontSize}px` }}
+        >
+          <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+            <strong style={{ fontWeight: 700 }}>Sidebar · Settings · Menus</strong>
+            <span style={{ fontSize: "0.8em", opacity: 0.72 }}>{themePrefs.uiFontSize}px</span>
+          </div>
+          <div style={{ opacity: 0.8, marginTop: 4 }}>
+            Aa Bb Cc Dd Ee 0123456789 — Interface preview
+          </div>
         </div>
       </div>
 
       <div>
-        <span className="sb-field-label">Editor font</span>
-        <div className="sb-font-picker-grid" role="group" aria-label="Editor font family">
-          {EDITOR_FONT_OPTIONS.map((opt) => (
-            <button
-              key={opt.id}
-              type="button"
-              className={`sb-font-option${themePrefs.editorFont === opt.id ? " active" : ""}`}
-              style={{ fontFamily: opt.stack }}
-              aria-pressed={themePrefs.editorFont === opt.id}
-              onClick={() =>
-                setThemePrefs({ ...themePrefs, editorFont: opt.id as EditorFontId })
-              }
-            >
-              <span>{opt.label}</span>
-              <span className="sb-font-option-sample">Aa Bb 123</span>
-            </button>
-          ))}
-        </div>
-        <div
-          className="sb-font-live-preview"
-          style={{
-            fontFamily: editorFontObj.id === "sans" ? uiFontObj.stack : editorFontObj.stack,
-            fontSize: `${themePrefs.editorFontSize}px`,
-          }}
+        <label className="sb-field-label" htmlFor="sb-editor-font-select">
+          Editor font
+        </label>
+        <select
+          id="sb-editor-font-select"
+          className="sb-font-select"
+          aria-label="Editor font family"
+          value={themePrefs.editorFont}
+          onChange={(e) =>
+            setThemePrefs({ ...themePrefs, editorFont: e.target.value as EditorFontId })
+          }
         >
-          The quick brown fox jumps over the lazy dog — 2nd Brain notes ({themePrefs.editorFontSize}px)
+          <optgroup label="Built-in Fonts">
+            {EDITOR_FONT_OPTIONS.map((opt) => (
+              <option key={opt.id} value={opt.id}>
+                {opt.label}
+              </option>
+            ))}
+          </optgroup>
+          {customFonts.length > 0 && (
+            <optgroup label="Custom Fonts">
+              {customFonts.map((f) => (
+                <option key={f.id} value={f.id}>
+                  {f.label} (Custom)
+                </option>
+              ))}
+            </optgroup>
+          )}
+        </select>
+        <div
+          className="sb-font-preview-card"
+          style={{ fontFamily: editorStack, fontSize: `${themePrefs.editorFontSize}px` }}
+        >
+          <div style={{ fontWeight: 700, fontSize: "1.18em", marginBottom: 4 }}>
+            Weekly Review
+          </div>
+          <div>
+            The quick brown fox jumps over the lazy dog. Links like{" "}
+            <span style={{ color: "var(--sb-accent)", textDecoration: "underline" }}>
+              [[Welcome]]
+            </span>{" "}
+            and <code>0123456789</code> ({themePrefs.editorFontSize}px).
+          </div>
         </div>
       </div>
+
+      <div>
+        <span className="sb-field-label">External custom fonts</span>
+        <p className="sb-settings-help">
+          Load a local font file (.ttf, .otf, .woff, or .woff2) for offline use in both the interface and editor.
+        </p>
+        <input
+          ref={fileInputRef}
+          type="file"
+          accept=".ttf,.otf,.woff,.woff2"
+          style={{ display: "none" }}
+          onChange={(e) => void handleUploadFont(e)}
+        />
+        <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap" }}>
+          <button
+            type="button"
+            className="sb-btn"
+            onClick={() => fileInputRef.current?.click()}
+          >
+            <Upload size={14} /> Add custom font
+          </button>
+          {customFonts.map((f) => (
+            <span key={f.id} className="sb-custom-font-chip">
+              <span style={{ fontFamily: `"${f.family}", sans-serif` }}>{f.label}</span>
+              <button
+                type="button"
+                className="sb-icon-btn sb-icon-btn-sm"
+                aria-label={`Remove ${f.label}`}
+                title={`Remove ${f.label}`}
+                onClick={() => handleRemoveFont(f.id)}
+              >
+                <X size={11} />
+              </button>
+            </span>
+          ))}
+        </div>
+        {fontError && (
+          <div className="sb-error-banner" style={{ marginTop: 8 }}>
+            {fontError}
+          </div>
+        )}
+      </div>
+
+      <p className="sb-settings-help" style={{ margin: 0 }}>
+        Tip: Use <strong>Ctrl+=</strong> / <strong>Ctrl+-</strong> to adjust font size anytime, or <strong>Ctrl+0</strong> to reset.
+      </p>
 
       <div>
         <button type="button" className="sb-btn" onClick={resetThemePrefs}>

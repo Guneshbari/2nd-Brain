@@ -7,6 +7,9 @@ export type ShortcutActionId =
   | "search"
   | "graph"
   | "toggleTheme"
+  | "fontSizeUp"
+  | "fontSizeDown"
+  | "fontSizeReset"
   | "vaultSettings"
   | "settings"
   | "closeTab"
@@ -32,6 +35,9 @@ export const SHORTCUT_DEFS: ShortcutDef[] = [
   { id: "toggleSidebar", label: "Toggle sidebar", group: "Workspace", defaultBinding: "Ctrl+\\" },
   { id: "toggleActivity", label: "Toggle activity sidebar", group: "Workspace", defaultBinding: "Ctrl+Shift+E" },
   { id: "toggleTheme", label: "Toggle light / dark theme", group: "Workspace", defaultBinding: "Ctrl+Shift+L" },
+  { id: "fontSizeUp", label: "Increase font size", group: "Workspace", defaultBinding: "Ctrl+=" },
+  { id: "fontSizeDown", label: "Decrease font size", group: "Workspace", defaultBinding: "Ctrl+-" },
+  { id: "fontSizeReset", label: "Reset font size", group: "Workspace", defaultBinding: "Ctrl+0" },
   { id: "vaultSettings", label: "Vault settings", group: "Settings", defaultBinding: "Ctrl+," },
   { id: "settings", label: "App settings & shortcuts", group: "Settings", defaultBinding: "Ctrl+Shift+," },
 ];

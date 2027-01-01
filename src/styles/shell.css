@@ -4847,8 +4847,32 @@ body,
   flex: 1;
   min-height: 0;
   display: flex;
-  flex-direction: column;
+  flex-direction: row;
   overflow: hidden;
+}
+
+.sb-dialog-body-tabbed > .sb-pref-tabs {
+  flex: none;
+  width: 215px;
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  justify-content: flex-start;
+  flex-wrap: nowrap;
+  gap: 4px;
+  padding: 14px 12px;
+  border-right: 1px solid var(--sb-divider);
+  border-bottom: none;
+  background: var(--sb-sidebar);
+  overflow-y: auto;
+}
+
+.sb-dialog-body-tabbed > .sb-pref-tabs .sb-pref-tab {
+  width: 100%;
+  justify-content: flex-start;
+  border-radius: var(--sb-r-md);
+  height: 38px;
+  padding: 0 12px;
 }
 
 .sb-pref-tabs {
@@ -4861,6 +4885,45 @@ body,
   padding: 10px 24px;
   border-bottom: 1px solid var(--sb-divider);
   background: var(--sb-sidebar);
+}
+
+.sb-font-select {
+  width: 100%;
+  height: 38px;
+  padding: 0 12px;
+  border-radius: var(--sb-r-md);
+  border: 1px solid var(--sb-border-strong);
+  background: var(--sb-surface);
+  color: var(--sb-text);
+  font-size: var(--sb-text-sm);
+  cursor: pointer;
+}
+
+.sb-font-select:focus {
+  outline: none;
+  border-color: var(--sb-accent);
+}
+
+.sb-custom-font-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--sb-border-strong);
+  background: var(--sb-surface);
+  font-size: 12.5px;
+  color: var(--sb-text);
+}
+
+.sb-font-preview-card {
+  margin-top: 8px;
+  padding: 12px 14px;
+  border-radius: var(--sb-r-md);
+  border: 1px solid var(--sb-border);
+  background: var(--sb-surface);
+  color: var(--sb-text);
+  line-height: 1.55;
 }
 
 .sb-pref-tab {

@@ -38,6 +38,13 @@ import { ActivitySidebar } from "./components/ActivitySidebar";
 import { VaultIconBadge } from "./components/VaultIconBadge";
 import { ensureVaultIcon } from "./lib/vaultIcons";
 import { eventMatchesShortcut } from "./lib/shortcuts";
+import {
+  DEFAULT_THEME_PREFS,
+  EDITOR_FONT_MAX,
+  EDITOR_FONT_MIN,
+  UI_FONT_MAX,
+  UI_FONT_MIN,
+} from "./lib/themePrefs";
 import { ipc, TreeEntry } from "./api/ipc";
 
 const SearchView = lazy(() =>
@@ -225,6 +232,8 @@ const WorkspaceShell: React.FC = () => {
     vaultIcon,
     shortcuts,
     toggleTheme,
+    themePrefs,
+    setThemePrefs,
     setShowAccountSettings,
     setShowVaultSettings,
     statusMessage,
@@ -340,6 +349,33 @@ const WorkspaceShell: React.FC = () => {
       } else if (eventMatchesShortcut(e, shortcuts.toggleTheme)) {
         e.preventDefault();
         toggleTheme();
+      } else if (
+        eventMatchesShortcut(e, shortcuts.fontSizeUp) ||
+        (mod && !e.altKey && (e.key === "+" || e.key === "="))
+      ) {
+        e.preventDefault();
+        setThemePrefs({
+          ...themePrefs,
+          uiFontSize: Math.min(UI_FONT_MAX, themePrefs.uiFontSize + 1),
+          editorFontSize: Math.min(EDITOR_FONT_MAX, themePrefs.editorFontSize + 1),
+        });
+      } else if (
+        eventMatchesShortcut(e, shortcuts.fontSizeDown) ||
+        (mod && !e.altKey && e.key === "-")
+      ) {
+        e.preventDefault();
+        setThemePrefs({
+          ...themePrefs,
+          uiFontSize: Math.max(UI_FONT_MIN, themePrefs.uiFontSize - 1),
+          editorFontSize: Math.max(EDITOR_FONT_MIN, themePrefs.editorFontSize - 1),
+        });
+      } else if (eventMatchesShortcut(e, shortcuts.fontSizeReset)) {
+        e.preventDefault();
+        setThemePrefs({
+          ...themePrefs,
+          uiFontSize: DEFAULT_THEME_PREFS.uiFontSize,
+          editorFontSize: DEFAULT_THEME_PREFS.editorFontSize,
+        });
       } else if (eventMatchesShortcut(e, shortcuts.vaultSettings)) {
         e.preventDefault();
         setShowVaultSettings(true, "general");
@@ -380,6 +416,8 @@ const WorkspaceShell: React.FC = () => {
     setShowVaultSettings,
     shortcuts,
     sortMenuOpen,
+    setThemePrefs,
+    themePrefs,
     toggleTheme,
     vaultMenuOpen,
   ]);
