@@ -16,6 +16,104 @@ fn state_path(vault_root: &Path) -> PathBuf {
     vault_root.join(".context").join("setup-state.json")
 }
 
+fn global_profile_path() -> Option<PathBuf> {
+    crate::state::app_config_dir().map(|dir| dir.join("global-profile.json"))
+}
+
+/// Global user identity defaults captured once per app install and inherited
+/// by every newly created vault (overridable per vault in setup-state.json).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GlobalProfile {
+    pub os_mode: String,
+    pub profile: String,
+    pub name: String,
+    pub role: String,
+    pub location: String,
+    pub voice: String,
+    pub stack: String,
+    pub completed: bool,
+    pub updated_ms: i64,
+}
+
+impl Default for GlobalProfile {
+    fn default() -> Self {
+        Self {
+            os_mode: "professional".to_string(),
+            profile: "professional".to_string(),
+            name: String::new(),
+            role: String::new(),
+            location: String::new(),
+            voice: String::new(),
+            stack: String::new(),
+            completed: false,
+            updated_ms: 0,
+        }
+    }
+}
+
+impl GlobalProfile {
+    pub fn has_data(&self) -> bool {
+        self.completed
+            || !self.name.trim().is_empty()
+            || !self.role.trim().is_empty()
+            || !self.location.trim().is_empty()
+            || !self.voice.trim().is_empty()
+            || !self.stack.trim().is_empty()
+    }
+}
+
+pub fn load_global_profile() -> Result<GlobalProfile, String> {
+    let Some(p) = global_profile_path() else {
+        return Ok(GlobalProfile::default());
+    };
+    if !p.is_file() {
+        return Ok(GlobalProfile::default());
+    }
+    let raw =
+        std::fs::read_to_string(&p).map_err(|e| format!("failed to read global profile: {e}"))?;
+    serde_json::from_str(&raw).map_err(|e| format!("invalid global profile: {e}"))
+}
+
+pub fn save_global_profile(mut profile: GlobalProfile) -> Result<GlobalProfile, String> {
+    let p = global_profile_path()
+        .ok_or_else(|| "could not determine app config directory".to_string())?;
+    if profile.os_mode != "business" {
+        profile.os_mode = "professional".to_string();
+    }
+    profile.updated_ms = now_ms();
+    let json = serde_json::to_string_pretty(&profile)
+        .map_err(|e| format!("failed to serialize global profile: {e}"))?;
+    atomic_write_bytes(&p, json.as_bytes())?;
+    Ok(profile)
+}
+
+pub fn seed_state_from_global(global: &GlobalProfile) -> SetupState {
+    let mut state = SetupState {
+        os_mode: if global.os_mode == "business" {
+            "business".to_string()
+        } else {
+            "professional".to_string()
+        },
+        profile: if global.profile.trim().is_empty() {
+            "professional".to_string()
+        } else {
+            global.profile.clone()
+        },
+        step: 0,
+        completed: false,
+        updated_ms: 0,
+        answers: SetupAnswers::default(),
+        custom_folders: Vec::new(),
+    };
+    state.answers.name = global.name.clone();
+    state.answers.role = global.role.clone();
+    state.answers.location = global.location.clone();
+    state.answers.voice = global.voice.clone();
+    state.answers.stack = global.stack.clone();
+    state
+}
+
 fn today_iso() -> String {
     let secs = (now_ms() / 1000).max(0) as u64;
     // Simple civil-from-days conversion (UTC) to avoid adding chrono dependency.
@@ -138,6 +236,10 @@ pub struct SetupApplyResult {
 pub fn load_setup_state(vault_root: &Path) -> Result<SetupState, String> {
     let p = state_path(vault_root);
     if !p.is_file() {
+        let global = load_global_profile().unwrap_or_default();
+        if global.has_data() {
+            return Ok(seed_state_from_global(&global));
+        }
         return Ok(SetupState::default());
     }
     let raw =
@@ -1192,5 +1294,34 @@ mod tests {
             .files
             .iter()
             .any(|f| f.rel_path == "Departments/CLAUDE.md"));
+    }
+
+    #[test]
+    fn seed_state_from_global_inherits_identity_fields() {
+        let empty = GlobalProfile::default();
+        assert!(!empty.has_data());
+
+        let global = GlobalProfile {
+            os_mode: "business".into(),
+            profile: "business".into(),
+            name: "Gunesh".into(),
+            role: "Engineer".into(),
+            location: "Mumbai".into(),
+            voice: "Direct and practical".into(),
+            stack: "Rust, React, SQLite".into(),
+            completed: true,
+            updated_ms: 1234,
+        };
+        assert!(global.has_data());
+
+        let seeded = seed_state_from_global(&global);
+        assert_eq!(seeded.os_mode, "business");
+        assert_eq!(seeded.profile, "business");
+        assert!(!seeded.completed);
+        assert_eq!(seeded.answers.name, "Gunesh");
+        assert_eq!(seeded.answers.role, "Engineer");
+        assert_eq!(seeded.answers.location, "Mumbai");
+        assert_eq!(seeded.answers.voice, "Direct and practical");
+        assert_eq!(seeded.answers.stack, "Rust, React, SQLite");
     }
 }

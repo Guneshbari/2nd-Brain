@@ -19,14 +19,10 @@ struct PersistedState {
     recent_vaults: Vec<VaultSummary>,
 }
 
-fn state_file_path() -> Option<PathBuf> {
+pub fn app_config_dir() -> Option<PathBuf> {
     #[cfg(target_os = "windows")]
     {
-        std::env::var_os("APPDATA").map(|d| {
-            PathBuf::from(d)
-                .join("com.secondbrain.desktop")
-                .join("state.json")
-        })
+        std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("com.secondbrain.desktop"))
     }
     #[cfg(target_os = "macos")]
     {
@@ -35,26 +31,24 @@ fn state_file_path() -> Option<PathBuf> {
                 .join("Library")
                 .join("Application Support")
                 .join("com.secondbrain.desktop")
-                .join("state.json")
         })
     }
     #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         if let Some(xdg) = std::env::var_os("XDG_CONFIG_HOME") {
-            Some(
-                PathBuf::from(xdg)
-                    .join("com.secondbrain.desktop")
-                    .join("state.json"),
-            )
+            Some(PathBuf::from(xdg).join("com.secondbrain.desktop"))
         } else {
             std::env::var_os("HOME").map(|h| {
                 PathBuf::from(h)
                     .join(".config")
                     .join("com.secondbrain.desktop")
-                    .join("state.json")
             })
         }
     }
+}
+
+fn state_file_path() -> Option<PathBuf> {
+    app_config_dir().map(|dir| dir.join("state.json"))
 }
 
 fn load_persisted(path: &Path) -> PersistedState {

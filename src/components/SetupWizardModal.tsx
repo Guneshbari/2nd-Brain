@@ -107,6 +107,8 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
   const [plan, setPlan] = useState<SetupPlan | null>(null);
   const [previewFile, setPreviewFile] = useState<SetupFilePreview | null>(null);
   const [overwrite, setOverwrite] = useState(false);
+  const [saveGlobal, setSaveGlobal] = useState(true);
+  const [inheritedGlobal, setInheritedGlobal] = useState(false);
   const [loading, setLoading] = useState(false);
   const [resumedStep, setResumedStep] = useState<number | null>(null);
   const [busy, setBusy] = useState(false);
@@ -120,15 +122,36 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
     setError(null);
     setResult(null);
     setResumedStep(null);
-    void ipc
-      .setupGetState(epoch)
-      .then((res) => {
+    setInheritedGlobal(false);
+    void Promise.all([
+      ipc.setupGetState(epoch),
+      typeof ipc.setupGetGlobalProfile === "function"
+        ? ipc.setupGetGlobalProfile().catch(() => null)
+        : Promise.resolve(null),
+    ])
+      .then(([res, globalRes]) => {
         if (!active) return;
+        const g =
+          globalRes && typeof globalRes === "object"
+            ? (globalRes as {
+                completed?: boolean;
+                name?: string;
+                role?: string;
+                location?: string;
+                voice?: string;
+                stack?: string;
+              })
+            : null;
+        const globalHasData = Boolean(
+          g && (g.completed || g.name || g.role || g.location || g.voice || g.stack)
+        );
         if (res && typeof res === "object") {
           const loaded = res as SetupState;
           setState(loaded);
           if (loaded.step > 0 && !loaded.completed) {
             setResumedStep(loaded.step);
+          } else if (loaded.updatedMs === 0 && globalHasData) {
+            setInheritedGlobal(true);
           }
         }
       })
@@ -241,6 +264,19 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
     setBusy(true);
     setError(null);
     try {
+      if (saveGlobal && typeof ipc.setupSaveGlobalProfile === "function") {
+        await ipc.setupSaveGlobalProfile({
+          osMode: state.osMode,
+          profile: state.profile,
+          name: state.answers.name,
+          role: state.answers.role,
+          location: state.answers.location,
+          voice: state.answers.voice,
+          stack: state.answers.stack,
+          completed: true,
+          updatedMs: Date.now(),
+        });
+      }
       const res = (await ipc.setupApplyPlan(state, overwrite, epoch)) as SetupApplyResult;
       setResult(res);
       await refreshTree();
@@ -329,6 +365,13 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
                   <button type="button" className="sb-btn" onClick={() => void resetSetup()}>
                     Start over
                   </button>
+                </div>
+              )}
+              {inheritedGlobal && resumedStep === null && (
+                <div className="sb-dash-section">
+                  <span className="sb-settings-help" style={{ margin: 0 }}>
+                    Pre-filled from your global onboarding profile — customize freely for this vault.
+                  </span>
                 </div>
               )}
               {state.step === 0 && (
@@ -481,6 +524,10 @@ export const SetupWizardModal: React.FC<{ open: boolean; onClose: () => void }> 
                         <span className="sb-section-label">Folders to ensure</span>
                         <div className="sb-mono-path">{plan.folders.join(" · ")}</div>
                       </div>
+                      <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--sb-text-sm)", cursor: "pointer" }}>
+                        <input type="checkbox" checked={saveGlobal} onChange={(e) => setSaveGlobal(e.target.checked)} />
+                        Save identity defaults (name, role, location, voice, stack &amp; mode) as my global profile for future vaults
+                      </label>
                       <label style={{ display: "flex", alignItems: "center", gap: 8, fontSize: "var(--sb-text-sm)", cursor: "pointer" }}>
                         <input type="checkbox" checked={overwrite} onChange={(e) => setOverwrite(e.target.checked)} />
                         Overwrite existing conflicting files (creates a Trash recovery copy first)

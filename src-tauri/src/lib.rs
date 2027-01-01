@@ -234,6 +234,8 @@ pub fn run() {
             commands::workspace_list_audit_log,
             commands::setup_get_state,
             commands::setup_save_state,
+            commands::setup_get_global_profile,
+            commands::setup_save_global_profile,
             commands::setup_preview_plan,
             commands::setup_apply_plan,
             commands::optimizer_run_audit,

@@ -238,6 +238,9 @@ export const ipc = {
     call<unknown>("setup_get_state", { expectedEpoch }),
   setupSaveState: (setupState: unknown, expectedEpoch: number | null = null) =>
     call<unknown>("setup_save_state", { setupState, expectedEpoch }),
+  setupGetGlobalProfile: () => call<unknown>("setup_get_global_profile"),
+  setupSaveGlobalProfile: (profile: unknown) =>
+    call<unknown>("setup_save_global_profile", { profile }),
   setupPreviewPlan: (setupState: unknown, expectedEpoch: number | null = null) =>
     call<unknown>("setup_preview_plan", { setupState, expectedEpoch }),
   setupApplyPlan: (

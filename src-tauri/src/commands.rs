@@ -320,12 +320,32 @@ pub fn create_vault(
     folder_safety::validate_vault_location(&vault_path)?;
     std::fs::create_dir_all(vault_path.join(".context"))
         .map_err(|e| format!("failed to create vault folder: {e}"))?;
-    let seeded = crate::starter_vault::seed_starter_vault(&vault_path)?;
-    log::info!(
-        "[create_vault] {} — seeded {} starter notes",
-        vault_path.display(),
-        seeded
-    );
+    let global = crate::setup_wizard::load_global_profile().unwrap_or_default();
+    if global.has_data() {
+        let mut db = crate::db::Database::open_vault(&vault_path)?;
+        let seeded_state = crate::setup_wizard::seed_state_from_global(&global);
+        let res = crate::setup_wizard::apply_setup_plan(
+            &mut db,
+            &vault_path,
+            seeded_state.clone(),
+            false,
+        )?;
+        // Keep vault-level setup marked incomplete so users can still add vault-specific projects/priorities.
+        let _ = crate::setup_wizard::save_setup_state(&vault_path, seeded_state);
+        log::info!(
+            "[create_vault] {} — seeded from global profile ({} files, {} folders)",
+            vault_path.display(),
+            res.created_files.len(),
+            res.created_folders.len()
+        );
+    } else {
+        let seeded = crate::starter_vault::seed_starter_vault(&vault_path)?;
+        log::info!(
+            "[create_vault] {} — seeded {} starter notes",
+            vault_path.display(),
+            seeded
+        );
+    }
     open_vault(app, state, vault_path.to_string_lossy().to_string())
 }
 
@@ -1969,6 +1989,18 @@ pub fn setup_preview_plan(
         .as_ref()
         .ok_or_else(|| "no vault is open".to_string())?;
     Ok(crate::setup_wizard::build_setup_plan(root, &setup_state))
+}
+
+#[tauri::command]
+pub fn setup_get_global_profile() -> Result<crate::setup_wizard::GlobalProfile, String> {
+    crate::setup_wizard::load_global_profile()
+}
+
+#[tauri::command]
+pub fn setup_save_global_profile(
+    profile: crate::setup_wizard::GlobalProfile,
+) -> Result<crate::setup_wizard::GlobalProfile, String> {
+    crate::setup_wizard::save_global_profile(profile)
 }
 
 #[tauri::command]
