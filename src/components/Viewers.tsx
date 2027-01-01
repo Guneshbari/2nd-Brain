@@ -41,6 +41,25 @@ function mimeForPath(path: string): string {
       return "video/webm";
     case "mkv":
       return "video/x-matroska";
+    case "png":
+      return "image/png";
+    case "jpg":
+    case "jpeg":
+      return "image/jpeg";
+    case "gif":
+      return "image/gif";
+    case "webp":
+      return "image/webp";
+    case "svg":
+      return "image/svg+xml";
+    case "bmp":
+      return "image/bmp";
+    case "ico":
+      return "image/x-icon";
+    case "avif":
+      return "image/avif";
+    case "pdf":
+      return "application/pdf";
     default:
       return "application/octet-stream";
   }
@@ -181,16 +200,38 @@ export const DataTable: React.FC<{
   totalCols?: number;
   note?: string;
 }> = ({ rows, totalRows, totalCols, note }) => {
+  const [page, setPage] = useState(0);
+  const [pageSize, setPageSize] = useState(250);
+  const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    setPage(0);
+  }, [rows, pageSize, query]);
+
   const actualRows = totalRows ?? rows.length;
   const actualCols = totalCols ?? (rows[0]?.length ?? 0);
-  const shownCols = Math.min(actualCols, DATA_TABLE_MAX_COLS);
   const header = rows[0] ?? [];
-  const body = rows.slice(1, DATA_TABLE_MAX_ROWS + 1);
-  const footerParts: string[] = [];
+  const allBody = rows.slice(1);
+  const trimmedQuery = query.trim().toLowerCase();
+  const filteredBody = trimmedQuery
+    ? allBody.filter((row) => row.some((cell) => (cell ?? "").toLowerCase().includes(trimmedQuery)))
+    : allBody;
+  const totalPages = Math.max(1, Math.ceil(filteredBody.length / pageSize));
+  const safePage = Math.min(page, totalPages - 1);
+  const pageStart = safePage * pageSize;
+  const body = filteredBody.slice(pageStart, pageStart + pageSize);
 
+  const isExternallyTruncatedCols = actualCols > header.length;
+  const shownCols = isExternallyTruncatedCols ? Math.min(actualCols, DATA_TABLE_MAX_COLS) : actualCols;
+
+  const footerParts: string[] = [];
   if (actualRows > rows.length) {
     footerParts.push(
       `Showing the first ${rows.length.toLocaleString()} of ${actualRows.toLocaleString()} rows`
+    );
+  } else if (trimmedQuery) {
+    footerParts.push(
+      `${filteredBody.length.toLocaleString()} matching of ${allBody.length.toLocaleString()} data rows`
     );
   } else {
     footerParts.push(`${actualRows.toLocaleString()} ${actualRows === 1 ? "row" : "rows"}`);
@@ -199,6 +240,8 @@ export const DataTable: React.FC<{
     footerParts.push(
       `first ${shownCols.toLocaleString()} of ${actualCols.toLocaleString()} columns`
     );
+  } else if (actualCols > 0) {
+    footerParts.push(`${actualCols.toLocaleString()} cols`);
   }
   if (note) footerParts.push(note);
 
@@ -212,6 +255,64 @@ export const DataTable: React.FC<{
 
   return (
     <div className="file-table-wrap" style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "8px 12px",
+          borderBottom: "1px solid var(--sb-border)",
+          flexWrap: "wrap",
+        }}
+      >
+        <input
+          type="search"
+          className="sb-input"
+          style={{ width: 220, height: 30, fontSize: 12.5, padding: "0 10px" }}
+          placeholder="Filter rows…"
+          aria-label="Filter spreadsheet rows"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+        />
+        <select
+          className="sb-font-select"
+          style={{ width: "auto", height: 30, fontSize: 12.5, padding: "0 8px" }}
+          aria-label="Rows per page"
+          value={pageSize}
+          onChange={(e) => setPageSize(Number(e.target.value))}
+        >
+          {[100, 250, 500, 1000].map((n) => (
+            <option key={n} value={n}>
+              {n} rows / page
+            </option>
+          ))}
+        </select>
+        {totalPages > 1 && (
+          <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: "auto", fontSize: 12.5 }}>
+            <button
+              type="button"
+              className="sb-btn"
+              style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+              disabled={safePage === 0}
+              onClick={() => setPage((p) => Math.max(0, p - 1))}
+            >
+              Prev
+            </button>
+            <span style={{ opacity: 0.8 }}>
+              Page {safePage + 1} / {totalPages}
+            </span>
+            <button
+              type="button"
+              className="sb-btn"
+              style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+              disabled={safePage >= totalPages - 1}
+              onClick={() => setPage((p) => Math.min(totalPages - 1, p + 1))}
+            >
+              Next
+            </button>
+          </div>
+        )}
+      </div>
       <div className="file-table-scroll" style={{ overflow: "auto", flex: 1 }}>
         <table className="file-table" style={{ width: "100%", borderCollapse: "collapse", fontSize: 13 }}>
           <thead>
@@ -226,6 +327,7 @@ export const DataTable: React.FC<{
                     padding: "6px 8px",
                     borderBottom: "1px solid var(--sb-border-strong)",
                     fontWeight: 600,
+                    whiteSpace: "nowrap",
                   }}
                 >
                   {cell}
@@ -235,8 +337,8 @@ export const DataTable: React.FC<{
           </thead>
           <tbody>
             {body.map((row, ri) => (
-              <tr key={ri}>
-                <td className="file-table-gutter">{ri + 2}</td>
+              <tr key={pageStart + ri}>
+                <td className="file-table-gutter">{pageStart + ri + 2}</td>
                 {Array.from({ length: Math.min(Math.max(header.length, row.length), shownCols) }, (_, ci) => (
                   <td
                     key={ci}
@@ -267,21 +369,23 @@ export const CsvView: React.FC<{ path: string; text?: string }> = ({ path, text 
     text !== undefined
       ? parseCsv(text, {
           delimiter: /\.tsv$/i.test(path) ? "\t" : ",",
-          maxRows: DATA_TABLE_MAX_ROWS,
-          maxCols: DATA_TABLE_MAX_COLS,
+          maxRows: Number.MAX_SAFE_INTEGER,
+          maxCols: Number.MAX_SAFE_INTEGER,
         })
       : null
   );
+  const [fileSize, setFileSize] = useState<number | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (text !== undefined) {
       setError(null);
+      setFileSize(text.length);
       setParsed(
         parseCsv(text, {
           delimiter: /\.tsv$/i.test(path) ? "\t" : ",",
-          maxRows: DATA_TABLE_MAX_ROWS,
-          maxCols: DATA_TABLE_MAX_COLS,
+          maxRows: Number.MAX_SAFE_INTEGER,
+          maxCols: Number.MAX_SAFE_INTEGER,
         })
       );
       return;
@@ -289,15 +393,13 @@ export const CsvView: React.FC<{ path: string; text?: string }> = ({ path, text 
     let cancelled = false;
     setParsed(null);
     setError(null);
+    setFileSize(null);
     (async () => {
       try {
         const stat = (await ipc.fileStat(path, epoch)) as { size?: number } | null;
         if (cancelled) return;
-        if (stat && typeof stat.size === "number" && stat.size > MAX_CSV_BYTES) {
-          setError(
-            `This file is larger than ${Math.round(MAX_CSV_BYTES / (1024 * 1024))} MB, too big to open as a table here.`
-          );
-          return;
+        if (stat && typeof stat.size === "number") {
+          setFileSize(stat.size);
         }
         const bytes = await ipc.readBinaryFile(path, epoch);
         if (cancelled) return;
@@ -305,8 +407,8 @@ export const CsvView: React.FC<{ path: string; text?: string }> = ({ path, text 
         setParsed(
           parseCsv(decoded, {
             delimiter: /\.tsv$/i.test(path) ? "\t" : ",",
-            maxRows: DATA_TABLE_MAX_ROWS,
-            maxCols: DATA_TABLE_MAX_COLS,
+            maxRows: Number.MAX_SAFE_INTEGER,
+            maxCols: Number.MAX_SAFE_INTEGER,
           })
         );
       } catch {
@@ -319,10 +421,21 @@ export const CsvView: React.FC<{ path: string; text?: string }> = ({ path, text 
   }, [path, text, epoch]);
 
   if (error) return <FileFallback path={path} reason={error} />;
-  if (!parsed) return <div className="editor-empty" style={{ padding: 24 }}>Loading…</div>;
+  if (!parsed) {
+    return (
+      <div className="editor-empty" style={{ padding: 24 }}>
+        {fileSize ? `Loading spreadsheet (${formatBytes(fileSize)})…` : "Loading…"}
+      </div>
+    );
+  }
   return (
     <div className="file-preview file-preview-csv" data-viewer="csv" style={{ height: "100%" }}>
-      <DataTable rows={parsed.rows} totalRows={parsed.totalRows} totalCols={parsed.totalCols} />
+      <DataTable
+        rows={parsed.rows}
+        totalRows={parsed.totalRows}
+        totalCols={parsed.totalCols}
+        note={fileSize !== null ? formatBytes(fileSize) : undefined}
+      />
     </div>
   );
 };
@@ -602,7 +715,7 @@ export const XlsxView: React.FC<{ path: string; text?: string | null; sheets?: P
         }
         const bytes = await ipc.readBinaryFile(path, epoch);
         if (cancelled) return;
-        setSheets(parseXlsxSheets(bytes, DATA_TABLE_MAX_ROWS, DATA_TABLE_MAX_COLS));
+        setSheets(parseXlsxSheets(bytes, Number.MAX_SAFE_INTEGER, Number.MAX_SAFE_INTEGER));
       } catch {
         if (!cancelled) setError("Couldn't read this workbook.");
       }
@@ -703,6 +816,159 @@ const HtmlDashboardView: React.FC<{ path: string }> = ({ path }) => {
   );
 };
 
+export const ImageView: React.FC<{ path: string; src?: string }> = ({ path, src }) => {
+  const media = useLocalMediaUrl(path, src);
+  const [zoom, setZoom] = useState(1);
+  const [checker, setChecker] = useState(true);
+  const [dims, setDims] = useState<{ w: number; h: number } | null>(null);
+
+  useEffect(() => {
+    setZoom(1);
+    setDims(null);
+  }, [path]);
+
+  if (media.kind === "error") return <FileFallback path={path} reason={media.reason} />;
+  if (media.kind === "loading") {
+    return <div className="editor-empty" style={{ padding: 24 }}>Loading image…</div>;
+  }
+
+  return (
+    <div
+      className="file-preview file-preview-image"
+      data-viewer="image"
+      style={{ display: "flex", flexDirection: "column", height: "100%" }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "8px 14px",
+          borderBottom: "1px solid var(--sb-border)",
+          fontSize: 12.5,
+          flexWrap: "wrap",
+        }}
+      >
+        <span style={{ fontWeight: 600 }}>{path.split("/").pop() || path}</span>
+        {dims && (
+          <span style={{ opacity: 0.7 }}>
+            {dims.w} × {dims.h} px
+          </span>
+        )}
+        <div style={{ display: "flex", alignItems: "center", gap: 6, marginLeft: "auto" }}>
+          <button
+            type="button"
+            className="sb-btn"
+            style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+            onClick={() => setChecker((c) => !c)}
+          >
+            {checker ? "Solid BG" : "Grid BG"}
+          </button>
+          <button
+            type="button"
+            className="sb-btn"
+            style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+            onClick={() => setZoom((z) => Math.max(0.25, Math.round((z - 0.25) * 100) / 100))}
+          >
+            −
+          </button>
+          <span style={{ minWidth: 44, textAlign: "center" }}>{Math.round(zoom * 100)}%</span>
+          <button
+            type="button"
+            className="sb-btn"
+            style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+            onClick={() => setZoom((z) => Math.min(4, Math.round((z + 0.25) * 100) / 100))}
+          >
+            +
+          </button>
+          <button
+            type="button"
+            className="sb-btn"
+            style={{ height: 28, padding: "0 10px", fontSize: 12 }}
+            onClick={() => setZoom(1)}
+          >
+            Reset
+          </button>
+        </div>
+      </div>
+      <div
+        style={{
+          flex: 1,
+          overflow: "auto",
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          padding: 24,
+          background: checker
+            ? "repeating-conic-gradient(rgba(128,128,128,0.12) 0% 25%, transparent 0% 50%) 50% / 20px 20px"
+            : "var(--sb-main)",
+        }}
+      >
+        <img
+          src={media.src}
+          alt={path.split("/").pop() || path}
+          onLoad={(e) =>
+            setDims({ w: e.currentTarget.naturalWidth, h: e.currentTarget.naturalHeight })
+          }
+          style={{
+            maxWidth: zoom === 1 ? "100%" : "none",
+            maxHeight: zoom === 1 ? "100%" : "none",
+            transform: zoom === 1 ? undefined : `scale(${zoom})`,
+            transformOrigin: "center center",
+            objectFit: "contain",
+            borderRadius: 6,
+          }}
+        />
+      </div>
+    </div>
+  );
+};
+
+export const PdfView: React.FC<{ path: string; src?: string }> = ({ path, src }) => {
+  const media = useLocalMediaUrl(path, src);
+
+  if (media.kind === "error") return <FileFallback path={path} reason={media.reason} />;
+  if (media.kind === "loading") {
+    return <div className="editor-empty" style={{ padding: 24 }}>Loading PDF…</div>;
+  }
+
+  return (
+    <div
+      className="file-preview file-preview-pdf"
+      data-viewer="pdf"
+      style={{ display: "flex", flexDirection: "column", height: "100%" }}
+    >
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          gap: 8,
+          padding: "8px 14px",
+          borderBottom: "1px solid var(--sb-border)",
+          fontSize: 12.5,
+        }}
+      >
+        <span style={{ fontWeight: 600 }}>{path.split("/").pop() || path}</span>
+        <span style={{ opacity: 0.7 }}>PDF Document</span>
+        <a
+          href={media.src}
+          target="_blank"
+          rel="noreferrer"
+          className="sb-btn"
+          style={{ height: 28, padding: "0 10px", fontSize: 12, marginLeft: "auto", textDecoration: "none" }}
+        >
+          Open in new window
+        </a>
+      </div>
+      <iframe
+        title={path}
+        src={media.src}
+        style={{ width: "100%", flex: 1, border: 0, background: "#ffffff" }}
+      />
+    </div>
+  );
+};
+
 export const DocumentViewer: React.FC<{ path?: string }> = ({ path }) => {
   const { activeFile } = useAppState();
   const targetPath = path ?? activeFile?.path ?? null;
@@ -712,6 +978,12 @@ export const DocumentViewer: React.FC<{ path?: string }> = ({ path }) => {
   const lower = targetPath.toLowerCase();
   if (lower.endsWith(".html") || lower.endsWith(".htm")) {
     return <HtmlDashboardView path={targetPath} />;
+  }
+  if (lower.endsWith(".pdf")) {
+    return <PdfView path={targetPath} />;
+  }
+  if (/\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/.test(lower)) {
+    return <ImageView path={targetPath} />;
   }
   if (lower.endsWith(".csv") || lower.endsWith(".tsv")) {
     return <CsvView path={targetPath} />;

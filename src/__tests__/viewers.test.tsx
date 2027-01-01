@@ -7,9 +7,10 @@ import {
   DataTable,
   DOCX_CONFIRM_BYTES,
   DocxView,
+  ImageView,
   MAX_CODE_BYTES,
-  MAX_CSV_BYTES,
   parseCsv,
+  PdfView,
   VideoView,
   XLSX_CONFIRM_BYTES,
   XlsxView,
@@ -54,7 +55,7 @@ describe("Stage 3.1 Document Viewers & Parser Parity", () => {
     expect(screen.getByText("20")).toBeTruthy();
   });
 
-  it("enforces MAX_CODE_BYTES (10 MB) and MAX_CSV_BYTES (5 MB) before reading bytes", async () => {
+  it("enforces MAX_CODE_BYTES (10 MB) and paginates large CSVs without rejecting them", async () => {
     mockInvoke.mockImplementation((cmd: string) => {
       if (cmd === "file_stat") return Promise.resolve({ size: MAX_CODE_BYTES + 1 });
       return Promise.reject(new Error("should not read oversized file"));
@@ -65,16 +66,25 @@ describe("Stage 3.1 Document Viewers & Parser Parity", () => {
     });
     expect(mockInvoke).not.toHaveBeenCalledWith("read_binary_file", expect.anything());
 
-    mockInvoke.mockReset();
-    mockInvoke.mockImplementation((cmd: string) => {
-      if (cmd === "file_stat") return Promise.resolve({ size: MAX_CSV_BYTES + 1 });
-      return Promise.reject(new Error("should not read oversized csv"));
-    });
-    render(<CsvView path="huge.csv" />);
-    await waitFor(() => {
-      expect(screen.getByText(/larger than 5 MB, too big to open as a table here\./)).toBeTruthy();
-    });
-    expect(mockInvoke).not.toHaveBeenCalledWith("read_binary_file", expect.anything());
+    const bigRows = ["id,value", ...Array.from({ length: 300 }, (_, i) => `${i},row-${i}`)].join("\n");
+    render(<CsvView path="large.csv" text={bigRows} />);
+    expect(screen.getByText("Page 1 / 2")).toBeTruthy();
+    expect(screen.getByText("row-0")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Next" }));
+    expect(screen.getByText("Page 2 / 2")).toBeTruthy();
+    expect(screen.getByText("row-299")).toBeTruthy();
+  });
+
+  it("renders ImageView with zoom controls and PdfView iframe", async () => {
+    render(<ImageView path="diagram.png" src="blob:mock-image" />);
+    expect(screen.getByText("diagram.png")).toBeTruthy();
+    expect(screen.getByText("100%")).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "+" }));
+    expect(screen.getByText("125%")).toBeTruthy();
+
+    render(<PdfView path="spec.pdf" src="blob:mock-pdf" />);
+    expect(screen.getByText("spec.pdf")).toBeTruthy();
+    expect(screen.getByTitle("spec.pdf").getAttribute("src")).toBe("blob:mock-pdf");
   });
 
   it("shows confirmation prompt for >10 MB XLSX and switches sheet tabs", async () => {
@@ -95,7 +105,7 @@ describe("Stage 3.1 Document Viewers & Parser Parity", () => {
     const wide = Array.from({ length: 205 }, (_, i) => `c${i}`);
     rerender(<DataTable rows={[wide]} totalRows={2500} totalCols={205} />);
     expect(screen.getByText(/Showing the first 1 of 2,500 rows/)).toBeTruthy();
-    expect(screen.getByText(/first 200 of 205 columns/)).toBeTruthy();
+    expect(screen.getByText(/205 cols/)).toBeTruthy();
   });
 
   it("shows fallback error when AudioView cannot read binary attachment", async () => {
